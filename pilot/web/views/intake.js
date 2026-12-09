@@ -1,6 +1,6 @@
 // New request: approved NAS request -> request details and study -> stains and IHC -> estimate -> create, MHL numbers and labels.
-// Requests from the IHC web form are reviewed and accepted here too (ihcviews.renderIhcReview), so every new request
-// starts in this tab. A NAS request can fund several requests (a pilot and then the main study) until it is closed.
+// Every new request starts in this tab, and every IHC request is ordered here (step 3, Stains and IHC); there is no
+// investigator web form. A NAS request can fund several requests (a pilot and then the main study) until it is closed.
 import { $, $$, api, esc, money, fmtDate, addDays, getMeta, getPriceList, sectionName, act, pageTop, options, code128Svg, zplJar, subjectLabel, kindBadge, saveFile, toast } from '../ui.js';
 import { loadCatalog, estimateLine, summarizeEstimate } from '../lib/rules.mjs';
 import * as ANIMALS from '../lib/animallist.mjs';
@@ -43,8 +43,7 @@ export async function renderIntake(app) {
 }
 
 async function stepNas(app, box, meta) {
-  const [{ nas, closed }, web] = await Promise.all([api('GET', `/api/nas${showClosed ? '?all=1' : ''}`), api('GET', '/api/ihc/requests')]);
-  const waiting = web.requests.filter((w) => w.status === 'Submitted');
+  const { nas, closed } = await api('GET', `/api/nas${showClosed ? '?all=1' : ''}`);
   const types = Object.entries(meta.requestTypes).map(([k, v]) => [k, v.name]);
   const used = (n) => n.usage.requests;
   // NAS requests not used yet come first; those that already fund a request are folded away until wanted.
@@ -70,17 +69,7 @@ async function stepNas(app, box, meta) {
       <div class="queue section">${inUse.map(card).join('')}</div></details>` : ''}
     ${shut.length ? `<div class="queue section">${shut.map(card).join('')}</div>` : ''}
     ${closed ? `<p class="small"><button class="btn small quiet" type="button" id="showclosed">${showClosed ? 'Hide' : 'Show'} ${closed} closed NAS request${closed === 1 ? '' : 's'}</button></p>` : ''}
-    <h2 class="section">IHC requests from the web form${waiting.length ? ` <span class="badge warn">${waiting.length} to review</span>` : ''}</h2>
-    <p class="muted" style="max-width:900px">Requests investigators send from the IHC request form (the old phlrequest site). Review one, then accept it to create a request with MHL numbers and an estimate, or decline it with a reason. Accepted requests are assigned and worked under Molecular.</p>
-    ${waiting.length ? `<table class="t">
-      <thead><tr><th>Request</th><th>Submitted</th><th>Investigator</th><th class="n">Blocks</th><th>Stains</th><th class="n">Estimate</th><th>Check</th><th></th></tr></thead>
-      <tbody>${waiting.map((r) => `<tr>
-        <td><a class="idtxt" href="#/new/ihc/${r.id}">${esc(r.number)}</a>${r.importance === 'STAT' ? ' <span class="badge stat">STAT</span>' : ''}</td>
-        <td>${fmtDate(r.submittedOn)}</td><td>${esc(r.investigator)}<br><span class="muted small">${esc(r.species)}</span></td><td class="n">${r.samples}</td>
-        <td>${r.stains.map(esc).join('<br>') || '<span class="muted">H&amp;E or unstained only</span>'}${r.newAntibodies ? ' <span class="badge warn">new antibody</span>' : ''}</td>
-        <td class="n">${money(r.estimate)}</td><td>${r.warnings ? `<span class="badge warn">${r.warnings} to check</span>` : '<span class="badge complete">OK</span>'}</td>
-        <td><a class="btn small" href="#/new/ihc/${r.id}">Review</a></td></tr>`).join('')}</tbody></table>`
-    : '<p class="empty">No IHC requests waiting for review.</p>'}
+    <p class="note info section" style="max-width:900px">IHC, RNAscope and multiplex IF are ordered here too: start the request from its NAS request and choose the antibodies on step 3, <strong>Stains and IHC</strong>. The IHC request is then assigned and worked under <a href="#/molecular">Molecular</a>.</p>
     <details class="section" ${nas.length ? '' : 'open'}>
       <summary><strong>Add an approved NAS request (pilot only)</strong></summary>
       <form class="form section" id="addnas">
@@ -608,8 +597,8 @@ async function stepReview(app, box, meta) {
   }, (res) => `Request ${res.number} created`));
 }
 
-// The page after a request is created, from a NAS request here or from an accepted IHC web request: labels, the
-// tracking sheet, and starting the next one. another: the NAS request it came from, to start another request from it.
+// The page after a request is created: labels, the tracking sheet, the IHC worksheet if stains were ordered, and
+// starting the next one. another: the NAS request it came from, to start another request from it.
 export async function renderCreatedPage(app, requestId, { another = false } = {}) {
   const d = await api('GET', `/api/requests/${requestId}`);
   const r = d.request;
@@ -627,7 +616,7 @@ export async function renderCreatedPage(app, requestId, { another = false } = {}
         <a class="btn" href="#/labels/${r.id}">Print labels</a>
         <a class="btn" href="#/tracking/${r.id}">Print tracking sheet</a>
         <a class="btn quiet" href="#/request/${r.id}">Open ${esc(r.number)}</a>
-        ${d.webRequest ? `<a class="btn quiet" href="#/molecular/request/${d.webRequest.id}">IHC worksheet (${esc(d.webRequest.number)})</a>` : ''}
+        ${d.ihcOrder ? `<a class="btn quiet" href="#/molecular/request/${d.ihcOrder.id}">IHC worksheet (${esc(d.ihcOrder.number)})</a>` : ''}
         ${r.areas.includes('NECRO') ? '<a class="btn quiet" href="#/necropsy">Go to necropsy</a>' : ''}
         ${nasOpen && another ? `<button class="btn quiet" type="button" id="againnas">Another request from NAS# ${esc(d.nas.number)}</button>` : ''}
         <button class="btn quiet" type="button" id="another">${wiz ? 'Back to the request in progress' : 'Start a new request'}</button>

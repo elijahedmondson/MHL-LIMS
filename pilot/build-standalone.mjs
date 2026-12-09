@@ -19,17 +19,17 @@ const lims = path.resolve(here, '..');
 // In dependency order is not required (modules load on first use), but the app module must come last.
 const FILES = [
   path.join(lims, 'tools', 'rules-reference', 'rules.mjs'),
-  ...['stats', 'defs', 'ihc', 'pathology', 'necrules', 'terminology', 'protocols', 'bloodwork', 'sheets', 'dilution', 'wsi', 'estimates', 'estimatemail', 'xenium', 'animallist', 'xlsxwrite', 'outside', 'core', 'seed'].map((m) => path.join(here, 'core', `${m}.mjs`)),
+  ...['stats', 'defs', 'ihc', 'pathology', 'necrules', 'terminology', 'protocols', 'bloodwork', 'sheets', 'dilution', 'wsi', 'estimates', 'estimatemail', 'xenium', 'animallist', 'xlsxwrite', 'outside', 'calendar', 'core', 'seed'].map((m) => path.join(here, 'core', `${m}.mjs`)),
   path.join(here, 'web', 'ui.js'),
   ...['lookup', 'request', 'intake', 'necropsy', 'studies', 'billing', 'labels', 'settings', 'assays', 'ihcviews', 'pathviews', 'reports',
-    'protocolviews', 'terms', 'bloodviews', 'calculator', 'wsiviews', 'tracking', 'estimateviews', 'xeniumviews', 'charts', 'studyreports', 'outsideviews'].map((m) => path.join(here, 'web', 'views', `${m}.js`)),
+    'protocolviews', 'terms', 'bloodviews', 'calculator', 'wsiviews', 'tracking', 'estimateviews', 'xeniumviews', 'charts', 'studyreports', 'outsideviews', 'calendarviews'].map((m) => path.join(here, 'web', 'views', `${m}.js`)),
   path.join(here, 'web', 'app.js'),
 ];
 
 // What the browser's /lib/... paths point to (the same table as server.mjs).
 export const LIB = {
   'rules.mjs': path.join(lims, 'tools', 'rules-reference', 'rules.mjs'),
-  ...Object.fromEntries(['stats', 'defs', 'ihc', 'pathology', 'terminology', 'protocols', 'bloodwork', 'sheets', 'dilution', 'wsi', 'estimates', 'estimatemail', 'xenium', 'animallist', 'xlsxwrite', 'outside'].map((m) => [`${m}.mjs`, path.join(here, 'core', `${m}.mjs`)])),
+  ...Object.fromEntries(['stats', 'defs', 'ihc', 'pathology', 'terminology', 'protocols', 'bloodwork', 'sheets', 'dilution', 'wsi', 'estimates', 'estimatemail', 'xenium', 'animallist', 'xlsxwrite', 'outside', 'calendar'].map((m) => [`${m}.mjs`, path.join(here, 'core', `${m}.mjs`)])),
 };
 
 const nameOf = (spec) => path.basename(spec).replace(/\.(m?js)$/, '');

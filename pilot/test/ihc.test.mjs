@@ -1,10 +1,11 @@
-// Tests for the IHC module: reading the export, the converted catalog, pricing rules, the request form and the catalog.
+// Tests for the IHC module: reading the export, the converted catalog, pricing rules, IHC requests ordered with a new
+// request (the investigator web form was taken out in version 10) and the catalog.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { createCore, emptyState } from '../core/core.mjs';
+import { createCore, emptyState, upgradeToV10 } from '../core/core.mjs';
 import { seedState } from '../core/seed.mjs';
 import * as IHC from '../core/ihc.mjs';
 
@@ -25,11 +26,6 @@ function setup() {
   const find = (pred) => state.assays.find((a) => a.status === 'Active' && pred(a));
   return { state, core, clock, call, ok, err, find };
 }
-
-const draft = (extra = {}) => ({
-  requester: { last: 'Tester', first: 'Ana', email: 'ana.tester@example.org', phone: '301-555-0100' }, billTo: 'Tester', projectId: '25X0000001.01',
-  species: 'Mouse', fixativeUsed: '10% NBF', samples: [{ tissue: 'Liver', blockNo: 'A1', type: 'FIXED' }], he: { on: true, perBlock: 1 }, scan: { x20: true }, ...extra,
-});
 
 test('Excel repairs: dilutions stored as times, names stored as dates', () => {
   assert.deepEqual(IHC.decodeExcelDilution('0.111111111'), { value: '1:100', recovered: true, stored: '0.111111111' });
@@ -94,70 +90,54 @@ test('pricing an IHC request', () => {
   assert.deepEqual(IHC.ihcAreas({ samples: [{ type: 'BLOCK' }], scan: {} }), ['MICRO', 'STAIN']);
 });
 
-test('the request form: validation, estimate, warnings and submission', () => {
-  const { ok, err, find, state } = setup();
-  assert.match(err('POST', '/api/ihc/requests', {}), /last name.*bill.*email.*project ID.*species.*fixative.*at least one organ.*at least one thing/);
+test('the IHC web form is gone: an IHC request is ordered with a new request, priced and checked the same way', () => {
+  const { ok, err, find, state, call } = setup();
+  const any = state.ihcRequests[0].id;
+  for (const [m, p] of [['POST', '/api/ihc/requests'], ['POST', '/api/ihc/estimate'], ['POST', `/api/ihc/requests/${any}/accept`], ['POST', `/api/ihc/requests/${any}/decline`]]) {
+    assert.equal(call(m, p, {}).status, 404, `${m} ${p} is gone`);
+  }
+  assert.ok(state.ihcRequests.length >= 3);
+  assert.ok(state.ihcRequests.every((w) => w.status === 'Accepted' && w.source === 'NEW_REQUEST' && w.requestId), 'every seeded IHC request was ordered with a new request');
+  assert.equal(ok('GET', '/api/meta').ihc.waiting, undefined, 'nothing waits for review');
   const cd8 = find((a) => a.name === 'CD8' && a.kind === 'IHC' && a.catalog.startsWith('ab101500'));
-  const body = draft({ stains: [{ assayId: cd8.id }], fixDate: '2026-10-01' });
-  const est = ok('POST', '/api/ihc/estimate', body);
+  const ihc = { tissue: 'Liver', sampleType: 'FIXED', addOn: false, he: { on: false, perBlock: 1 }, unstained: { on: false, perBlock: 1 }, scan: { x20: false, x40: false }, stains: [{ assayId: cd8.id }] };
+  const est = ok('POST', '/api/requests/ihc-estimate', { n: 2, species: 'MOUSE', fixative: '10%NBF', ihc });
   assert.ok(est.estimate.total > 0);
   assert.ok(est.warnings.some((w) => /listed for Human, not mouse/.test(w)));
-  assert.ok(est.warnings.some((w) => /34 days/.test(w)));
+  const nas = state.nas.find((n) => n.requester.last === 'Abernathy');
   const before = state.ihcRequests.length;
-  const res = ok('POST', '/api/ihc/requests', body);
-  assert.match(res.number, /^MH26-\d{4}$/);
+  const body = (extra) => ({ nasId: nas.id, type: 'MOLEC', n: 2, species: 'MOUSE', fixative: '10%NBF', study: { mode: 'none' }, areas: est.estimate.areas, lines: est.estimate.lines, ihc, ...extra });
+  const res = ok('POST', '/api/requests', body());
+  assert.match(res.ihcNumber, /^MH26-\d{4}$/);
   assert.equal(state.ihcRequests.length, before + 1);
   const w = state.ihcRequests.at(-1);
-  assert.equal(w.stains[0].snapshot.dilution, cd8.dilution, 'the protocol is kept as requested');
-  assert.equal(state.audit.at(-1).by, 'WEB');
-  const dup = find((a) => a.status === 'Active');
+  assert.deepEqual([w.status, w.source, w.requestId, w.number], ['Accepted', 'NEW_REQUEST', res.id, res.ihcNumber]);
+  assert.equal(w.stains[0].snapshot.dilution, cd8.dilution, 'the protocol is kept as ordered');
+  assert.equal(ok('GET', `/api/requests/${res.id}`).ihcOrder.number, res.ihcNumber);
+  // A retired protocol, or a new antibody with no manufacturer, is refused and nothing is created.
+  const dup = find((a) => a.status === 'Active' && a.id !== cd8.id);
   ok('POST', `/api/ihc/assays/${dup.id}/retire`, { reason: 'test' });
-  assert.match(err('POST', '/api/ihc/requests', draft({ stains: [{ assayId: dup.id }] })), /retired/);
-  assert.match(err('POST', '/api/ihc/requests', draft({ stains: [{ newAntibody: { name: 'XYZ' } }] })), /manufacturer/);
+  const count = state.requests.length;
+  assert.match(err('POST', '/api/requests', body({ ihc: { ...ihc, stains: [{ assayId: dup.id }] } })), /retired/);
+  assert.match(err('POST', '/api/requests', body({ ihc: { ...ihc, stains: [{ newAntibody: { name: 'XYZ' } }] } })), /manufacturer of XYZ/);
+  assert.equal(state.requests.length, count);
 });
 
-test('accepting a request creates a LIMS request with MHL numbers; declining needs a reason', () => {
-  const { ok, err, state, call } = setup();
-  const okafor = state.ihcRequests.find((w) => w.requester.last === 'Okafor');
-  const detail = ok('GET', `/api/ihc/requests/${okafor.id}`);
-  assert.equal(detail.matches.length, 4, 'the lung blocks are already MHL numbers from ZAP2215');
-  assert.ok(detail.matches.every((m) => m.studyZap === 'ZAP2215'));
-
-  // A closed NAS request makes the whole accept fail and change nothing.
-  const used = state.nas.find((n) => n.requestId);
-  used.closed = true;
-  const snapshot = JSON.stringify(state);
-  assert.match(err('POST', `/api/ihc/requests/${okafor.id}/accept`, { nasId: used.id }), /is closed/);
-  assert.equal(JSON.stringify(state), snapshot);
-  used.closed = false;
-
-  const res = ok('POST', `/api/ihc/requests/${okafor.id}/accept`, {});
-  const r = state.requests.find((x) => x.id === res.id);
-  assert.equal(r.type, 'MOLEC');
-  assert.equal(r.nasId, null);
-  assert.equal(r.webRequestId, okafor.id);
-  assert.deepEqual(r.areas, ['MICRO', 'STAIN', 'IMAGE']);
-  assert.equal(r.estimateTotal, detail.estimate.total);
-  const subjects = state.subjects.filter((s) => s.requestId === r.id);
-  assert.equal(subjects.length, 4);
-  assert.match(subjects[0].label, /^Lungs, 26000300A$/);
-  assert.equal(state.ihcRequests.find((w) => w.id === okafor.id).status, 'Accepted');
-  assert.match(err('POST', `/api/ihc/requests/${okafor.id}/accept`, {}), /accepted/);
-
-  // Link a NAS request afterwards.
+test('the IHC worksheet lists every block and stain; a request saved without a NAS request can have one linked later', () => {
+  const { ok, err, state } = setup();
+  const w = state.ihcRequests.find((x) => x.requester.last === 'Varga');
+  const r = state.requests.find((x) => x.id === w.requestId);
+  const sheet = ok('GET', `/api/requests/${r.id}/ihc`);
+  assert.deepEqual(sheet.blocks.map((b) => b.phl), state.subjects.filter((s) => s.requestId === r.id).map((s) => s.phl).sort());
+  assert.deepEqual(sheet.stains.map((s) => s.assayId), w.stains.map((s) => s.assayId));
+  const plain = state.requests.find((x) => !x.webRequestId);
+  assert.match(err('GET', `/api/requests/${plain.id}/ihc`), /has no IHC order/);
+  // Requests accepted from the old web form could be made before their NAS request; one can still be linked.
+  r.nasId = null;
   const nas = state.nas.find((n) => !n.requestId);
   ok('POST', `/api/requests/${r.id}/nas`, { nasId: nas.id });
   assert.equal(state.requests.find((x) => x.id === r.id).nasId, nas.id);
   assert.match(err('POST', `/api/requests/${r.id}/nas`, { nasId: nas.id }), /already has a NAS request/);
-
-  const sheet = ok('GET', `/api/requests/${r.id}/ihc`);
-  assert.deepEqual(sheet.blocks.map((b) => b.phl), subjects.map((s) => s.phl).sort());
-  assert.equal(sheet.stains.length, 2);
-
-  const other = state.ihcRequests.find((w) => w.status === 'Submitted');
-  assert.match(err('POST', `/api/ihc/requests/${other.id}/decline`, {}), /reason/);
-  ok('POST', `/api/ihc/requests/${other.id}/decline`, { reason: 'Please send fixed tissue instead.' });
-  assert.equal(state.ihcRequests.find((w) => w.id === other.id).status, 'Declined');
 });
 
 test('catalog: search with fit, edit, check, retire and add', () => {
@@ -194,16 +174,14 @@ test('catalog: search with fit, edit, check, retire and add', () => {
   assert.ok(detail.history.length >= 1);
 });
 
-test('search finds IHC requests, blocks and antibodies', () => {
+test('search finds an IHC request by its number, and antibodies', () => {
   const { ok, state } = setup();
-  const sub = state.ihcRequests.find((w) => w.status === 'Submitted');
-  assert.ok(ok('GET', '/api/search', null, { q: sub.number }).hits.some((h) => h.href === `#/molecular/request/${sub.id}`));
-  const accepted = state.ihcRequests.find((w) => w.status === 'Accepted');
-  assert.ok(ok('GET', '/api/search', null, { q: accepted.number }).hits.some((h) => h.id === accepted.requestId && h.href.startsWith('#/request/')));
+  const w = state.ihcRequests.find((x) => x.requester.last === 'Ferreira');
+  const hits = ok('GET', '/api/search', null, { q: w.number }).hits;
+  assert.ok(hits.some((h) => h.id === w.requestId && h.href === `#/request/${w.requestId}` && h.matched === `IHC request ${w.number}`));
+  assert.ok(hits.every((h) => h.href.startsWith('#/request/')), 'IHC requests are found through their LIMS request');
   const s = ok('GET', '/api/search', null, { q: 'ab101500' });
   assert.ok(s.assays.count >= 2);
-  const ferreira = state.ihcRequests.find((w) => w.requester.last === 'Ferreira');
-  assert.ok(ok('GET', '/api/search', null, { q: 'LF-22' }).hits.some((h) => h.id === ferreira.id && /Block LF-22/.test(h.matched)));
 });
 
 test('data saved before the IHC module gets the catalog on start-up', () => {
@@ -213,19 +191,38 @@ test('data saved before the IHC module gets the catalog on start-up', () => {
   const core = createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T09:00:00` }, save: () => { saved++; } });
   assert.equal(old.assays.length, ihcCatalog.assays.length);
   assert.deepEqual(old.ihcRequests, []);
-  assert.equal(old.version, 9);   // every later upgrade runs too
+  assert.equal(old.version, 10);   // every later upgrade runs too
   assert.deepEqual(old.pathology, {});
-  assert.equal(saved, 7);   // the catalog, the pathology module, and the version-5, 6, 7, 8 and 9 stamps
+  assert.equal(saved, 8);   // the catalog, the pathology module, and the version-5, 6, 7, 8, 9 and 10 stamps
   assert.equal(core.handle('GET', '/api/meta').json.ihc.catalog.entries, ihcCatalog.assays.length);
 });
 
-test('blocks already at MHL keep a link to their original MHL number', () => {
-  const { ok, state } = setup();
-  const okafor = state.ihcRequests.find((w) => w.requester.last === 'Okafor');
-  const res = ok('POST', `/api/ihc/requests/${okafor.id}/accept`, {});
-  const subjects = state.subjects.filter((s) => s.requestId === res.id).sort((a, b) => a.sampleIndex - b.sampleIndex);
-  const sources = subjects.map((s) => state.subjects.find((x) => x.id === s.sourceSubjectId)?.phl);
-  assert.deepEqual(sources, okafor.samples.map((s) => s.blockNo));
-  const sheet = ok('GET', `/api/requests/${res.id}/ihc`);
-  assert.ok(sheet.blocks.every((b) => b.source && b.source.requestNumber));
+test('saved data from version 9 upgrades: web-form requests waiting for review or declined are removed; accepted ones stay', () => {
+  const { state } = setup();
+  const old = structuredClone(state);
+  delete old.calendar; old.version = 9;
+  const accepted = old.ihcRequests[0];
+  delete accepted.source;   // as if accepted from the web form
+  old.ihcRequests.push({ ...structuredClone(accepted), id: 99001, number: 'MH26-0901', status: 'Submitted', requestId: null },
+    { ...structuredClone(accepted), id: 99002, number: 'MH26-0902', status: 'Declined', requestId: null, declineReason: 'Send fixed tissue.' });
+  const core = createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T09:00:00` } });
+  assert.equal(old.version, 10);
+  assert.deepEqual(old.calendar, { people: [], events: [] });
+  assert.deepEqual(old.ihcRequests.map((w) => w.number), state.ihcRequests.map((w) => w.number));
+  const note = old.audit.at(-1);
+  assert.deepEqual([note.action, note.by, note.at], ['IHC_WEB_REMOVED', 'UPGRADE', `${TODAY}T09:00:00`]);
+  assert.match(note.detail, /removed MH26-0901 \(submitted, Varga, Eszter\), MH26-0902 \(declined, Varga, Eszter\)$/);
+  // They are kept, read-only, and listed under Molecular so nobody loses track of them.
+  assert.deepEqual(old.ihcRequestsRemoved.map((w) => w.number), ['MH26-0901', 'MH26-0902']);
+  assert.deepEqual(core.handle('GET', '/api/ihc/requests').json.removed.map((w) => [w.number, w.status, w.investigator]), [['MH26-0901', 'Submitted', 'Varga, Eszter'], ['MH26-0902', 'Declined', 'Varga, Eszter']]);
+  assert.equal(upgradeToV10(old), false);
+  // The accepted one is still worked under Molecular and says where it came from.
+  assert.equal(core.handle('GET', '/api/ihc/requests').json.requests.find((r) => r.id === accepted.id).source, 'WEB');
+  assert.equal(core.handle('GET', `/api/requests/${accepted.requestId}`).json.ihcOrder.fromWebForm, true);
+  // Data with nothing to remove upgrades without a note.
+  const clean = structuredClone(state);
+  delete clean.calendar; clean.version = 9;
+  const notes = clean.audit.length;
+  createCore({ state: clean, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T09:00:00` } });
+  assert.deepEqual([clean.version, clean.audit.length], [10, notes]);
 });

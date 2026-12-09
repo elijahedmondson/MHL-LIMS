@@ -26,7 +26,7 @@ function headerHtml(h, group, page, pages) {
         <div>${f('Investigator Last', cut([h.investigatorLast, h.investigatorFirst].filter(Boolean).join(', '), 50))}${f('Tissue Disp', h.tissueDisp)}</div>
         <div>${f('Request Type', h.typeCode)}${f('Fixative', h.fixative)}${f('Species', h.species)}</div>
         <div>${f('Contact', h.contact)}${f('Pathologist', cut(h.pathologist, 60), 'strong')}</div>
-        <div>${f('ZAP#', h.zap)}${h.studyTitle ? f('Study', cut(h.studyTitle, 70)) : ''}${h.acuc ? f('ACUC', h.acuc) : ''}${h.webRequestNumber ? f('Web Request Id', h.webRequestNumber) : ''}</div>
+        <div>${f('ZAP#', h.zap)}${h.studyTitle ? f('Study', cut(h.studyTitle, 70)) : ''}${h.acuc ? f('ACUC', h.acuc) : ''}${h.ihcNumber ? f('IHC Request Id', h.ihcNumber) : ''}</div>
       </div>
       <div class="ts-right">
         <div>Received Date: <b>${shortDate(h.received)}</b></div>

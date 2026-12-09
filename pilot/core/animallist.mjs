@@ -177,8 +177,8 @@ export function normalizeAnimal(raw, { phi = false, today, order = null, date190
 // ---------- the whole list ----------
 // grid: the sheet's rows (strings). opts: species code, phi, groups (codes of an existing study), expected (MHL numbers
 // on the NAS request), today, necropsy (the request includes necropsy, where sex decides the organ list).
-// groups: the existing study's groups, as codes or { code, sex }. study: false when the request has no study (groups are
-// then only noted on each animal). date1904: from the workbook.
+// groups: the existing study's groups, as codes or { code, sex }. study: false when the request has no study (the groups
+// are then kept with the request itself). date1904: from the workbook.
 export function parseAnimalList(grid, { phi = false, groups = null, study = true, expected = null, today, necropsy = false, header = null, date1904 = false } = {}) {
   const h = header || findHeader(grid);
   const problems = []; const warnings = []; const animals = [];
@@ -227,12 +227,12 @@ export function parseAnimalList(grid, { phi = false, groups = null, study = true
     if (added.size) warnings.push(`Group${added.size === 1 ? '' : 's'} ${[...added].join(', ')} ${added.size === 1 ? 'is' : 'are'} not in the study yet and will be added to it.`);
     if (clash.length) warnings.push(`Check the sex: ${clash.slice(0, 5).join('; ')}${clash.length > 5 ? `; and ${clash.length - 5} more` : ''}.`);
   }
-  if (!study && animals.some((a) => a.groupCode)) warnings.push('There is no study, so the groups are only noted on each animal. Choose New study or Existing study to keep them as study groups.');
+  if (!study && animals.some((a) => a.groupCode)) warnings.push('There is no study, so the groups are kept with this request (they can be changed later under Pathology). Choose New study or Existing study to make them study groups.');
   const s = summarize(animals);
   if (expected != null && animals.length && animals.length !== expected) warnings.push(`The NAS request is for ${expected} MHL number${expected === 1 ? '' : 's'}; the list has ${animals.length} animals, so the request will have ${animals.length}.`);
   if (phi && animals.some((a) => a.notes)) warnings.push('Human-derived material: check that the notes hold no names, record numbers or dates.');
   if (necropsy && s.noSex) warnings.push(`${s.noSex} animal${s.noSex === 1 ? ' has' : 's have'} no sex given, so ${s.noSex === 1 ? 'its' : 'their'} necropsy organ list will not be sex-specific.`);
-  for (const g of s.groups) if (g.treatments.length > 1) warnings.push(`Group ${g.code} lists ${g.treatments.length} treatments (${g.treatments.join('; ')}); the study keeps the first, and each animal's own treatment goes in its notes.`);
+  for (const g of s.groups) if (g.treatments.length > 1) warnings.push(`Group ${g.code} lists ${g.treatments.length} treatments (${g.treatments.join('; ')}); the group keeps the first, and each animal's own treatment goes in its notes.`);
   if (animals.some((a) => !a.groupCode) && animals.some((a) => a.groupCode)) warnings.push('Some animals have no group.');
   const rowWarnings = [...new Set(animals.flatMap((a) => a.warnings))];
   warnings.push(...rowWarnings);

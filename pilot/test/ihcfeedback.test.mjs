@@ -28,6 +28,14 @@ function fresh() {
   const fails = (method, p, body = null) => { const r = core.handle(method, p, {}, body); assert.notEqual(r.status, 200, `${p} should fail`); return r.json.error; };
   return { state, core, call, fails };
 }
+// An IHC request ordered with a new request, as New request makes it (four mouse lung blocks, scanned at 20x).
+function order(t, stains, extra = {}) {
+  const nas = t.state.nas.find((n) => n.requester.last === 'Abernathy');
+  const ihc = { tissue: 'Lungs', sampleType: 'BLOCK', addOn: false, he: { on: false, perBlock: 1 }, unstained: { on: false, perBlock: 1 }, scan: { x20: true, x40: false }, stains, ...extra };
+  const est = t.call('POST', '/api/requests/ihc-estimate', { n: 4, species: 'MOUSE', fixative: '10%NBF', ihc }).estimate;
+  const res = t.call('POST', '/api/requests', { nasId: nas.id, type: 'MOLEC', n: 4, species: 'MOUSE', fixative: '10%NBF', study: { mode: 'none' }, areas: est.areas, lines: est.lines, ihc });
+  return t.state.ihcRequests.find((w) => w.requestId === res.id);
+}
 // The test record the IHC team made, as typed into the form.
 const testAssay = (extra = {}) => ({ name: 'test 11-11 11:59', dilution: '1:2000 ONRT', retrieval: 'S2367 20\' 97C', digestion: 'Not used', kit: 'NGS, 2Ab Goat anti-Rabbit HRP',
   fixative: '10% NBF', species: 'Human', control: 'Tonsil', manufacturer: 'DAKO', catalog: 'Mabcd', ...extra });
@@ -173,7 +181,7 @@ test('the whole catalog downloads as an Excel workbook with every column, readab
 });
 
 // ---------- the two questions: change stains on an IHC request ----------
-test('a wrong antibody is replaced before accepting: Whitcombe\'s human CD8 becomes a mouse CD8, with the reason in the history', () => {
+test('a wrong antibody is replaced on an IHC request: Whitcombe\'s human CD8 becomes a mouse CD8, with the reason in the history', () => {
   const t = fresh();
   const w = t.state.ihcRequests.find((x) => x.requester.last === 'Whitcombe');
   let d = t.call('GET', `/api/ihc/requests/${w.id}`);
@@ -181,6 +189,7 @@ test('a wrong antibody is replaced before accepting: Whitcombe\'s human CD8 beco
   const human = w.stains[0];
   const mouse = t.state.assays.find((a) => a.status === 'Active' && /^CD8/.test(a.name) && a.kind === 'IHC' && a.speciesTags.includes('Mouse') && !a.speciesTags.includes('Human') && a.fixTags.includes('NBF'));
   assert.ok(mouse, 'the catalog has a mouse CD8 protocol for NBF');
+  assert.match(t.fails('PUT', `/api/ihc/requests/${w.id}/stains`, { stains: [{ assayId: mouse.id, chromogen: 'DAB' }] }), /Give a reason/);
   const res = t.call('PUT', `/api/ihc/requests/${w.id}/stains`, { stains: [{ assayId: mouse.id, chromogen: 'DAB' }], reason: 'Wrong species: mouse CD8' });
   assert.match(res.change, new RegExp(`^Replaced CD8 #${human.assayId} \\(Human.*\\) with ${mouse.name.replace(/[()]/g, '\\$&')} #${mouse.id} \\(`));
   d = t.call('GET', `/api/ihc/requests/${w.id}`);
@@ -189,7 +198,7 @@ test('a wrong antibody is replaced before accepting: Whitcombe\'s human CD8 beco
   assert.equal(d.history[0].action, 'IHC_STAINS_CHANGED');
   assert.match(d.history[0].detail, /Reason: Wrong species: mouse CD8$/);
   assert.equal(d.request.stains[0].snapshot.id, mouse.id);
-  assert.match(t.fails('PUT', `/api/ihc/requests/${w.id}/stains`, { stains: [{ assayId: mouse.id, chromogen: 'DAB' }] }), /Nothing changed/);
+  assert.match(t.fails('PUT', `/api/ihc/requests/${w.id}/stains`, { stains: [{ assayId: mouse.id, chromogen: 'DAB' }], reason: 'again' }), /Nothing changed/);
 });
 
 test('a stain is added to an IHC request in progress: the estimate grows by the difference and the worksheet shows it', () => {
@@ -227,9 +236,7 @@ test('a stain is added to an IHC request in progress: the estimate grows by the 
   t.call('POST', `/api/ihc/requests/${w.id}/work`, { status: 'Done' });
   assert.match(t.fails('PUT', `/api/ihc/requests/${w.id}/stains`, { stains, reason: 'x' }), /marked done/);
   const f = t.state.ihcRequests.find((x) => x.requester.last === 'Ferreira');
-  assert.match(t.fails('PUT', `/api/ihc/requests/${f.id}/stains`, { stains: [] }), /Keep at least one stain/);
-  const declined = t.state.ihcRequests.find((x) => x.status === 'Declined');
-  assert.match(t.fails('PUT', `/api/ihc/requests/${declined.id}/stains`, { stains }), /was declined/);
+  assert.match(t.fails('PUT', `/api/ihc/requests/${f.id}/stains`, { stains: [], reason: 'x' }), /Keep at least one stain/);
 });
 
 // ---------- upgrade, MHL numbers, bundle ----------
@@ -239,7 +246,7 @@ test('saved data from version 7 upgrades: assays get the new fields, and nothing
   old.version = 7;
   const fields = old.assays.map((a) => IHC.ASSAY_FIELDS.map(([k]) => a[k]).join('|'));
   createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
-  assert.equal(old.version, 9);   // version 9 (outside sources) runs after it
+  assert.equal(old.version, 10);   // versions 9 (outside sources) and 10 run after it
   assert.ok(old.assays.every((a) => a.visibility === 'Public' && a.preferred === false && a.result === '' && a.clone === '' && a.platformSet === ''));
   assert.deepEqual(old.assays.map((a) => IHC.ASSAY_FIELDS.map(([k]) => a[k]).join('|')), fields);
   assert.equal(upgradeToV8(old), false);
@@ -269,31 +276,34 @@ test('analyzer sample IDs printed with the old PHL# prefix still match', async (
 
 test('changing stains only checks the new ones: a kept stain whose assay was retired or re-coded since is left as requested', () => {
   const t = fresh();
-  const W = () => t.state.ihcRequests.find((x) => x.requester.last === 'Okafor');
+  const ki67 = t.state.assays.find((a) => a.status === 'Active' && a.name === 'Ki-67' && a.species === 'Mouse' && a.fixative === '10% NBF');
+  const cd3 = t.state.assays.find((a) => a.status === 'Active' && a.name === 'CD3' && a.species === 'Mouse' && a.catalog.startsWith('ab231775'));
+  const id = order(t, [{ assayId: ki67.id }, { assayId: cd3.id }]).id;
+  const W = () => t.state.ihcRequests.find((x) => x.id === id);
   const kept = W().stains.map((s) => ({ assayId: s.assayId, chromogen: s.chromogen }));
   t.call('POST', `/api/ihc/assays/${kept[0].assayId}/retire`, { reason: 'replaced by a new clone' });
   t.call('PATCH', `/api/ihc/assays/${kept[1].assayId}`, { chromogenSet: 'Fluorescent' });
-  assert.match(t.fails('PUT', `/api/ihc/requests/${W().id}/stains`, { stains: kept }), /Nothing changed/, 'no false chromogen change for a stain re-coded in the catalog');
+  assert.match(t.fails('PUT', `/api/ihc/requests/${W().id}/stains`, { stains: kept, reason: 'check' }), /Nothing changed/, 'no false chromogen change for a stain re-coded in the catalog');
   const ki = t.state.assays.find((a) => a.status === 'Active' && a.name === 'Ki-67' && a.kind === 'IHC' && a.id !== kept[0].assayId);
-  const res = t.call('PUT', `/api/ihc/requests/${W().id}/stains`, { stains: [...kept, { assayId: ki.id, chromogen: 'Red' }] });
+  const res = t.call('PUT', `/api/ihc/requests/${W().id}/stains`, { stains: [...kept, { assayId: ki.id, chromogen: 'Red' }], reason: 'Ki-67 in red as well' });
   assert.match(res.change, /^Added Ki-67/);
   assert.deepEqual(W().stains.slice(0, 2).map((s) => [s.snapshot.status, s.snapshot.chromogen]), [['Active', 'DAB'], ['Active', 'DAB']]);
   assert.equal(W().stains[2].chromogen, 'Red');
   // A retired assay cannot be added as a new stain.
   const w2 = t.state.ihcRequests.find((x) => x.requester.last === 'Whitcombe');
-  assert.match(t.fails('PUT', `/api/ihc/requests/${w2.id}/stains`, { stains: [{ assayId: kept[0].assayId }] }), /retired and can no longer be requested/);
+  assert.match(t.fails('PUT', `/api/ihc/requests/${w2.id}/stains`, { stains: [{ assayId: kept[0].assayId }], reason: 'x' }), /retired and can no longer be requested/);
 });
 
 test('two stains of one assay, chromogen changes and new-antibody details are compared stain by stain', () => {
   const t = fresh();
   const W = () => t.state.ihcRequests.find((x) => x.requester.last === 'Whitcombe');
   const cd8 = W().stains[0].assayId;
-  t.call('PUT', `/api/ihc/requests/${W().id}/stains`, { stains: [{ assayId: cd8, chromogen: 'DAB' }, { assayId: cd8, chromogen: 'Red' }] });
-  assert.match(t.fails('PUT', `/api/ihc/requests/${W().id}/stains`, { stains: [{ assayId: cd8, chromogen: 'DAB' }, { assayId: cd8, chromogen: 'Red' }] }), /Nothing changed/);
-  assert.match(t.call('PUT', `/api/ihc/requests/${W().id}/stains`, { stains: [{ assayId: cd8, chromogen: 'Red' }, { assayId: cd8, chromogen: 'Red' }] }).change, /chromogen DAB → Red/);
+  t.call('PUT', `/api/ihc/requests/${W().id}/stains`, { stains: [{ assayId: cd8, chromogen: 'DAB' }, { assayId: cd8, chromogen: 'Red' }], reason: 'a red one too' });
+  assert.match(t.fails('PUT', `/api/ihc/requests/${W().id}/stains`, { stains: [{ assayId: cd8, chromogen: 'DAB' }, { assayId: cd8, chromogen: 'Red' }], reason: 'x' }), /Nothing changed/);
+  assert.match(t.call('PUT', `/api/ihc/requests/${W().id}/stains`, { stains: [{ assayId: cd8, chromogen: 'Red' }, { assayId: cd8, chromogen: 'Red' }], reason: 'both red' }).change, /chromogen DAB → Red/);
   const F = () => t.state.ihcRequests.find((x) => x.requester.last === 'Ferreira');
   const stains = F().stains.map((s) => (s.newAntibody ? { newAntibody: { ...s.newAntibody, supplied: false }, chromogen: s.chromogen } : { assayId: s.assayId, chromogen: s.chromogen }));
-  assert.match(t.call('PUT', `/api/ihc/requests/${F().id}/stains`, { stains }).change, /SLC7A11 \(xCT\) \(not in catalog\): supplied by the investigator: no/);
+  assert.match(t.call('PUT', `/api/ihc/requests/${F().id}/stains`, { stains, reason: 'MHL buys it' }).change, /SLC7A11 \(xCT\) \(not in catalog\): supplied by the investigator: no/);
   const codes = t.call('GET', `/api/ihc/requests/${F().id}`).estimate.lines.map((l) => l.code);
   assert.ok(codes.includes('HP006004') && !codes.includes('HP006005'), 'MHL now buys the antibody, so the slide is priced HP006004');
 });
@@ -338,13 +348,12 @@ test('a double stain keeps the platform built from its two protocols, and ignore
   assert.equal(a.platform, 'Leica Bond', 'clearing the choice restores the built platform');
 });
 
-test('non-breaking spaces read as spaces; the investigator form refuses protocols that are not public', () => {
+test('non-breaking spaces read as spaces; staff may order a protocol that is not public (there is no investigator form)', () => {
   assert.equal(IHC.classify({ name: 'X', kit: 'anti-HRP\u00a0594' }).chromogen, 'Fluorescent');
   assert.equal(IHC.classify({ name: 'X', kit: 'Bond Polymer Refine', dilution: '1:200 ON\u00a0RT' }).platform, 'Manual');
   const t = fresh();
   const cd3 = t.state.assays.find((a) => a.status === 'Active' && a.name === 'CD3');
   t.call('PATCH', `/api/ihc/assays/${cd3.id}`, { visibility: 'Internal' });
-  const body = { requester: { last: 'Test', email: 't@example.org' }, billTo: 'Test', projectId: 'P1', species: 'Mouse', fixativeUsed: '10% NBF',
-    samples: [{ tissue: 'Liver', blockNo: '1', type: 'BLOCK' }], stains: [{ assayId: cd3.id }] };
-  assert.match(t.fails('POST', '/api/ihc/requests', body), /not offered to investigators/);
+  assert.deepEqual(order(t, [{ assayId: cd3.id }]).stains.map((s) => s.assayId), [cd3.id]);
+  assert.equal(t.core.handle('POST', '/api/ihc/requests', {}, {}).status, 404);
 });

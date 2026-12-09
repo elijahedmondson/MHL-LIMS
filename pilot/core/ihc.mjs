@@ -148,7 +148,7 @@ export const PLATFORMS = ['Manual', 'Leica Bond', 'Ventana'];
 export const CHROMOGENS = ['DAB', 'Red', 'DAB + Red', 'Fluorescent', 'X-gal'];
 export const HOSTS_LIST = ['Rabbit', 'Mouse', 'Rat', 'Goat', 'Sheep', 'Donkey', 'Chicken', 'Guinea pig', 'Hamster', 'Human', 'Not applicable'];
 export const CLONALITIES = ['Monoclonal', 'Polyclonal', 'Not applicable'];
-export const VISIBILITY = [['Public', 'Public: investigators can request it'], ['Internal', 'Not public: MHL staff only']];
+export const VISIBILITY = [['Public', 'Public: may be offered to investigators'], ['Internal', 'Not public: MHL staff only']];
 export const RESULTS = [['', 'Not recorded'], ['Works', 'Works'], ['Optimizing', 'Being optimized'], ['Failed', 'Did not work']];
 export const resultLabel = (r) => RESULTS.find(([k]) => k === r)?.[1] || 'Not recorded';
 export const EXTRA_FIELDS = [
@@ -402,7 +402,7 @@ export function catalogSheets(assays, { filtered = false, today = '', source = '
       ['Antibody clone, host, clonality', 'As entered on the assay; where nobody has entered them, as read from the antibody name and catalog number. N/A = not applicable.'],
       ['Kind, platform, chromogen', 'Worked out from the detection kit and dilution unless set by hand on the assay.'],
       ['Target gene, RRID', 'The target\'s gene symbol and the antibody\'s RRID (Antibody Registry), as entered or accepted on the assay page. N/A = not applicable.'],
-      ['Public', 'Public: investigators can request it. Not public: MHL staff only.'],
+      ['Public', 'Public: may be offered to investigators. Not public: MHL staff only.'],
       ['Preferred', 'The protocol to use first when there are several for the same target.'],
       ['Result', 'Works, Being optimized, Did not work, or not recorded.'],
       ['Needs checking', 'Something the import repaired or found missing; see the assay page in the LIMS.'],

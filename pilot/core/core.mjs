@@ -19,6 +19,7 @@ import * as MAIL from './estimatemail.mjs';
 import * as XEN from './xenium.mjs';
 import * as ANIMALS from './animallist.mjs';
 import * as OUT from './outside.mjs';
+import * as CALX from './calendar.mjs';
 import { describe, sig, fisherExact } from './stats.mjs';
 import { AREAS, AREA_ORDER, TERMINAL_AREAS, REQUEST_TYPES, SPECIES, DICTIONARIES, NECROPSY_EXTRAS, PERFUSION_CODES, PATHOLOGISTS } from './defs.mjs';
 
@@ -34,7 +35,7 @@ export function addDays(iso, days) {
 
 export function emptyState(today) {
   return {
-    version: 9,
+    version: 10,
     createdOn: today,
     settings: { initials: '', pricingFrom: '2026-01-01', instrumentFolders: { chemistry: '', hematology: '' } },
     counters: {},
@@ -49,6 +50,7 @@ export function emptyState(today) {
     estimates: [],
     xenium: { runs: [] },
     outside: newOutside(),
+    calendar: CALX.newCalendar(),
   };
 }
 
@@ -56,6 +58,48 @@ export function emptyState(today) {
 export const newOutside = () => ({ hpa: { version: '', summary: null, tissue: null, genes: {}, tissueByGene: {} }, registry: { import: null, rows: [] } });
 
 const newWsi = () => ({ scanners: WSIX.SCANNERS.map((s) => ({ ...s, status: 'Available', folder: '', serials: [], notes: '' })), images: [], runs: [] });
+
+// Data saved before version 10: IHC requests are no longer sent from a web form; every IHC request is ordered under
+// New request. Web-form requests still waiting for review, or declined, leave the list of IHC requests: they are kept,
+// read-only, in state.ihcRequestsRemoved (Molecular lists them) and the history names them. Ones already accepted keep
+// their request, MHL numbers and estimate, and stay on Molecular as "from the old web form". There is room for the lab
+// calendar. A request without a study whose animal list's groups were kept as "Group: X" in each animal's notes gets
+// those groups back as its own.
+export function upgradeToV10(state, now = null) {
+  if (state.version >= 10 && state.calendar) return false;
+  const gone = (state.ihcRequests || []).filter((w) => w.status !== 'Accepted' && !w.requestId);
+  if (gone.length) {
+    state.ihcRequests = state.ihcRequests.filter((w) => !gone.includes(w));
+    state.ihcRequestsRemoved = [...(state.ihcRequestsRemoved || []), ...gone];
+    state.counters ||= {};
+    state.counters.id = (state.counters.id || 1000) + 1;
+    const who = (w) => [w.requester?.last, w.requester?.first].filter(Boolean).join(', ');
+    (state.audit ||= []).push({ id: state.counters.id, at: (now && now()) || `${state.createdOn || '2026-01-01'}T00:00:00`, by: 'UPGRADE', action: 'IHC_WEB_REMOVED', entity: 'ihc', entityId: 0,
+      detail: `IHC requests from the web form are no longer used; removed ${gone.map((w) => `${w.number} (${String(w.status).toLowerCase()}${who(w) ? `, ${who(w)}` : ''})`).join(', ')}` });
+  }
+  for (const w of state.ihcRequests || []) w.source ||= 'WEB';
+  for (const r of state.requests || []) {
+    if (r.studyId || r.groups?.length) continue;
+    const subjects = (state.subjects || []).filter((s) => s.requestId === r.id);
+    const found = new Map();   // code (upper case) -> { code, sexes }
+    for (const s of subjects) {
+      const m = !s.groupCode && typeof s.notes === 'string' ? s.notes.match(/(?:^|\. )Group: (.{1,20}?)(?=\. |$)/) : null;
+      if (!m) continue;
+      const code = m[1].trim();
+      const k = code.toUpperCase();
+      if (!found.has(k)) found.set(k, { code, sexes: new Set() });
+      found.get(k).sexes.add(s.sex || '');
+      s.groupCode = found.get(k).code;
+      s.notes = s.notes.replace(m[0], '').replace(/^\. /, '').trim();
+    }
+    if (found.size) {
+      r.groups = [...found.values()].map(({ code, sexes }) => ({ code, name: '', sex: sexes.size === 1 && ['F', 'M'].includes([...sexes][0]) ? [...sexes][0] : '', genotype: '', treatment: '' }));
+    }
+  }
+  state.calendar ||= CALX.newCalendar();
+  state.version = 10;
+  return true;
+}
 
 // Data saved before version 9: assays gain their links to outside sources (the target's gene symbol, UniProt accession
 // and RRID, all empty, and no saved pages), and there is room for imported HPA and Antibody Registry data.
@@ -193,6 +237,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   if (upgradeToV7(state)) commit();
   if (upgradeToV8(state)) commit();
   if (upgradeToV9(state)) commit();
+  if (upgradeToV10(state, () => clock.now())) commit();
 
   function audit(action, entity, entityId, detail = '', who = null) {
     state.audit.push({ id: nextId(), at: clock.now(), by: who || by(), action, entity, entityId, detail });
@@ -213,6 +258,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   const getCharge = (id) => state.charges.find((c) => c.id === Number(id)) || (() => { throw new HttpError(404, 'Charge not found.'); })();
   const nasOf = (r) => state.nas.find((n) => n.id === r.nasId) || null;
   const studyOf = (r) => (r.studyId ? state.studies.find((s) => s.id === r.studyId) : null);
+  // A study's requests use the study's groups; a request without a study (slides submitted for pathology, say) keeps its own.
+  const groupsOfRequest = (r) => studyOf(r)?.groups ?? (r.groups || []);
   const subjectsOf = (r) => state.subjects.filter((s) => s.requestId === r.id).sort((a, b) => a.phl.localeCompare(b.phl));
   const chargesOf = (r) => state.charges.filter((c) => c.requestId === r.id);
   // A NAS request can fund several LIMS requests (say a pilot and then the main study); they share its authorization.
@@ -333,7 +380,6 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
         pathologists: PATHOLOGISTS, flagText: IHC.FLAG_TEXT, speciesTags: IHC.SPECIES_TAGS, fixTags: IHC.FIXATIVE_TAGS, fields: IHC.ASSAY_FIELDS,
         catalog: { name: ihcCatalog?.name || 'IHC assay catalog', source: ihcCatalog?.source || '', convertedOn: ihcCatalog?.convertedOn || '', entries: state.assays.length,
           active: state.assays.filter((a) => a.status === 'Active').length, flagged: state.assays.filter((a) => a.status !== 'Retired' && a.flags.some((f) => f !== 'duplicate')).length },
-        waiting: state.ihcRequests.filter((w) => w.status === 'Submitted').length,
         unassigned: state.ihcRequests.filter((w) => w.status === 'Accepted' && !w.assignedTo && w.workStatus !== 'Done').length,
         xeniumQueue: state.subjects.filter((s) => s.area === 'SPATL' && !onActiveRun(s.id)).length,
         xeniumActive: state.xenium.runs.filter((x) => XEN.isActive(x)).length,
@@ -363,26 +409,18 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const hits = [];
     for (const r of state.requests) {
       const nas = nasOf(r); const study = studyOf(r);
-      const web = r.webRequestId ? state.ihcRequests.find((w) => w.id === r.webRequestId) : null;
+      const order = r.webRequestId ? state.ihcRequests.find((w) => w.id === r.webRequestId) : null;
       let matched = null;
       if (r.number.startsWith(t)) matched = `Request ${r.number}`;
       else if (nas && nas.number.toUpperCase() === t) matched = `NAS# ${nas.number}`;
       else if (study && study.zap.toUpperCase() === t) matched = `ZAP# ${study.zap}`;
-      else if (web && web.number.replace('-', '').startsWith(t.replace('-', ''))) matched = `IHC request ${web.number}`;
+      else if (order && order.number.replace('-', '').startsWith(t.replace('-', ''))) matched = `IHC request ${order.number}`;
       else {
         const s = state.subjects.find((x) => x.requestId === r.id && x.phl.startsWith(t));
         if (s) matched = `MHL# ${s.phl}`;
         else if (r.pi.last.toUpperCase().startsWith(t)) matched = `Investigator ${r.pi.last}`;
       }
       if (matched) hits.push({ id: r.id, href: `#/request/${r.id}`, number: r.number, pi: piName(r.pi), type: REQUEST_TYPES[r.type].name, status: r.status, zap: study?.zap || null, received: r.received, matched, billing: billingSummary(r) });
-    }
-    // IHC requests from the web form that are not (yet) LIMS requests.
-    for (const w of state.ihcRequests.filter((x) => !x.requestId)) {
-      let matched = null;
-      if (w.number.replace('-', '').startsWith(t.replace('-', ''))) matched = `IHC request ${w.number}`;
-      else if (w.requester.last.toUpperCase().startsWith(t)) matched = `Investigator ${w.requester.last}`;
-      else if (w.samples.some((s) => s.blockNo && s.blockNo.toUpperCase().startsWith(t))) matched = `Block ${w.samples.find((s) => s.blockNo.toUpperCase().startsWith(t)).blockNo}`;
-      if (matched) hits.push({ id: w.id, href: `#/molecular/request/${w.id}`, number: w.number, pi: piName(w.requester), type: 'IHC request from the web form', status: w.status, zap: null, received: w.submittedOn, matched });
     }
     // Cost estimates (the current revision of each), by number or investigator.
     const tq = estimateQuery(t).replace(/[\s-]/g, '');
@@ -406,11 +444,13 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const study = studyOf(r);
     const subjects = subjectsOf(r).map((s) => ({ ...s, necropsy: state.necropsies[s.id]?.status || null, pathology: state.pathology[s.id]?.status || null }));
     const track = AREAS.filter((a) => a.code === 'ENTRY' || a.code === 'QC-PA' || r.areas.includes(a.code));
-    const web = r.webRequestId ? state.ihcRequests.find((w) => w.id === r.webRequestId) : null;
+    const order = r.webRequestId ? state.ihcRequests.find((w) => w.id === r.webRequestId) : null;
     return {
       request: { ...r, piName: piName(r.pi), typeName: REQUEST_TYPES[r.type].name },
       nas: nasOf(r) ? nasView(nasOf(r)) : null, study: study ? { id: study.id, zap: study.zap, title: study.title, acuc: study.acuc } : null,
-      webRequest: web ? { id: web.id, number: web.number, submittedOn: web.submittedOn, pathologist: web.pathologist, stains: web.stains.length } : null,
+      groups: groupsOfRequest(r), groupsEditable: !study,
+      // The IHC order made with this request (r.webRequestId is its id: a name kept from the old web form).
+      ihcOrder: order ? { id: order.id, number: order.number, orderedOn: order.submittedOn, stains: order.stains.length, fromWebForm: order.source !== 'NEW_REQUEST' } : null,
       openNas: r.nasId ? [] : state.nas.filter((n) => !n.closed).map((n) => ({ id: n.id, number: n.number, requester: n.requester, authorized: n.authorized, requests: requestsOfNas(n).length })),
       subjects, track,
       charges: chargesOf(r).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id).map(chargeView),
@@ -438,7 +478,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function trackingSheet({ params }) {
     const r = getRequest(params[0]);
     const nas = nasOf(r); const study = studyOf(r);
-    const web = r.webRequestId ? state.ihcRequests.find((w) => w.id === r.webRequestId) : null;
+    const order = r.webRequestId ? state.ihcRequests.find((w) => w.id === r.webRequestId) : null;
     const subjects = subjectsOf(r);
     const pathologists = [...new Set(subjects.map((s) => state.pathology[s.id]?.pathologist || state.pathAssign[s.id]).filter(Boolean))];
     const columns = SHEET_COLUMNS.filter(([code]) => code !== 'SPATL' || r.areas.includes('SPATL'))
@@ -462,11 +502,11 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       header: {
         lab: r.lab, number: r.number, typeCode: r.type, typeName: REQUEST_TYPES[r.type].name, investigatorLast: r.pi.last, investigatorFirst: r.pi.first || '',
         fixative: r.fixative || '', tissueDisp: r.tissueDisp || '', species: SPECIES[r.species]?.name || r.species, contact: r.createdBy || '',
-        // The pathologist assigned in the LIMS; failing that, the one the investigator asked for on the IHC web request.
-        pathologist: pathologists.join(', ') || (web?.pathologist && web.pathologist !== PATHOLOGISTS[0] ? web.pathologist : ''),
+        // The pathologists assigned in the LIMS; failing that, one asked for on an IHC request from the old web form.
+        pathologist: pathologists.join(', ') || (order?.pathologist && order.pathologist !== PATHOLOGISTS[0] ? order.pathologist : ''),
         zap: study?.zap || '', studyTitle: study?.title || '', acuc: study?.acuc || '', description: r.description || '',
         nasNumber: nas?.number || '', approvedBudget: nas?.authorized ?? null, estimatedCost: r.estimateTotal, received: r.received, due: r.due,
-        chargeType: r.chargeType, estTurnaroundDays: REQUEST_TYPES[r.type].days, webRequestNumber: web?.number || '', printedOn: clock.today(),
+        chargeType: r.chargeType, estTurnaroundDays: REQUEST_TYPES[r.type].days, ihcNumber: order?.number || '', printedOn: clock.today(),
       },
       columns, groups, count: subjects.length,
     };
@@ -584,32 +624,32 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     });
   }
 
-  // Each MHL number gets its animal's details; the study gets any group it does not have yet.
+  // Each MHL number gets its animal's details. Groups belong to the study; a request without one keeps its own groups
+  // (edited later under Pathology). Either way the list's groups are added if they are not there yet.
   function applyAnimals(request, animals, fileName) {
     const subjects = state.subjects.filter((s) => s.requestId === request.id).sort((a, b) => a.phl.localeCompare(b.phl));
     const study = request.studyId ? state.studies.find((s) => s.id === request.studyId) : null;
-    if (study) {
-      for (const g of ANIMALS.groupsFromAnimals(animals)) {
-        if (!study.groups.some((x) => x.code.toLowerCase() === g.code.toLowerCase())) study.groups.push(g);
-      }
+    const holder = study || request;
+    holder.groups ||= [];
+    for (const g of ANIMALS.groupsFromAnimals(animals)) {
+      if (!holder.groups.some((x) => x.code.toLowerCase() === g.code.toLowerCase())) holder.groups.push(g);
     }
-    const codeOf = (c) => (c && study ? study.groups.find((x) => x.code.toLowerCase() === c.toLowerCase())?.code : c) || null;
-    const groupTreatment = (c) => (study ? study.groups.find((x) => x.code === c)?.treatment : '') || '';
+    const codeOf = (c) => (c ? holder.groups.find((x) => x.code.toLowerCase() === c.toLowerCase())?.code : null) || null;
+    const groupTreatment = (c) => holder.groups.find((x) => x.code === c)?.treatment || '';
     subjects.forEach((s, i) => {
       const a = animals[i];
-      // Groups belong to a study; without one, the animal's group is kept in its notes.
-      const code = study ? codeOf(a.groupCode) : null;
-      const noted = !study && a.groupCode ? `Group: ${a.groupCode}` : '';
+      const code = codeOf(a.groupCode);
       // A treatment that differs from its group's goes into the animal's notes, so it is not lost.
       const ownTreatment = a.treatment && a.treatment !== groupTreatment(code) ? `Treatment: ${a.treatment}` : '';
       Object.assign(s, { groupCode: code, sex: a.sex || null, strain: a.strain, genotype: a.genotype, dob: a.dob || null, age: a.age, cage: a.cage,
-        notes: [a.notes, noted, ownTreatment].filter(Boolean).join('. ') });
+        notes: [a.notes, ownTreatment].filter(Boolean).join('. ') });
       if (a.priority === 'S' || a.priority === 'P') s.priority = a.priority;
     });
     request.animalList = { fileName, animals: animals.length, by: by(), at: clock.now() };
   }
 
-  // Issues the request number and MHL numbers and accessions them. Shared by NAS intake and accepted IHC requests.
+  // Issues the request number and MHL numbers and accessions them, for New request (and, before version 10, IHC requests
+  // accepted from the web form).
   // ---------- request numbers ----------
   // Automatic: lab + two-digit year + counter (HP260103), skipping any number already used. By hand: a number such as a
   // legacy PHL request ID (270333, 270333A). The Rpt080 billing extract identifies a request by its lab letter and the
@@ -700,7 +740,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return { request, phls };
   }
 
-  // A request accepted from the IHC web form may not have a NAS request yet; link one later.
+  // Every new request starts from a NAS request; one accepted from the IHC web form before version 10 may not have had
+  // one, so a NAS request can still be linked later.
   function linkNas({ params, body }) {
     const r = getRequest(params[0]);
     if (r.nasId) fail(`Request ${r.number} already has a NAS request.`);
@@ -983,11 +1024,13 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const subj = getSubject(params[0]);
     const study = subj.studyId ? state.studies.find((s) => s.id === subj.studyId) : null;
     if (body.groupCode !== undefined) {
-      const code = text(body.groupCode, 20) || null;
-      if (code && !study?.groups.some((g) => g.code === code)) fail(`Group ${code} is not defined for this study.`);
-      subj.groupCode = code;
-      const g = study?.groups.find((x) => x.code === code);
-      if (g?.sex && !body.sex) subj.sex = g.sex;
+      const groups = study ? study.groups : (requestOf(subj).groups || []);
+      const typed = text(body.groupCode, 20);
+      const g = typed ? groups.find((x) => x.code.toUpperCase() === typed.toUpperCase()) : null;
+      if (typed && !g) fail(`Group ${typed} is not defined for this ${study ? 'study' : 'request'}.`);
+      subj.groupCode = g?.code || null;
+      // A group of one sex fills in an animal's missing sex; a sex already recorded is kept.
+      if (g && (g.sex === 'F' || g.sex === 'M') && !subj.sex && body.sex === undefined) subj.sex = g.sex;
     }
     if (body.sex !== undefined) subj.sex = ['M', 'F', 'U'].includes(body.sex) ? body.sex : null;
     if (body.label !== undefined) subj.label = text(body.label, 40) || subj.label;
@@ -996,6 +1039,76 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     audit('SUBJECT_EDITED', 'request', subj.requestId, subj.phl);
     commit();
     return { subject: subj };
+  }
+
+  // ---------- groups for a request without a study ----------
+  // Animals that come without a necropsy or a ZAP study (slides or blocks submitted for pathology) can still be put in
+  // groups, so the pathology summary and reports are by group. The request keeps the groups; a study's requests use the
+  // study's groups, which are set on the study page.
+  function readGroups(list) {
+    const groups = (Array.isArray(list) ? list : []).slice(0, 40).map((g) => ({
+      code: text(g?.code, 20), name: text(g?.name, 100), sex: ['M', 'F', 'U'].includes(g?.sex) ? g.sex : '', genotype: text(g?.genotype, 100), treatment: text(g?.treatment, 200),
+    })).filter((g) => g.code || g.name || g.genotype || g.treatment);
+    if (groups.some((g) => !g.code)) fail('Each group needs a code, such as G1.');
+    if (groups.some((g) => ['(none)', 'all'].includes(g.code.toLowerCase()))) fail('"(none)" and "All" are used by the summaries; choose another group code.');
+    const codes = groups.map((g) => g.code.toUpperCase());
+    if (new Set(codes).size !== codes.length) fail('Each group needs its own code.');
+    return groups;
+  }
+
+  function requestGroups({ params }) {
+    const r = getRequest(params[0]);
+    const study = studyOf(r);
+    return {
+      request: { id: r.id, number: r.number, piName: piName(r.pi), type: REQUEST_TYPES[r.type].name, status: r.status, areas: r.areas, species: SPECIES[r.species]?.name || r.species },
+      study: study ? { id: study.id, zap: study.zap, title: study.title } : null, editable: !study, groups: groupsOfRequest(r),
+      animals: subjectsOf(r).map((s) => ({ id: s.id, phl: s.phl, label: s.label, restricted: !!s.restricted, groupCode: s.groupCode || '', sex: s.sex || '', priority: s.priority,
+        strain: s.strain || '', genotype: s.genotype || '', notes: s.notes || '', necropsy: state.necropsies[s.id]?.status || null,
+        pathology: r.areas.includes('PATHO') ? caseStatus(s) : null, signed: state.pathology[s.id]?.status === 'SIGNED' })),
+    };
+  }
+
+  // Saves the groups and, in the same step, which group (and sex) each animal is. Animals not listed keep theirs.
+  function setRequestGroups({ params, body }) {
+    const r = getRequest(params[0]);
+    const study = studyOf(r);
+    if (study) fail(`Request ${r.number} belongs to study ${study.zap}; its groups are set on the study page.`);
+    const groups = readGroups(body.groups);
+    const byCode = new Map(groups.map((g) => [g.code.toUpperCase(), g]));
+    const subjects = subjectsOf(r);
+    const byId = new Map(subjects.map((s) => [s.id, s]));
+    const want = new Map();
+    for (const a of Array.isArray(body.animals) ? body.animals : []) {
+      const s = byId.get(Number(a?.id));
+      if (!s) fail('An animal in the list is not on this request.');
+      const raw = text(a.groupCode, 20);
+      const g = raw ? byCode.get(raw.toUpperCase()) : null;
+      if (raw && !g) fail(`${s.phl}: group ${raw} is not one of the request's groups.`);
+      want.set(s.id, { groupCode: g?.code || null, sex: a.sex === undefined ? undefined : (['M', 'F', 'U'].includes(a.sex) ? a.sex : null) });
+    }
+    for (const s of subjects) {
+      if (want.has(s.id) || !s.groupCode) continue;
+      const g = byCode.get(s.groupCode.toUpperCase());
+      if (!g) fail(`${s.phl} is still in group ${s.groupCode}. Move it to another group, or to none, before removing the group.`);
+      want.set(s.id, { groupCode: g.code, sex: undefined });
+    }
+    let changed = 0;
+    for (const s of subjects) {
+      const w = want.get(s.id);
+      if (!w) continue;
+      const before = `${s.groupCode || ''}|${s.sex || ''}`;
+      s.groupCode = w.groupCode;
+      if (w.sex !== undefined) s.sex = w.sex;
+      const g = w.groupCode ? byCode.get(w.groupCode.toUpperCase()) : null;
+      if (g && (g.sex === 'F' || g.sex === 'M') && !s.sex) s.sex = g.sex;   // a group of one sex fills in an animal's missing sex
+      if (`${s.groupCode || ''}|${s.sex || ''}` !== before) changed++;
+    }
+    const was = (r.groups || []).map((g) => g.code).join(', ');
+    const now = groups.map((g) => g.code).join(', ');
+    r.groups = groups;
+    audit('REQUEST_GROUPS_SET', 'request', r.id, `${r.number}: groups ${now || 'none'}${was !== now ? ` (were ${was || 'none'})` : ''}; ${changed} animal${changed === 1 ? '' : 's'} changed`);
+    commit();
+    return { groups, changed };
   }
 
   function studyDetail({ params }) {
@@ -1114,7 +1227,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const i = siblings.findIndex((s) => s.id === subject.id);
     return {
       necropsy: n, subject, request: { id: request.id, number: request.number, piName: piName(request.pi), chargeType: request.chargeType, areas: request.areas },
-      study: study ? { id: study.id, zap: study.zap, title: study.title, groups: study.groups } : null,
+      study: study ? { id: study.id, zap: study.zap, title: study.title, groups: study.groups } : null, groups: groupsOfRequest(request),
       protocol: necropsyProtocolOf(n, subject), prevId: siblings[i - 1]?.id || null, nextId: siblings[i + 1]?.id || null,
       charges: n.chargeIds.map((id) => state.charges.find((c) => c.id === id)).filter(Boolean).map(chargeView),
     };
@@ -1306,6 +1419,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       rows.push({
         requestId: r.id, number: r.number, type: REQUEST_TYPES[r.type].name, pi: piName(r.pi), due: r.due, zap: study?.zap || null, studyId: study?.id || null,
         studyTitle: study?.title || '', subjects, signed: subjects.filter((s) => s.status === 'SIGNED').length,
+        groups: groupsOfRequest(r).length, groupsEditable: !study,
       });
     }
     // Requests with cases a pathologist can read come first; then STAT; then by due date.
@@ -1334,6 +1448,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       case: c, saved: !!existing, subject, waiting: existing ? null : waitingReason(subject),
       request: { id: request.id, number: request.number, piName: piName(request.pi), type: REQUEST_TYPES[request.type].name, chargeType: request.chargeType, areas: request.areas },
       study: study ? { id: study.id, zap: study.zap, title: study.title, groups: study.groups } : null,
+      groups: groupsOfRequest(request), groupsEditable: !study,
       necropsy: nec?.status === 'APPROVED' ? { date: nec.date, fate: nec.fate, condition: nec.condition, bodyWeight: nec.bodyWeight, prosector: nec.prosector, observations: nec.observations } : null,
       grossFindings: gross, needCauseOfDeath: needCauseOfDeath(subject),
       problems: PATH.signOutProblems(c, { grossFindings: gross, needCauseOfDeath: needCauseOfDeath(subject) }),
@@ -1452,7 +1567,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const subject = getSubject(params[0]);
     const request = requestOf(subject);
     const study = studyOf(request);
-    const group = study?.groups.find((g) => g.code === subject.groupCode) || null;
+    const group = groupsOfRequest(request).find((g) => g.code === subject.groupCode) || null;
     const n = state.necropsies[subject.id];
     const c = state.pathology[subject.id] || null;
     const necropsy = n ? {
@@ -1509,8 +1624,11 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const r = getRequest(params[0]);
     const subjects = subjectsOf(r);
     const study = studyOf(r);
-    const keys = study ? [...study.groups.map((g) => g.code), '(none)'] : ['All'];
-    return { groups: study?.groups || [], ...pathologySummaryFor(subjects, keys, (a) => (study ? a.groupCode || '(none)' : 'All')) };
+    // By the study's groups; for a request without a study, by its own groups if it has any, otherwise all together.
+    if (study) return { groups: study.groups, ...pathologySummaryFor(subjects, [...study.groups.map((g) => g.code), '(none)'], (a) => a.groupCode || '(none)') };
+    const groups = r.groups || [];
+    if (!groups.length) return { groups, ...pathologySummaryFor(subjects, ['All'], () => 'All') };
+    return { groups, ...pathologySummaryFor(subjects, [...groups.map((g) => g.code), '(none)'], (a) => a.groupCode || '(none)') };
   }
 
   function pathologyCsv(subjects, name) {
@@ -1917,17 +2035,18 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return { accepted, skipped };
   }
 
-  // ---------- IHC requests from the web form ----------
-  // The investigator form (the old phlrequest.ncifcrf.gov MH request) submits here; the IHC team reviews and
-  // accepts it, which creates a LIMS request with MHL numbers and an estimate.
-  const speciesCode = (s) => IHC.REQUEST_SPECIES.find(([k]) => k === s)?.[2] || 'OTHER';
+  // ---------- IHC requests ----------
+  // Every IHC request is ordered with a new request (New request > Stains and IHC; attachIhcOrder below), already
+  // accepted, and is assigned and worked under Molecular. The investigator web form (the old phlrequest.ncifcrf.gov MH
+  // request) was taken out in version 10; requests accepted from it earlier keep source 'WEB'. Internal names
+  // (state.ihcRequests, request.webRequestId, getWeb) are kept from the web-form days so saved data still loads.
   const stainLookup = (w) => (id) => w?.stains?.find((s) => s.assayId === Number(id))?.snapshot || assayById(id);
 
-  function readDraft(body, strict) {
+  // Reads an IHC order as New request sends it; problems are stains that cannot be requested.
+  function readDraft(body) {
     const b = body || {};
     const rq = b.requester || {};
     const problems = [];
-    const need = (cond, msg) => { if (!cond) problems.push(msg); };
     const draft = {
       requester: { last: text(rq.last, 100), first: text(rq.first, 100), inst: text(rq.inst, 200), building: text(rq.building, 40), phone: text(rq.phone, 30), email: text(rq.email, 120) },
       billTo: text(b.billTo, 100), projectId: text(b.projectId, 40), acuc: text(b.acuc, 50),
@@ -1950,31 +2069,17 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
         const a = assayById(s.assayId);
         if (!a) { problems.push(`Assay #${s.assayId} is not in the catalog.`); continue; }
         if (a.status !== 'Active') problems.push(`${a.name} (#${a.id}) is ${a.status.toLowerCase()} and can no longer be requested.`);
-        // The investigator form (strict) only offers public protocols; staff can still choose any.
-        if (strict && a.visibility === 'Internal') problems.push(`${a.name} (#${a.id}) is not offered to investigators; ask the IHC team.`);
+        // Staff may choose any active protocol, public or not (only investigators were limited to public ones).
         const chromogen = IHC.isFluorescent(a) ? a.chromogen : ['DAB', 'Red'].includes(s.chromogen) ? s.chromogen : (a.chromogen === 'Red' ? 'Red' : 'DAB');
         draft.stains.push({ assayId: a.id, chromogen, newAntibody: null });
       } else if (s.newAntibody) {
         const na = s.newAntibody;
         const item = { name: text(na.name, 120), manufacturer: text(na.manufacturer, 120), catalog: text(na.catalog, 60), host: text(na.host, 60), supplied: !!na.supplied, notes: text(na.notes, 500) };
         if (!item.name) { problems.push('Give the name of the new antibody.'); continue; }
+        if (!item.manufacturer) problems.push(`Give the manufacturer of ${item.name}.`);
         draft.stains.push({ assayId: null, chromogen: ['DAB', 'Red'].includes(s.chromogen) ? s.chromogen : 'DAB', newAntibody: item });
       }
     }
-    if (strict) {
-      need(draft.requester.last, 'Enter the investigator\'s last name.');
-      need(draft.billTo, 'Enter who to bill (the PI).');
-      need(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(draft.requester.email), 'Enter an email address so the IHC team can reach you.');
-      need(draft.projectId, 'Enter the project ID to bill.');
-      need(draft.species, 'Choose the species.');
-      need(draft.fixativeUsed, 'Choose the fixative used.');
-      need(draft.samples.length, 'List at least one organ, tissue or block.');
-      need(draft.samples.every((s) => s.tissue), 'Each sample needs the organ or tissue.');
-      need(draft.he.on || draft.unstained.on || draft.stains.length, 'Choose at least one thing to do: H&E, unstained slides or a stain.');
-      need(!draft.fixDate || draft.fixDate <= clock.today(), 'The date into fixative cannot be in the future.');
-      if (draft.stains.some((s) => s.newAntibody && !s.newAntibody.manufacturer)) problems.push('Give the manufacturer of the new antibody.');
-    }
-    if (strict && problems.length) fail(problems.join(' '));
     return { draft, problems };
   }
 
@@ -1986,30 +2091,6 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       catch (e) { problems.push(`${l.code}: ${e.message}`); return { ...l, description: codeInfo(l.code)?.description || '', unitPrice: null, amount: null }; }
     });
     return { lines, total: R.sumMoney(lines.filter((l) => l.amount != null).map((l) => l.amount)), assumptions: est.assumptions, problems, areas: IHC.ihcAreas(draft) };
-  }
-
-  function estimateDraft({ body }) {
-    const { draft, problems } = readDraft(body, false);
-    return { estimate: priceEstimate(draft, assayById), warnings: IHC.requestWarnings(draft, assayById, clock.today()), problems, summary: IHC.summarize(draft, assayById) };
-  }
-
-  function submitIhc({ body }) {
-    const { draft } = readDraft(body, true);
-    const yy = clock.today().slice(2, 4);
-    const w = {
-      id: nextId(), number: `MH${yy}-${String(allocate('MH', yy, 1)).padStart(4, '0')}`, status: 'Submitted', submittedOn: clock.today(), submittedAt: clock.now(),
-      ...draft,
-      stains: draft.stains.map((s) => {
-        const a = s.assayId ? assayById(s.assayId) : null;
-        return { ...s, snapshot: a ? assaySnapshot(a) : null };
-      }),
-      copiedFrom: body.copiedFrom ? Number(body.copiedFrom) || null : null,
-      requestId: null, acceptedBy: null, acceptedAt: null, declinedBy: null, declinedAt: null, declineReason: '',
-    };
-    state.ihcRequests.push(w);
-    audit('IHC_SUBMITTED', 'ihc', w.id, `${w.number}: ${IHC.summarize(w, stainLookup(w))}`, 'WEB');
-    commit();
-    return { id: w.id, number: w.number };
   }
 
   function webSummary(w) {
@@ -2027,11 +2108,15 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function listIhc({ query }) {
     const status = text(query.status, 20);
     const rows = state.ihcRequests.filter((w) => !status || w.status === status).map(webSummary);
-    rows.sort((a, b) => (a.status === 'Submitted' ? 0 : 1) - (b.status === 'Submitted' ? 0 : 1) || b.submittedOn.localeCompare(a.submittedOn) || b.number.localeCompare(a.number));
-    return { requests: rows };
+    rows.sort((a, b) => b.submittedOn.localeCompare(a.submittedOn) || b.number.localeCompare(a.number));
+    // Web-form requests that were waiting for review, or declined, when the web form was taken out (version 10).
+    const removed = (state.ihcRequestsRemoved || []).map((w) => ({ number: w.number, status: w.status, submittedOn: w.submittedOn, investigator: piName(w.requester),
+      email: w.requester?.email || '', species: w.species, samples: (w.samples || []).length, stains: (w.stains || []).map((x) => x.snapshot?.name || x.newAntibody?.name).filter(Boolean),
+      declineReason: w.declineReason || '', additional: w.additional || '' }));
+    return { requests: rows, removed };
   }
 
-  // A block number the investigator gave that is already an MHL number in the LIMS (MHL# with or without its letter).
+  // A block number on an old web-form request that is already an MHL number in the LIMS (MHL# with or without its letter).
   function blockMatch(blockNo, excludeRequestId = null) {
     const b = String(blockNo || '').toUpperCase().replace(/\s+/g, '');
     if (b.length < 6) return null;
@@ -2056,58 +2141,19 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       }),
       estimate: priceEstimate(w, lookup, { addOn: !!w.addOn }), warnings: IHC.requestWarnings(w, assayById, w.submittedOn), summary: IHC.summarize(w, lookup), matches,
       linked: req ? { id: req.id, number: req.number, status: req.status } : null,
-      openNas: state.nas.filter((n) => !n.closed).map((n) => ({ id: n.id, number: n.number, requester: n.requester, authorized: n.authorized, project: n.project, requests: requestsOfNas(n).length,
-        suggested: n.requester.last.toLowerCase() === w.requester.last.toLowerCase() })),
       history: state.audit.filter((x) => x.entity === 'ihc' && x.entityId === w.id).reverse(),
     };
   }
 
-  function acceptIhc({ params, body }) {
-    const w = getWeb(params[0]);
-    if (w.status !== 'Submitted') fail(`${w.number} is ${w.status.toLowerCase()}; only submitted requests can be accepted.`);
-    let nas = null;
-    if (body.nasId) {
-      nas = state.nas.find((n) => n.id === Number(body.nasId));
-      if (!nas) fail('That NAS request was not found.');
-      mustBeOpenNas(nas);
-    }
-    const lookup = stainLookup(w);
-    const est = IHC.estimateIhc(w, lookup);
-    const lines = Array.isArray(body.lines) && body.lines.length ? body.lines : est.lines;
-    const { request, phls } = insertRequest({
-      nas, pi: { last: w.requester.last, first: w.requester.first, inst: w.requester.inst }, project: w.projectId || nas?.project || '',
-      description: IHC.summarize(w, lookup), type: 'MOLEC', n: w.samples.length, species: speciesCode(w.species),
-      priority: w.importance === 'STAT' ? 'S' : 'R', areas: IHC.ihcAreas(w), lines, fixative: w.fixativeSubmitted,
-      labels: w.samples.map((s) => [s.tissue, s.blockNo].filter(Boolean).join(', ').slice(0, 40)),
-      sources: w.samples.map((s) => blockMatch(s.blockNo)?.id ?? null), webRequestId: w.id,
-    });
-    w.status = 'Accepted'; w.requestId = request.id; w.acceptedBy = by(); w.acceptedAt = clock.now();
-    audit('IHC_ACCEPTED', 'ihc', w.id, `Accepted as ${request.number}${nas ? ` with NAS# ${nas.number}` : ', NAS request to be linked'}`);
-    audit('REQUEST_CREATED', 'request', request.id, `${request.number} from IHC request ${w.number}${nas ? ` and NAS# ${nas.number}` : ''}, ${phls.length} MHL numbers`);
-    commit();
-    return { id: request.id, number: request.number, phls };
-  }
-
-  function declineIhc({ params, body }) {
-    const w = getWeb(params[0]);
-    if (w.status !== 'Submitted') fail(`${w.number} is ${w.status.toLowerCase()}; only submitted requests can be declined.`);
-    const reason = text(body.reason, 500);
-    if (!reason) fail('Give the investigator a reason.');
-    w.status = 'Declined'; w.declinedBy = by(); w.declinedAt = clock.now(); w.declineReason = reason;
-    audit('IHC_DECLINED', 'ihc', w.id, reason);
-    commit();
-    return { ok: true };
-  }
-
   // Change the stains on an IHC request: replace a wrong protocol (say a human CD8 chosen for mouse tissue), add a stain
-  // to work already under way, or remove one. Allowed while it waits for review and once accepted, while the request is
-  // open and the work is not done. Stains that stay keep the protocol (and status) as it was when they were requested;
-  // only new ones are checked against the catalog as it is now. On an accepted request the request's estimate changes by
-  // the difference, code by code; lines the change does not touch keep their prices.
+  // to work already under way, or remove one, while the request is open and the work is not done. A reason is required
+  // and kept in the history. Stains that stay keep the protocol (and status) as it was when they were requested; only
+  // new ones are checked against the catalog as it is now. The request's estimate changes by the difference, code by
+  // code; lines the change does not touch keep their prices.
   function changeIhcStains({ params, body }) {
     const w = getWeb(params[0]);
-    if (w.status === 'Declined') fail(`${w.number} was declined; its stains cannot be changed.`);
-    const r = w.status === 'Accepted' ? getRequest(w.requestId) : null;
+    if (w.status !== 'Accepted') fail(`${w.number} is ${String(w.status).toLowerCase()}; its stains cannot be changed.`);
+    const r = getRequest(w.requestId);
     if (r && r.status !== 'Open') fail(`Request ${r.number} is ${r.status.toLowerCase()}; the stains on ${w.number} can no longer be changed.`);
     if (r && (w.workStatus || 'Not started') === 'Done') fail(`${w.number} is marked done. Set its work back to In progress before changing the stains.`);
     const reason = text(body.reason, 300);
@@ -2225,7 +2271,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   // Bench worksheet for an accepted IHC request: every block with every stain and its protocol as requested.
   function ihcWorksheet({ params }) {
     const r = getRequest(params[0]);
-    if (!r.webRequestId) fail(`Request ${r.number} did not come from the IHC request form.`);
+    if (!r.webRequestId) fail(`Request ${r.number} has no IHC order. Stains are ordered under New request.`);
     const w = getWeb(r.webRequestId);
     const subjects = subjectsOf(r);
     const blocks = w.samples.map((s, i) => {
@@ -3034,7 +3080,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       species: IHC_SPECIES_OF[species] || 'Other', fixativeUsed: IHC_FIXATIVE_OF[fixative] || 'Other',
       samples: Array.from({ length: n }, (_, i) => ({ tissue: text(ihc.tissue, 60) || 'Tissue', blockNo: phls[i] || `#${i + 1}`, type: sampleType })),
       he: ihc.he, unstained: ihc.unstained, stains: ihc.stains, scan: ihc.scan, additional: text(ihc.notes, 2000),
-    }, false);
+    });
   }
 
   function attachIhcOrder(request, phls, ihc) {
@@ -3881,6 +3927,118 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return { settings: state.settings };
   }
 
+  // ---------- lab calendar: staff birthdays and lab events ----------
+  // Birthdays keep the month and day only, never the year, and only for people who agree to have theirs shown.
+  const cal = () => (state.calendar ||= CALX.newCalendar());
+  const calRead = () => state.calendar || CALX.newCalendar();   // for reading: a GET changes nothing
+  const getCalEvent = (id) => cal().events.find((e) => e.id === Number(id)) || (() => { throw new HttpError(404, 'Calendar event not found.'); })();
+  const getPerson = (id) => cal().people.find((p) => p.id === Number(id)) || (() => { throw new HttpError(404, 'Person not found on the calendar.'); })();
+  const eventView = (e) => ({ ...e, repeatLabel: CALX.repeatLabel(e), categoryLabel: CALX.CATEGORIES.find((c) => c.key === e.category)?.label || 'Other' });
+  const sortedPeople = () => [...calRead().people].sort((a, b) => (a.month || 13) - (b.month || 13) || (a.day || 0) - (b.day || 0) || a.name.localeCompare(b.name));
+
+  function calendarView({ query }) {
+    const today = clock.today();
+    let from = text(query.from, 10); let to = text(query.to, 10);
+    if (!CALX.validDate(from)) from = `${today.slice(0, 7)}-01`;
+    if (!CALX.validDate(to)) to = CALX.addDaysIso(from, 41);
+    if (to < from) fail('The end of the range is before its start.');
+    if (CALX.daysBetween(from, to) > 400) fail('Show at most 400 days at a time.');
+    return {
+      today, from, to, items: CALX.calendarItems(calRead(), from, to, { holidays: query.holidays !== '0' }),
+      events: calRead().events.map(eventView).sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title)),
+      people: sortedPeople(), categories: CALX.CATEGORIES, repeats: CALX.REPEATS,
+    };
+  }
+
+  function saveCalEvent(body, old) {
+    const { event, problems } = CALX.readEvent(body || {}, old);
+    if (problems.length) fail(problems.join(' '));
+    return event;
+  }
+  function addCalEvent({ body }) {
+    const e = { id: nextId(), ...saveCalEvent(body, null), createdBy: by(), createdAt: clock.now(), updatedBy: null, updatedAt: null };
+    cal().events.push(e);
+    audit('CALENDAR_EVENT_ADDED', 'calendar', e.id, `${e.title}, ${e.date}${e.repeat !== 'none' ? ` (${CALX.repeatLabel(e).toLowerCase()})` : ''}`);
+    commit();
+    return { event: eventView(e) };
+  }
+  function editCalEvent({ params, body }) {
+    const e = getCalEvent(params[0]);
+    const was = { date: e.date, repeat: e.repeat };
+    Object.assign(e, saveCalEvent(body, e), { updatedBy: by(), updatedAt: clock.now() });
+    // Skipped days belong to the schedule they were skipped from: a new first day or repeat clears them, and any the
+    // schedule no longer has are dropped, so an old skip cannot hide a day of the new schedule.
+    e.skip = e.repeat === 'none' || e.date !== was.date || e.repeat !== was.repeat ? [] : e.skip.filter((d) => CALX.occurrences({ ...e, skip: [] }, d, d).includes(d));
+    audit('CALENDAR_EVENT_EDITED', 'calendar', e.id, `${e.title}, ${e.date}`);
+    commit();
+    return { event: eventView(e) };
+  }
+  function deleteCalEvent({ params }) {
+    const e = getCalEvent(params[0]);
+    cal().events = cal().events.filter((x) => x !== e);
+    audit('CALENDAR_EVENT_DELETED', 'calendar', e.id, `${e.title}, ${e.date}`);
+    commit();
+    return { ok: true };
+  }
+  // One day of a repeating event called off (the lab meeting in Thanksgiving week), or put back.
+  function skipCalEvent({ params, body }) {
+    const e = getCalEvent(params[0]);
+    const date = text(body.date, 10);
+    if (e.repeat === 'none') fail('Only a repeating event can skip one day; delete or move this one instead.');
+    if (!CALX.validDate(date)) fail('Choose the day to skip.');
+    e.skip ||= [];
+    if (body.undo) {
+      if (!e.skip.includes(date)) fail(`${e.title} is not skipped on ${date}.`);
+      e.skip = e.skip.filter((d) => d !== date);
+    } else {
+      if (e.skip.includes(date)) fail(`${e.title} is already skipped on ${date}.`);
+      if (!CALX.occurrences(e, date, date).includes(date)) fail(`${e.title} does not fall on ${date}.`);
+      e.skip.push(date); e.skip.sort();
+    }
+    audit('CALENDAR_EVENT_SKIPPED', 'calendar', e.id, `${e.title}: ${date} ${body.undo ? 'put back' : 'skipped'}`);
+    commit();
+    return { event: eventView(e) };
+  }
+
+  function readCalPerson(body, except = null) {
+    const { person, problems } = CALX.readPerson(body || {});
+    if (problems.length) fail(problems.join(' '));
+    if (cal().people.some((p) => p !== except && p.name.toLowerCase() === person.name.toLowerCase())) fail(`${person.name} is already on the calendar.`);
+    return person;
+  }
+  function addPerson({ body }) {
+    const p = { id: nextId(), ...readCalPerson(body), addedBy: by(), addedAt: clock.now() };
+    cal().people.push(p);
+    audit('CALENDAR_PERSON_ADDED', 'calendar', p.id, p.name);
+    commit();
+    return { person: p };
+  }
+  function editPerson({ params, body }) {
+    const p = getPerson(params[0]);
+    Object.assign(p, readCalPerson(body, p));
+    audit('CALENDAR_PERSON_EDITED', 'calendar', p.id, p.name);
+    commit();
+    return { person: p };
+  }
+  function deletePerson({ params }) {
+    const p = getPerson(params[0]);
+    cal().people = cal().people.filter((x) => x !== p);
+    audit('CALENDAR_PERSON_REMOVED', 'calendar', p.id, p.name);
+    commit();
+    return { ok: true };
+  }
+
+  // Pilot only: fill an empty calendar with fictional staff birthdays and lab events, to try it out.
+  function calendarSample() {
+    if (cal().people.length || cal().events.length) fail('The calendar already has entries; sample entries are only added to an empty calendar.');
+    const added = CALX.sampleCalendar(clock.today());
+    for (const p of added.people) cal().people.push({ id: nextId(), ...p, addedBy: by(), addedAt: clock.now() });
+    for (const e of added.events) cal().events.push({ id: nextId(), ...saveCalEvent(e, null), createdBy: by(), createdAt: clock.now(), updatedBy: null, updatedAt: null });
+    audit('CALENDAR_SAMPLE', 'calendar', 0, `${added.people.length} people and ${added.events.length} events (fictional)`);
+    commit();
+    return { people: added.people.length, events: added.events.length };
+  }
+
   function exportAll() {
     return { __file: { name: `mhl-lims-pilot-backup-${clock.today()}.json`, type: 'application/json', content: JSON.stringify(state, null, 2) } };
   }
@@ -3930,6 +4088,17 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['PUT', /^\/api\/studies\/(\d+)\/groups$/, setGroups],
     ['GET', /^\/api\/studies\/(\d+)\/export\.csv$/, studyCsv],
     ['PATCH', /^\/api\/subjects\/(\d+)$/, editSubject],
+    ['GET', /^\/api\/requests\/(\d+)\/groups$/, requestGroups],
+    ['PUT', /^\/api\/requests\/(\d+)\/groups$/, setRequestGroups],
+    ['GET', /^\/api\/calendar$/, calendarView],
+    ['POST', /^\/api\/calendar\/events$/, addCalEvent],
+    ['PUT', /^\/api\/calendar\/events\/(\d+)$/, editCalEvent],
+    ['POST', /^\/api\/calendar\/events\/(\d+)\/delete$/, deleteCalEvent],
+    ['POST', /^\/api\/calendar\/events\/(\d+)\/skip$/, skipCalEvent],
+    ['POST', /^\/api\/calendar\/people$/, addPerson],
+    ['PUT', /^\/api\/calendar\/people\/(\d+)$/, editPerson],
+    ['POST', /^\/api\/calendar\/people\/(\d+)\/delete$/, deletePerson],
+    ['POST', /^\/api\/calendar\/sample$/, calendarSample],
     ['GET', /^\/api\/necropsy\/worklist$/, necropsyWorklist],
     ['GET', /^\/api\/necropsy\/(\d+)$/, getNecropsy],
     ['PUT', /^\/api\/necropsy\/(\d+)$/, saveNecropsy],
@@ -3967,8 +4136,6 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['POST', /^\/api\/ihc\/outside\/clear$/, clearOutside],
     ['POST', /^\/api\/ihc\/outside\/accept$/, acceptSuggestions],
     ['GET', /^\/api\/ihc\/requests$/, listIhc],
-    ['POST', /^\/api\/ihc\/requests$/, submitIhc],
-    ['POST', /^\/api\/ihc\/estimate$/, estimateDraft],
     ['GET', /^\/api\/ihc\/requests\/(\d+)$/, ihcDetail],
     ['POST', /^\/api\/ihc\/requests\/assign$/, assignIhc],
     ['POST', /^\/api\/ihc\/requests\/(\d+)\/work$/, ihcWork],
@@ -3980,8 +4147,6 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['POST', /^\/api\/xenium\/runs\/(\d+)\/advance$/, advanceRun],
     ['POST', /^\/api\/xenium\/runs\/(\d+)\/back$/, stepBackRun],
     ['POST', /^\/api\/xenium\/runs\/(\d+)\/end$/, endRun],
-    ['POST', /^\/api\/ihc\/requests\/(\d+)\/accept$/, acceptIhc],
-    ['POST', /^\/api\/ihc\/requests\/(\d+)\/decline$/, declineIhc],
     ['GET', /^\/api\/requests\/(\d+)\/ihc$/, ihcWorksheet],
     ['GET', /^\/api\/requests\/(\d+)\/necropsy$/, requestNecropsy],
     ['POST', /^\/api\/requests\/(\d+)\/nas$/, linkNas],

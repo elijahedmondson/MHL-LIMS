@@ -77,7 +77,7 @@ function draw(app, d, meta, pl) {
   const approved = n.status === 'APPROVED';
   const dis = approved ? 'disabled' : '';
   const dict = meta.dictionaries;
-  const group = d.study?.groups.find((g) => g.code === s.groupCode);
+  const group = (d.groups || d.study?.groups || []).find((g) => g.code === s.groupCode);   // the study's groups, or the request's own
   const price = (code) => pl.items.find((i) => i.code === code);
   const willCharge = chargePlan(meta);
   app.innerHTML = `

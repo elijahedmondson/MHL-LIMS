@@ -63,21 +63,21 @@ test('a number by hand is refused when it is malformed, already used, or ends li
   // The same last five in another lab is a different trans ID, so a pathology-only request may use it.
   assert.equal(R.transId('PA', '260097'), 'P60097');
   assert.equal(openNas(t.raw).requestId, null, 'nothing was created by the refused calls');
-  assert.equal(t.raw.requests.length, 8);
+  assert.equal(t.raw.requests.length, 10);
 });
 
 test('next-number shows the next automatic number without taking it; check-number explains the answer', () => {
   const t = fresh();
   const peek = (type) => t.call('GET', '/api/requests/next-number', null, { type });
-  assert.deepEqual(peek('HISTO'), { number: 'HP260103', lab: 'HP' });
+  assert.deepEqual(peek('HISTO'), { number: 'HP260105', lab: 'HP' });
   assert.deepEqual(peek('PATH-ONLY'), { number: 'PA260009', lab: 'PA' });
-  assert.equal(peek('HISTO').number, 'HP260103', 'peeking twice does not allocate');
+  assert.equal(peek('HISTO').number, 'HP260105', 'peeking twice does not allocate');
   const saved = t.raw.counters['REQ-HP'];
   t.raw.counters['REQ-HP'] = undefined; delete t.raw.counters['REQ-HP'];
   assert.equal(peek('HISTO').number, 'HP260001', 'with no counter it starts at one');
   assert.equal(t.raw.counters['REQ-HP'], undefined, 'a GET writes nothing, not even an empty counter');
   t.raw.counters['REQ-HP'] = { 26: 96 };
-  assert.equal(peek('HISTO').number, 'HP260103', 'a counter behind the numbers in use steps over them (HP260096 to HP260102)');
+  assert.equal(peek('HISTO').number, 'HP260105', 'a counter behind the numbers in use steps over them (HP260096 to HP260104)');
   t.raw.counters['REQ-HP'] = saved;
   const ok = t.call('GET', '/api/requests/check-number', null, { type: 'HISTO', number: '270333' });
   assert.deepEqual(ok, { number: '270333', ok: true, problem: '', transId: 'H70333' });
@@ -87,17 +87,17 @@ test('next-number shows the next automatic number without taking it; check-numbe
   assert.equal(t.call('GET', '/api/requests/check-number', null, { number: '270333' }).ok, true);
   // Then the automatic number is the one that was shown.
   const res = t.call('POST', '/api/requests', body(openNas(t.raw)));
-  assert.equal(res.number, 'HP260103');
-  assert.equal(peek('HISTO').number, 'HP260104');
+  assert.equal(res.number, 'HP260105');
+  assert.equal(peek('HISTO').number, 'HP260106');
 });
 
 test('automatic numbering steps over a number already taken by hand, or one that would clash on the billing extract', () => {
   const t = fresh();
   const [a, b, c] = t.raw.nas.filter((n) => !n.requestId);
-  t.call('POST', '/api/requests', body(a, { requestNumber: 'HP260103' }));
-  t.call('POST', '/api/requests', body(b, { requestNumber: '60104' }));    // H60104, the same trans ID as HP260104
-  assert.equal(t.call('GET', '/api/requests/next-number', null, { type: 'HISTO' }).number, 'HP260105');
-  assert.equal(t.call('POST', '/api/requests', body(c)).number, 'HP260105');
+  t.call('POST', '/api/requests', body(a, { requestNumber: 'HP260105' }));
+  t.call('POST', '/api/requests', body(b, { requestNumber: '60106' }));    // H60106, the same trans ID as HP260106
+  assert.equal(t.call('GET', '/api/requests/next-number', null, { type: 'HISTO' }).number, 'HP260107');
+  assert.equal(t.call('POST', '/api/requests', body(c)).number, 'HP260107');
   const transIds = t.raw.requests.filter((r) => r.lab === 'HP').map((r) => R.transId('HP', r.number));
   assert.equal(new Set(transIds).size, transIds.length, 'every HP request has its own billing trans ID');
 });
@@ -107,7 +107,7 @@ test('a failed create leaves the request counter and NAS request untouched', () 
   const nas = openNas(t.raw);
   t.fails('POST', '/api/requests', body(nas, { lines: [] }));
   t.fails('POST', '/api/requests', body(nas, { requestNumber: '260097' }));
-  assert.equal(t.call('GET', '/api/requests/next-number', null, { type: 'HISTO' }).number, 'HP260103');
+  assert.equal(t.call('GET', '/api/requests/next-number', null, { type: 'HISTO' }).number, 'HP260105');
 });
 
 // ---------- tracking sheet ----------
@@ -165,10 +165,10 @@ test('the tracking sheet can show who finished each work area, from the recorded
   assert.deepEqual(again.done.EMBED, { by: 'QB', date: TODAY }, 'embedding finished when it moved on to microtomy, not when it was sent back');
 });
 
-test('the sheet names the pathologist assigned in the LIMS ahead of the one asked for on an IHC web request', () => {
+test('the sheet names the pathologist assigned in the LIMS ahead of one asked for on an IHC request from the old web form', () => {
   const t = fresh();
   const req = t.raw.requests.find((r) => r.webRequestId);
-  if (!req) return;   // the seed has no request from the IHC web form
+  assert.ok(req, 'the seed has IHC requests');
   const web = t.raw.ihcRequests.find((w) => w.id === req.webRequestId);
   web.pathologist = 'Dr. Asked For';
   const subs = t.raw.subjects.filter((s) => s.requestId === req.id);

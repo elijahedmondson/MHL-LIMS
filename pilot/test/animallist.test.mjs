@@ -225,16 +225,19 @@ test('dates: a year or ID read as a date is caught, the day/month order is the c
   assert.equal(one('44747', { date1904: true }).animals[0].dob, A.parseDate('46209', TODAY).value, 'the same day counted from 1904');
 });
 
-test('groups: a sex that differs from its study group is flagged; without a study, groups go into the notes', () => {
+test('groups: a sex that differs from its study group is flagged; without a study, the request keeps the groups', () => {
   const r = A.parseAnimalList([['Animal ID', 'Group', 'Sex'], ['1', 'G1', 'M'], ['2', 'G1', 'F']], { groups: [{ code: 'G1', sex: 'F' }], today: TODAY });
   assert.match(r.warnings.join(' '), /line 2 \(1\) is male in G1, a female group/);
-  assert.match(A.parseAnimalList([['Animal ID', 'Group'], ['1', 'G1']], { study: false, today: TODAY }).warnings.join(' '), /no study, so the groups are only noted/);
+  assert.match(A.parseAnimalList([['Animal ID', 'Group'], ['1', 'G1']], { study: false, today: TODAY }).warnings.join(' '), /no study, so the groups are kept with this request/);
   const t = fresh();
   const nas = t.state.nas.find((n) => n.requester.last === 'Abernathy');
-  const res = t.call('POST', '/api/requests', { nasId: nas.id, type: 'HISTO', n: 1, species: 'MOUSE', study: { mode: 'none' }, lines: [{ section: 'TRIM_EMBED', code: 'HP003003', units: 1 }],
-    animals: [{ label: 'X1', groupCode: 'G1', notes: 'ok' }] });
-  const s = t.state.subjects.find((x) => x.requestId === res.id);
-  assert.deepEqual([s.groupCode, s.notes], [null, 'ok. Group: G1']);
+  const res = t.call('POST', '/api/requests', { nasId: nas.id, type: 'HISTO', n: 2, species: 'MOUSE', study: { mode: 'none' }, lines: [{ section: 'TRIM_EMBED', code: 'HP003003', units: 2 }],
+    animals: [{ label: 'X1', groupCode: 'G1', sex: 'F', treatment: 'Vehicle', notes: 'ok' }, { label: 'X2', groupCode: 'g1', sex: 'F', treatment: 'Compound B' }] });
+  const [s1, s2] = t.state.subjects.filter((x) => x.requestId === res.id).sort((a, b) => a.phl.localeCompare(b.phl));
+  assert.deepEqual([s1.groupCode, s1.notes, s2.groupCode, s2.notes], ['G1', 'ok', 'G1', 'Treatment: Compound B'], 'one spelling of the code; a treatment unlike the group\'s goes in the notes');
+  const req = t.state.requests.find((x) => x.id === res.id);
+  assert.deepEqual(req.groups, [{ code: 'G1', name: '', sex: 'F', genotype: '', treatment: 'Vehicle' }]);
+  assert.deepEqual(t.call('GET', `/api/requests/${res.id}/groups`).groups.map((g) => g.code), ['G1']);
 });
 
 test('human samples and organoid lines: no dates of birth, ages over 89 kept as 90 or older', () => {

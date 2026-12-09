@@ -8,7 +8,7 @@ MHL will build its own LIMS with in-house developers. The institution already ru
 ## Decision
 - ASP.NET Core on **.NET 10 (LTS, supported to November 2028)**, with **Blazor Server** for the user interface, so a small team works in one language.
 - **SQL Server** for the database; **EF Core 10** for data access.
-- **Windows authentication (Negotiate)** for NIH single sign-on, with AD groups mapped to application roles.
+- **Windows authentication (Negotiate)** for NIH single sign-on, with AD groups mapped to application roles. *(December 2026: ADR 0006 proposes NIH Login with the PIV card over OpenID Connect instead; Windows authentication would remain for SSRS.)*
 - Business rules in a dependency-free `Domain` project, tested with xUnit.
 
 ## Consequences

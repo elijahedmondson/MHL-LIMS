@@ -132,7 +132,7 @@ export async function renderAssay(app, id) {
         </dl>
         <h2 class="section">Coding</h2>
         <dl class="dl wide">
-          <dt>Public</dt><dd>${a.visibility === 'Internal' ? 'Not public: MHL staff only' : 'Public: investigators can request it'}</dd>
+          <dt>Public</dt><dd>${a.visibility === 'Internal' ? 'Not public: MHL staff only' : 'Public: may be offered to investigators'}</dd>
           <dt>Preferred</dt><dd>${a.preferred ? 'Yes: offered first among protocols for this target' : 'No'}</dd>
           <dt>Result</dt><dd>${esc(a.resultLabel)}</dd>
         </dl>

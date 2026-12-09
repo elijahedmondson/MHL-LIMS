@@ -337,7 +337,7 @@ test('saved data from version 8 upgrades: assays get empty identifiers and no sa
   delete old.outside; old.version = 8;
   const fields = old.assays.map((a) => IHC.ASSAY_FIELDS.map(([k]) => a[k]).join('|'));
   createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
-  assert.equal(old.version, 9);
+  assert.equal(old.version, 10);   // version 10 (no IHC web form, calendar) runs after it
   assert.ok(old.assays.every((a) => a.target === '' && a.uniprot === '' && a.rrid === '' && Array.isArray(a.refs) && !a.refs.length));
   assert.deepEqual(old.outside.registry, { import: null, rows: [] });
   assert.deepEqual(old.assays.map((a) => IHC.ASSAY_FIELDS.map(([k]) => a[k]).join('|')), fields);

@@ -22106,95 +22106,6 @@
  "ihcRequests": [
   {
    "name": "Seed MH26-0150",
-   "today": "2026-10-29",
-   "draft": {
-    "species": "PDX",
-    "fixativeUsed": "10% NBF",
-    "dateIntoFixative": null,
-    "importance": "Routine",
-    "hePerBlock": 1,
-    "unstainedPerBlock": 0,
-    "scan20x": true,
-    "scan40x": false,
-    "samples": [
-     {
-      "tissue": "Tumor",
-      "type": "BLOCK"
-     },
-     {
-      "tissue": "Tumor",
-      "type": "BLOCK"
-     }
-    ],
-    "stains": [
-     {
-      "assayId": 16,
-      "newAntibody": null
-     }
-    ]
-   },
-   "assays": [
-    {
-     "id": 16,
-     "name": "6-plex PDL1 + Ki67 + Cleaved Casp3 + CD8 + CD3 + CD45(LCA)",
-     "kind": "Opal",
-     "plex": 6,
-     "status": "Active",
-     "speciesTags": [
-      "Human xenograft"
-     ],
-     "fixTags": [
-      "NBF"
-     ],
-     "chromogen": "Opal"
-    }
-   ],
-   "lines": [
-    {
-     "section": "MICROTOMY",
-     "code": "HP004001",
-     "units": 2
-    },
-    {
-     "section": "MICROTOMY",
-     "code": "HP004002",
-     "units": 2
-    },
-    {
-     "section": "STAIN",
-     "code": "HP005003",
-     "units": 2
-    },
-    {
-     "section": "STAIN",
-     "code": "HP006014",
-     "units": 2
-    },
-    {
-     "section": "IMAGE",
-     "code": "HP001006",
-     "units": 2
-    },
-    {
-     "section": "IMAGE",
-     "code": "HP001009",
-     "units": 2
-    }
-   ],
-   "assumptions": [
-    "Fluorescent slides are scanned on the Akoya system (HP001009) instead of the Aperio."
-   ],
-   "blocks": 2,
-   "areas": [
-    "MICRO",
-    "STAIN",
-    "IMAGE"
-   ],
-   "warnings": [],
-   "summary": "IHC request: 6-plex PDL1 + Ki67 + Cleaved Casp3 + CD8 + CD3 + CD45(LCA); H&E x1 on 2 block(s) (Tumor); scan at 20x."
-  },
-  {
-   "name": "Seed MH26-0151",
    "today": "2026-10-31",
    "draft": {
     "species": "PDX",
@@ -22287,7 +22198,7 @@
    "summary": "IHC request: 6-plex PDL1 + Ki67 + Cleaved Casp3 + CD8 + CD3 + CD45(LCA); H&E x1 on 3 block(s) (Tumor); scan at 20x."
   },
   {
-   "name": "Seed MH26-0152",
+   "name": "Seed MH26-0151",
    "today": "2026-11-01",
    "draft": {
     "species": "Mouse",
@@ -22304,7 +22215,7 @@
       "type": "FROZEN"
      },
      {
-      "tissue": "Spleen",
+      "tissue": "Tumor",
       "type": "FROZEN"
      }
     ],
@@ -22389,118 +22300,15 @@
    "warnings": [
     "SLC7A11 (xCT) is not in the catalog, so the IHC team will optimize it first. The antibody's datasheet helps."
    ],
-   "summary": "IHC request: F4/80, SLC7A11 (xCT) on 2 block(s) (Tumor, Spleen); scan at 40x."
+   "summary": "IHC request: F4/80, SLC7A11 (xCT) on 2 block(s) (Tumor); scan at 40x."
   },
   {
-   "name": "Seed MH26-0153",
-   "today": "2026-11-03",
-   "draft": {
-    "species": "Mouse",
-    "fixativeUsed": "10% NBF",
-    "dateIntoFixative": null,
-    "importance": "Routine",
-    "hePerBlock": 0,
-    "unstainedPerBlock": 0,
-    "scan20x": true,
-    "scan40x": false,
-    "samples": [
-     {
-      "tissue": "Lungs",
-      "type": "BLOCK"
-     },
-     {
-      "tissue": "Lungs",
-      "type": "BLOCK"
-     },
-     {
-      "tissue": "Lungs",
-      "type": "BLOCK"
-     },
-     {
-      "tissue": "Lungs",
-      "type": "BLOCK"
-     }
-    ],
-    "stains": [
-     {
-      "assayId": 342,
-      "newAntibody": null
-     },
-     {
-      "assayId": 104,
-      "newAntibody": null
-     }
-    ]
-   },
-   "assays": [
-    {
-     "id": 342,
-     "name": "Ki-67",
-     "kind": "IHC",
-     "plex": 1,
-     "status": "Active",
-     "speciesTags": [
-      "Mouse"
-     ],
-     "fixTags": [
-      "NBF"
-     ],
-     "chromogen": "DAB"
-    },
-    {
-     "id": 104,
-     "name": "CD3",
-     "kind": "IHC",
-     "plex": 1,
-     "status": "Active",
-     "speciesTags": [
-      "Mouse"
-     ],
-     "fixTags": [
-      "NBF"
-     ],
-     "chromogen": "DAB"
-    }
-   ],
-   "lines": [
-    {
-     "section": "MICROTOMY",
-     "code": "HP004001",
-     "units": 4
-    },
-    {
-     "section": "MICROTOMY",
-     "code": "HP004002",
-     "units": 4
-    },
-    {
-     "section": "STAIN",
-     "code": "HP006004",
-     "units": 8
-    },
-    {
-     "section": "IMAGE",
-     "code": "HP001006",
-     "units": 8
-    }
-   ],
-   "assumptions": [],
-   "blocks": 4,
-   "areas": [
-    "MICRO",
-    "STAIN",
-    "IMAGE"
-   ],
-   "warnings": [],
-   "summary": "IHC request: Ki-67, CD3 on 4 block(s) (Lungs); scan at 20x."
-  },
-  {
-   "name": "Seed MH26-0154",
+   "name": "Seed MH26-0152",
    "today": "2026-11-04",
    "draft": {
     "species": "Mouse",
     "fixativeUsed": "10% NBF",
-    "dateIntoFixative": "2025-11-30",
+    "dateIntoFixative": null,
     "importance": "Routine",
     "hePerBlock": 1,
     "unstainedPerBlock": 1,
@@ -22581,7 +22389,6 @@
     "IMAGE"
    ],
    "warnings": [
-    "Tissue has been in fixative for 339 days. Long formalin fixation can weaken IHC staining; moving the tissue to 70% ethanol, or processing it soon, helps.",
     "CD8 (#150) is listed for Human, not mouse."
    ],
    "summary": "IHC request: CD8; H&E x1; unstained x1 on 2 block(s) (Liver); scan at 20x."
@@ -27903,7 +27710,7 @@
   "kindLabel": 10,
   "applyDetection": 7,
   "assayFit": 588,
-  "ihcRequests": 9,
+  "ihcRequests": 7,
   "necropsy": 7,
   "dxText": 8,
   "diagnosesFor": 4,

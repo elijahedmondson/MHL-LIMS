@@ -1,7 +1,7 @@
-// Molecular (formerly the IHC tab): accepted IHC requests, assigned and worked with their bench worksheet; Xenium runs
-// (xeniumviews.js); the assay catalog (assays.js) and the dilution calculator (calculator.js). New requests, including
-// reviewing and accepting IHC requests from the web form (renderIhcReview), are made under New request.
-import { $, $$, api, esc, money, fmtDate, fmtDateTime, getMeta, sectionName, act, pageTop, options, navigate, kindBadge } from '../ui.js';
+// Molecular (formerly the IHC tab): IHC requests, assigned and worked with their bench worksheet; Xenium runs
+// (xeniumviews.js); the assay catalog (assays.js) and the dilution calculator (calculator.js). Every IHC request is
+// ordered with a new request (New request > Stains and IHC); the investigator web form was taken out in version 10.
+import { $, $$, api, esc, money, fmtDate, fmtDateTime, getMeta, sectionName, act, pageTop, options, kindBadge } from '../ui.js';
 
 export function ihcTabs(current, meta) {
   const t = [['requests', '#/molecular', `IHC requests${meta.ihc.unassigned ? ` <span class="count" title="Not assigned yet">${meta.ihc.unassigned}</span>` : ''}`],
@@ -11,27 +11,22 @@ export function ihcTabs(current, meta) {
 }
 export const molecularTabs = ihcTabs;
 
-const statusClass = { Submitted: 'warn', Accepted: 'complete', Declined: 'muted' };
-const webBadge = (s) => `<span class="badge ${statusClass[s] || ''}">${esc(s)}</span>`;
-
 const WORK_BADGE = { 'Not started': 'muted', 'In progress': 'warn', Done: 'complete' };
 const workBadge = (w) => `<span class="badge ${WORK_BADGE[w] || ''}">${esc(w)}</span>`;
 const homeState = { filter: 'todo' };
 
-// Molecular > IHC requests: every accepted IHC request (from the web form or ordered with a new request), to assign and work.
+// Molecular > IHC requests: every IHC request (each ordered with a new request), to assign and work.
 export async function renderIhcHome(app) {
-  const [meta, { requests }] = await Promise.all([getMeta(true), api('GET', '/api/ihc/requests')]);
+  const [meta, { requests, removed }] = await Promise.all([getMeta(true), api('GET', '/api/ihc/requests')]);
   const me = meta.settings.initials;
   const accepted = requests.filter((r) => r.status === 'Accepted');
-  const waiting = requests.filter((r) => r.status === 'Submitted').length;
-  const declined = requests.filter((r) => r.status === 'Declined');
   const FILTERS = [['todo', 'To do', (r) => r.workStatus !== 'Done'], ['unassigned', 'Unassigned', (r) => !r.assignedTo && r.workStatus !== 'Done'],
     ['mine', `Mine${me ? ` (${me})` : ''}`, (r) => r.assignedTo === me && r.workStatus !== 'Done'], ['done', 'Done', (r) => r.workStatus === 'Done'], ['all', 'All', () => true]];
   const [, , pick] = FILTERS.find(([k]) => k === homeState.filter) || FILTERS[0];
   const rows = accepted.filter(pick).sort((a, b) => (a.workStatus === 'Done') - (b.workStatus === 'Done') || (a.importance === 'STAT' ? 0 : 1) - (b.importance === 'STAT' ? 0 : 1) || (a.due || '').localeCompare(b.due || ''));
   app.innerHTML = `
     ${ihcTabs('requests', meta)}
-    <p class="muted" style="max-width:900px">Accepted IHC requests, from the web form or ordered with a new request. Assign each to the person doing the work, and record when it is under way and done. ${waiting ? `<a href="#/new">${waiting} IHC request${waiting === 1 ? '' : 's'} from the web form ${waiting === 1 ? 'is' : 'are'} waiting for review under New request.</a>` : 'Requests from the web form are reviewed and accepted under New request.'}</p>
+    <p class="muted" style="max-width:900px">IHC requests, each ordered with a new request (<a href="#/new">New request</a>, step 3: Stains and IHC). Assign each to the person doing the work, and record when it is under way and done.</p>
     <div class="filters" role="group" aria-label="Show">${FILTERS.map(([k, label, f]) => `<button type="button" data-f="${k}" aria-pressed="${k === homeState.filter}">${esc(label)} ${accepted.filter(f).length}</button>`).join('')}</div>
     ${rows.length ? `
       <div class="row" style="margin:8px 0">
@@ -45,7 +40,7 @@ export async function renderIhcHome(app) {
       <thead><tr><th><input type="checkbox" id="all" aria-label="Select all"></th><th>IHC request</th><th>LIMS request</th><th>Investigator</th><th>Due</th><th class="n">Blocks</th><th>Stains</th><th>Assigned to</th><th>Work</th><th></th></tr></thead>
       <tbody>${rows.map((r) => `<tr>
         <td class="mid"><input type="checkbox" class="sel" value="${r.id}" aria-label="Select ${esc(r.number)}"></td>
-        <td><a class="idtxt" href="#/molecular/request/${r.id}">${esc(r.number)}</a>${r.importance === 'STAT' ? ' <span class="badge stat">STAT</span>' : ''}<br><span class="small muted">${r.source === 'NEW_REQUEST' ? 'ordered with the request' : 'web form'}</span></td>
+        <td><a class="idtxt" href="#/molecular/request/${r.id}">${esc(r.number)}</a>${r.importance === 'STAT' ? ' <span class="badge stat">STAT</span>' : ''}${r.source === 'NEW_REQUEST' ? '' : '<br><span class="small muted">from the old web form</span>'}</td>
         <td>${r.requestId ? `<a class="idtxt" href="#/request/${r.requestId}">${esc(r.requestNumber)}</a>` : ''}</td>
         <td>${esc(r.investigator)}<br><span class="muted small">${esc(r.species)}</span></td>
         <td>${r.due ? (r.due < meta.today && r.workStatus !== 'Done' ? `<span class="overdue">${fmtDate(r.due)}</span>` : fmtDate(r.due)) : ''}</td>
@@ -55,9 +50,12 @@ export async function renderIhcHome(app) {
         <td>${workBadge(r.workStatus)}${r.doneOn ? `<br><span class="small muted">${fmtDate(r.doneOn)}</span>` : ''}</td>
         <td><div class="rowbtns">${r.workStatus === 'Not started' ? `<button class="btn small quiet" type="button" data-work="${r.id}" data-st="In progress">Start</button>` : r.workStatus === 'In progress' ? `<button class="btn small quiet" type="button" data-work="${r.id}" data-st="Done">Done</button>` : ''}<a class="btn small quiet" href="#/molecular/request/${r.id}">Worksheet</a></div></td>
       </tr>`).join('')}</tbody></table></div>`
-    : `<p class="empty">${accepted.length ? 'Nothing here.' : 'No accepted IHC requests yet.'}</p>`}
-    ${declined.length ? `<details class="section"><summary><strong>Declined (${declined.length})</strong></summary>
-      <table class="t section"><tbody>${declined.map((r) => `<tr><td><a class="idtxt" href="#/molecular/request/${r.id}">${esc(r.number)}</a></td><td>${esc(r.investigator)}</td><td>${fmtDate(r.submittedOn)}</td><td>${r.stains.map(esc).join(', ')}</td></tr>`).join('')}</tbody></table></details>` : ''}`;
+    : `<p class="empty">${accepted.length ? 'Nothing here.' : 'No IHC requests yet. Choose stains on step 3 of New request to order one.'}</p>`}
+    ${removed?.length ? `<details class="section"><summary><strong>Removed with the old web form (${removed.length})</strong> <span class="small muted">requests that were waiting for review or declined when the web form was taken out; to go ahead with one, start a request from its NAS request under New request</span></summary>
+      <div class="scroll-x"><table class="t section"><thead><tr><th>Web request</th><th>Sent</th><th>Investigator</th><th class="n">Blocks</th><th>Stains</th><th>Status then</th></tr></thead><tbody>${removed.map((r) => `<tr>
+        <td class="idtxt">${esc(r.number)}</td><td>${fmtDate(r.submittedOn)}</td><td>${esc(r.investigator)}${r.email ? `<br><a class="small" href="mailto:${esc(r.email)}">${esc(r.email)}</a>` : ''}</td>
+        <td class="n">${r.samples}</td><td>${r.stains.map(esc).join('<br>') || '<span class="muted">H&amp;E or unstained only</span>'}</td>
+        <td>${esc(r.status)}${r.declineReason ? `<br><span class="small muted">${esc(r.declineReason)}</span>` : ''}</td></tr>`).join('')}</tbody></table></div></details>` : ''}`;
   pageTop(app);
   $$('[data-f]', app).forEach((b) => b.addEventListener('click', () => { homeState.filter = b.dataset.f; renderIhcHome(app); }));
   const sel = () => $$('.sel:checked', app).map((c) => Number(c.value));
@@ -225,24 +223,26 @@ function stainEditor(box, { w, stains, meta, onSaved, onCancel }) {
   $('#se-find').focus();
 }
 
-// The request as submitted, in the order of the form's steps. Also used for the investigator's printable copy.
+// The IHC order as placed: who it is for, the material, the blocks, what is done on them, stains and imaging.
 export function requestSummary(meta, w, { stains = w.stains, matches = [], linkAssays = true } = {}) {
   const rq = w.requester;
   const days = w.fixDate ? Math.round((Date.parse(w.submittedOn || meta.today) - Date.parse(w.fixDate)) / 86400000) : null;
+  const contact = [rq.building && `Building/room ${esc(rq.building)}`, esc(rq.phone), rq.email && `<a href="mailto:${esc(rq.email)}">${esc(rq.email)}</a>`].filter(Boolean).join('<br>');
+  const askedFor = w.pathologist && w.pathologist !== meta.ihc.pathologists[0];
   return `
     <section class="step-sum"><h3>1. Requester</h3>
       <dl class="dl">
         <dt>Investigator</dt><dd>${esc(rq.last)}${rq.first ? `, ${esc(rq.first)}` : ''}${rq.inst ? `<br><span class="muted">${esc(rq.inst)}</span>` : ''}</dd>
-        <dt>Contact</dt><dd>${[rq.building && `Building/room ${esc(rq.building)}`, esc(rq.phone), rq.email && `<a href="mailto:${esc(rq.email)}">${esc(rq.email)}</a>`].filter(Boolean).join('<br>')}</dd>
-        <dt>Bill to (PI)</dt><dd>${esc(w.billTo)}</dd><dt>Project ID</dt><dd>${esc(w.projectId)}</dd>
-        <dt>ACUC protocol</dt><dd>${esc(w.acuc || 'Not given')}</dd><dt>Pathologist</dt><dd>${esc(w.pathologist)}</dd>
+        ${contact ? `<dt>Contact</dt><dd>${contact}</dd>` : ''}
+        <dt>Bill to (PI)</dt><dd>${esc(w.billTo)}</dd><dt>Project ID</dt><dd>${esc(w.projectId || 'Not given')}</dd>
+        ${w.acuc ? `<dt>ACUC protocol</dt><dd>${esc(w.acuc)}</dd>` : ''}${askedFor ? `<dt>Pathologist</dt><dd>${esc(w.pathologist)}</dd>` : ''}
         <dt>Importance</dt><dd>${w.importance === 'STAT' ? '<span class="badge stat">STAT</span>' : 'Routine'}</dd>
       </dl></section>
     <section class="step-sum"><h3>2. Material</h3>
       <dl class="dl">
         <dt>Species</dt><dd>${esc(meta.ihc.species.find(([k]) => k === w.species)?.[1] || w.species)}</dd>
         <dt>Fixative</dt><dd>${esc(w.fixativeUsed)}${w.fixativeSubmitted && w.fixativeSubmitted !== w.fixativeUsed ? `, submitted in ${esc(w.fixativeSubmitted)}` : ''}</dd>
-        <dt>Into fixative</dt><dd>${w.fixDate ? `${fmtDate(w.fixDate)}${days != null && days >= 0 ? ` <span class="muted">(${days} days before submission)</span>` : ''}` : 'Not given'}</dd>
+        ${w.fixDate ? `<dt>Into fixative</dt><dd>${fmtDate(w.fixDate)}${days != null && days >= 0 ? ` <span class="muted">(${days} days before it was sent)</span>` : ''}</dd>` : ''}
       </dl></section>
     <section class="step-sum"><h3>3. Samples</h3>
       <table class="t"><thead><tr><th>#</th><th>Organ or tissue</th><th>Animal or MHL block no.</th><th>Type</th><th>Already in the LIMS</th></tr></thead>
@@ -256,79 +256,27 @@ export function requestSummary(meta, w, { stains = w.stains, matches = [], linkA
     <section class="step-sum"><h3>7. Additional information</h3><p>${esc(w.additional) || '<span class="muted">None</span>'}</p></section>`;
 }
 
-// New request > review an IHC request from the web form, then accept it (a request with MHL numbers) or decline it.
-export async function renderIhcReview(app, id) {
-  const [meta, d] = await Promise.all([getMeta(true), api('GET', `/api/ihc/requests/${id}`)]);
-  const w = d.request;
-  if (w.status !== 'Submitted') { location.replace(`#/molecular/request/${w.id}`); return; }
-  const nasOpts = [...d.openNas].sort((a, b) => Number(b.suggested) - Number(a.suggested));
-  app.innerHTML = `
-    <div class="crumb noprint"><a href="#/new">New request</a></div>
-    <div class="head"><h1>${esc(w.number)}</h1>${webBadge(w.status)}${w.importance === 'STAT' ? '<span class="badge stat">STAT</span>' : ''}</div>
-    ${factsHtml(w)}
-    <p class="muted" style="margin-top:8px">${esc(d.summary)}</p>
-    <div id="stain-edit-box"></div>
-    <div class="split wide-left section">
-      <div>${requestSummary(meta, w, { stains: d.stains, matches: d.matches })}</div>
-      <div>
-        ${d.warnings.length ? `<h2>Check before accepting</h2>${d.warnings.map((x) => `<p class="note">${esc(x)}</p>`).join('')}` : '<p class="note ok">Nothing to flag: every stain is in the catalog and fits the species and fixative.</p>'}
-        <div class="actions noprint" style="margin-top:8px"><button class="btn quiet" type="button" id="chg-stains">Change stains…</button></div>
-        ${d.matches.length ? `<p class="note info">${d.matches.length} of the blocks are already MHL numbers in the LIMS. Their history stays linked.</p>` : ''}
-        <h2 class="section">Estimate</h2>
-        <p class="small muted">From the samples and stains, priced from the ${esc(meta.priceList.name)} list. It becomes the request's initial estimate.</p>
-        ${estimateTable(meta, d.estimate)}
-        <div class="panel section noprint" id="accept">
-          <h2>Accept</h2>
-          <p class="small muted">Creates a request (${esc(meta.requestTypes.MOLEC.name)}) with one MHL number per block, due in ${meta.requestTypes.MOLEC.days} days. Its IHC work is then assigned under Molecular.</p>
-          <div class="field"><label for="nas">NAS request (funding)</label>
-            <select id="nas" class="inp">${options([['', 'Link a NAS request later'], ...nasOpts.map((n) => [n.id, `${n.number}, ${n.requester.last}, ${money(n.authorized)}${n.requests ? `, ${n.requests} request${n.requests === 1 ? '' : 's'} already` : ''}${n.suggested ? ' (same investigator)' : ''}`])], nasOpts.find((n) => n.suggested)?.id || '')}</select></div>
-          <div class="actions" style="margin-top:14px"><button class="btn" type="button" id="do-accept">Accept and create request</button><button class="btn quiet" type="button" id="do-decline">Decline</button></div>
-        </div>
-        <div class="actions noprint"><button class="btn quiet" type="button" id="print">Print</button></div>
-        ${historyHtml(d)}
-      </div>
-    </div>`;
-  pageTop(app);
-  $('#print').addEventListener('click', () => window.print());
-  $('#chg-stains').addEventListener('click', () => {
-    stainEditor($('#stain-edit-box'), { w, stains: d.stains, meta, onSaved: () => renderIhcReview(app, id), onCancel: () => { $('#stain-edit-box').innerHTML = ''; } });
-    $('#stain-edit-box').scrollIntoView({ block: 'start' });
-  });
-  $('#do-accept').addEventListener('click', (e) => act(e.currentTarget, async () => {
-    const res = await api('POST', `/api/ihc/requests/${w.id}/accept`, { nasId: $('#nas').value ? Number($('#nas').value) : null });
-    await getMeta(true);
-    navigate(`#/new/created/${res.id}`);
-    return res;
-  }, (res) => `Accepted as ${res.number}: ${res.phls.length} MHL numbers issued`));
-  $('#do-decline').addEventListener('click', (e) => {
-    const reason = prompt(`Decline ${w.number}? The investigator sees this reason:`, '');
-    if (!reason) return;
-    act(e.currentTarget, async () => { await api('POST', `/api/ihc/requests/${w.id}/decline`, { reason }); await getMeta(true); navigate('#/new'); }, `${w.number} declined`);
-  });
-}
-
 const factsHtml = (w) => `<div class="facts">
       <span><b>${esc(w.requester.last)}${w.requester.first ? `, ${esc(w.requester.first)}` : ''}</b></span>
-      <span>Submitted <b>${fmtDate(w.submittedOn)}</b></span><span>${w.samples.length} block${w.samples.length === 1 ? '' : 's'}</span>
-      <span>${w.stains.length} stain${w.stains.length === 1 ? '' : 's'}</span><span>Pathologist: ${esc(w.pathologist)}</span>
+      <span>${w.source === 'NEW_REQUEST' ? 'Ordered' : 'Sent from the old web form'} <b>${fmtDate(w.submittedOn)}</b></span><span>${w.samples.length} block${w.samples.length === 1 ? '' : 's'}</span>
+      <span>${w.stains.length} stain${w.stains.length === 1 ? '' : 's'}</span>
     </div>`;
 const historyHtml = (d) => `<h2 class="section">History</h2>
-  <table class="t"><tbody>${d.history.map((h) => `<tr><td>${fmtDateTime(h.at)}</td><td>${esc(h.by === 'WEB' ? 'Investigator (web form)' : h.by)}</td><td>${esc(h.action.replace(/^IHC_/, '').replace(/_/g, ' ').toLowerCase())}<br><span class="small muted">${esc(h.detail)}</span></td></tr>`).join('')}</tbody></table>`;
+  <table class="t"><tbody>${d.history.map((h) => `<tr><td>${fmtDateTime(h.at)}</td><td>${esc(h.by === 'WEB' ? 'Investigator (old web form)' : h.by)}</td><td>${esc(h.action.replace(/^IHC_/, '').replace(/_/g, ' ').toLowerCase())}<br><span class="small muted">${esc(h.detail)}</span></td></tr>`).join('')}</tbody></table>`;
 
-// Molecular > an accepted (or declined) IHC request: who is doing it, how far it is, and the bench worksheet.
+// Molecular > an IHC request: who is doing it, how far it is, and the bench worksheet.
 export async function renderIhcRequest(app, id) {
   const [meta, d] = await Promise.all([getMeta(true), api('GET', `/api/ihc/requests/${id}`)]);
   const w = d.request;
-  if (w.status === 'Submitted') { location.replace(`#/new/ihc/${w.id}`); return; }
   const work = w.workStatus || 'Not started';
   app.innerHTML = `
     <div class="crumb noprint"><a href="#/molecular">Molecular</a></div>
-    <div class="head"><h1>${esc(w.number)}</h1>${webBadge(w.status)}${w.status === 'Accepted' ? workBadge(work) : ''}${w.importance === 'STAT' ? '<span class="badge stat">STAT</span>' : ''}</div>
+    <div class="head"><h1>${esc(w.number)}</h1>${w.status === 'Accepted' ? workBadge(work) : `<span class="badge muted">${esc(w.status)}</span>`}${w.importance === 'STAT' ? '<span class="badge stat">STAT</span>' : ''}</div>
     ${factsHtml(w)}
     ${w.status === 'Accepted' ? `
       <div class="panel section noprint" style="max-width:900px">
         <div class="row">
-          <span>Request <a class="idtxt" href="#/request/${d.linked.id}">${esc(d.linked.number)}</a>, accepted ${fmtDateTime(w.acceptedAt)} by ${esc(w.acceptedBy)}.</span><span class="spacer"></span>
+          <span>${w.source === 'NEW_REQUEST' ? `Ordered with request <a class="idtxt" href="#/request/${d.linked.id}">${esc(d.linked.number)}</a>, ${fmtDateTime(w.acceptedAt)} by ${esc(w.acceptedBy)}.` : `Request <a class="idtxt" href="#/request/${d.linked.id}">${esc(d.linked.number)}</a>, accepted from the old web form ${fmtDateTime(w.acceptedAt)} by ${esc(w.acceptedBy)}.`}</span><span class="spacer"></span>
           <label class="small muted" for="assignto">Assigned to</label>
           <input id="assignto" class="inp" list="staff" maxlength="4" style="width:80px;text-transform:uppercase" value="${esc(w.assignedTo || '')}" placeholder="initials" autocomplete="off">
           <datalist id="staff">${meta.staff.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
@@ -342,8 +290,7 @@ export async function renderIhcRequest(app, id) {
       </div>
       <div id="stain-edit-box"></div>
       <h2 class="section">Worksheet</h2><div id="worksheet"></div>` : ''}
-    ${w.status === 'Declined' ? `<p class="note section">Declined by ${esc(w.declinedBy)} on ${fmtDateTime(w.declinedAt)}: ${esc(w.declineReason)}</p>` : ''}
-    <details class="section" ${w.status === 'Declined' ? 'open' : ''}><summary><strong>The request as submitted</strong></summary>
+    <details class="section"><summary><strong>The IHC order as placed</strong></summary>
       <div class="split wide-left section">
         <div>${requestSummary(meta, w, { stains: d.stains, matches: d.matches })}</div>
         <div><h2>Estimate</h2>${estimateTable(meta, d.estimate)}${historyHtml(d)}</div>
@@ -366,7 +313,7 @@ export async function ihcWorksheetTab(box, requestId) {
   const w = d.web;
   const slides = [w.he.on && `H&E x${w.he.perBlock}`, w.unstained.on && `Unstained x${w.unstained.perBlock}`, ...d.stains.map((s) => (s.protocol ? s.protocol.name : s.newAntibody.name))].filter(Boolean);
   box.innerHTML = `
-    <div class="row noprint"><p class="muted" style="margin:0">Protocols as they were in the catalog when ${esc(w.number)} was submitted on ${fmtDate(w.submittedOn)}.</p><span class="spacer"></span>
+    <div class="row noprint"><p class="muted" style="margin:0">Protocols as they were in the catalog when each stain was ordered (${esc(w.number)}, ${fmtDate(w.submittedOn)}).</p><span class="spacer"></span>
       ${d.stains.length ? `<a class="btn quiet" href="#/molecular/calculator?request=${d.request.id}">Antibody volumes</a>` : ''}<button class="btn" type="button" id="print">Print worksheet</button></div>
     <div class="worksheet">
       <h2 class="print-only">IHC worksheet ${esc(d.request.number)} (${esc(w.number)})</h2>

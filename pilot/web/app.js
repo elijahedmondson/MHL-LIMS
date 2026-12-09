@@ -8,7 +8,7 @@ import { renderStudy } from './views/studies.js';
 import { renderBilling } from './views/billing.js';
 import { renderLabels } from './views/labels.js';
 import { renderSettings, askInitials } from './views/settings.js';
-import { renderIhcHome, renderIhcRequest, renderIhcReview } from './views/ihcviews.js';
+import { renderIhcHome, renderIhcRequest } from './views/ihcviews.js';
 import { renderXenium, renderXeniumRun } from './views/xeniumviews.js';
 import { renderStudyReport } from './views/studyreports.js';
 import { renderAssays, renderAssay, renderAssayEdit } from './views/assays.js';
@@ -17,7 +17,8 @@ import { renderCalculator } from './views/calculator.js';
 import { renderWsi, renderWsiImage } from './views/wsiviews.js';
 import { renderTracking } from './views/tracking.js';
 import { renderEstimates, renderEstimate, renderEstimatePrint, renderEstimateEmail } from './views/estimateviews.js';
-import { renderPathWorklist, renderPathCase } from './views/pathviews.js';
+import { renderPathWorklist, renderPathCase, renderPathGroups } from './views/pathviews.js';
+import { renderCalendar } from './views/calendarviews.js';
 import { renderReport, renderReportSet } from './views/reports.js';
 import { renderProtocols, renderProtocol } from './views/protocolviews.js';
 import { renderTerminology } from './views/terms.js';
@@ -37,7 +38,8 @@ async function route() {
   const parts = path.split('/').filter(Boolean);
   try {
     if (parts[0] === 'request') { setTab('lookup'); return await renderRequest(app, Number(parts[1]), parts[2] || 'overview'); }
-    if (parts[0] === 'new' && parts[1] === 'ihc') { setTab('new'); return await renderIhcReview(app, Number(parts[2])); }
+    // IHC requests are no longer reviewed here (the web form is gone); an old link opens the IHC request under Molecular.
+    if (parts[0] === 'new' && parts[1] === 'ihc') { location.replace(`#/molecular/request/${Number(parts[2])}`); return undefined; }
     if (parts[0] === 'new' && parts[1] === 'created') { setTab('new'); return await renderCreatedPage(app, Number(parts[2]), { another: params.get('nas') != null }); }
     if (parts[0] === 'new') { setTab('new'); return await renderIntake(app); }
     if (parts[0] === 'studyreport') { setTab(parts[2] === 'pathology' ? 'pathology' : 'necropsy'); return await renderStudyReport(app, Number(parts[1]), parts[2] === 'pathology' ? 'pathology' : 'necropsy'); }
@@ -45,6 +47,7 @@ async function route() {
     if (parts[0] === 'necropsy') { setTab('necropsy'); return await renderWorklist(app); }
     if (parts[0] === 'study') { setTab(params.get('view') === 'pathology' ? 'pathology' : 'necropsy'); return await renderStudy(app, Number(parts[1]), params.get('view') || 'absolute'); }
     if (parts[0] === 'billing') { setTab('billing'); return await renderBilling(app, parts[1] || 'queue'); }
+    if (parts[0] === 'pathology' && parts[1] === 'groups') { setTab('pathology'); return await renderPathGroups(app, Number(parts[2])); }
     if (parts[0] === 'pathology' && parts[1]) { setTab('pathology'); return await renderPathCase(app, Number(parts[1])); }
     if (parts[0] === 'pathology') { setTab('pathology'); return await renderPathWorklist(app); }
     if (parts[0] === 'wsi' && parts[1] === 'image') { setTab('wsi'); return await renderWsiImage(app, Number(parts[2])); }
@@ -82,6 +85,7 @@ async function route() {
     }
     if (parts[0] === 'tracking') { setTab('lookup'); return await renderTracking(app, Number(parts[1])); }
     if (parts[0] === 'labels') { setTab('lookup'); return await renderLabels(app, Number(parts[1])); }
+    if (parts[0] === 'calendar') { setTab('calendar'); return await renderCalendar(app, params); }
     if (parts[0] === 'settings') { setTab(''); return await renderSettings(app); }
     setTab('lookup');
     return await renderLookup(app, params.get('q') || '');

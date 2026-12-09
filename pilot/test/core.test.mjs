@@ -28,7 +28,7 @@ function setup() {
 
 test('seed data is consistent', () => {
   const { state } = setup();
-  assert.equal(state.requests.length, 8);   // 7 from NAS intake, 1 accepted from the IHC request form
+  assert.equal(state.requests.length, 10);   // all from NAS intake; three of them are IHC requests
   assert.equal(state.studies.length, 2);
   assert.equal(state.batches.length, 1);
   const b = state.batches[0];
@@ -219,7 +219,10 @@ test('groups and subjects can be edited with validation', () => {
   const subj = state.subjects.find((s) => s.studyId === study.id);
   ok('PATCH', `/api/subjects/${subj.id}`, { groupCode: 'X' });
   assert.equal(subj.groupCode, 'X');
-  assert.equal(subj.sex, 'F');
+  assert.equal(subj.sex, 'M', 'a sex already recorded is kept (it decides the necropsy organ list)');
+  subj.sex = null;
+  ok('PATCH', `/api/subjects/${subj.id}`, { groupCode: 'X' });
+  assert.equal(subj.sex, 'F', 'a missing sex is filled in from a group of one sex');
   assert.match(err('PATCH', `/api/subjects/${subj.id}`, { groupCode: 'NOPE' }), /not defined/);
 });
 
@@ -237,7 +240,7 @@ test('reset restores fresh test data and keeps initials', () => {
   ok('PUT', '/api/settings', { initials: 'ZZ' });
   state.requests.pop();
   ok('POST', '/api/reset', {});
-  assert.equal(state.requests.length, 8);
+  assert.equal(state.requests.length, 10);
   assert.equal(state.assays.length, ihcCatalog.assays.length);
   assert.equal(state.settings.initials, 'ZZ');
 });

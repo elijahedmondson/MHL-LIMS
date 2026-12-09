@@ -27,17 +27,12 @@ const PEOPLE = {
   abernathy: { requesterLast: 'Abernathy', requesterFirst: 'Grace', inst: 'NCI/CCR, Pediatric Oncology' },
   sato: { requesterLast: 'Sato', requesterFirst: 'Kenji', inst: 'NCI/CCR, Neuro-Oncology' },
   moreau: { requesterLast: 'Moreau', requesterFirst: 'Claire', inst: 'NCI/DCEG, Molecular Epidemiology' },
+  varga: { requesterLast: 'Varga', requesterFirst: 'Eszter', inst: 'NCI/CCR, Thoracic and GI Malignancies' },
+  ferreira: { requesterLast: 'Ferreira', requesterFirst: 'Lucia', inst: 'NCI/CCR, Cancer Innovation Laboratory' },
+  whitcombe: { requesterLast: 'Whitcombe', requesterFirst: 'Daniel', inst: 'NCI/CCR, Laboratory of Cell Biology' },
 };
 
 const lines = (rows) => rows.map(([section, code, units]) => ({ section, code, units }));
-
-// Investigators who place IHC requests through the web form. Contact details are fictional.
-const WEB = {
-  varga: { requester: { last: 'Varga', first: 'Eszter', inst: 'NCI/CCR, Thoracic and GI Malignancies', building: '10/4B21', phone: '240-555-0142', email: 'eszter.varga@example.org' }, billTo: 'Varga', projectId: '25X0023117.01' },
-  okafor: { requester: { last: 'Okafor', first: 'Adaeze', inst: 'NCI/CCR, Laboratory of Cancer Biology', building: '560/21-12', phone: '301-555-0177', email: 'adaeze.okafor@example.org' }, billTo: 'Okafor', projectId: '25X0012345.01' },
-  whitcombe: { requester: { last: 'Whitcombe', first: 'Daniel', inst: 'NCI/CCR, Laboratory of Cell Biology', building: '37/5002', phone: '240-555-0109', email: 'daniel.whitcombe@example.org' }, billTo: 'Whitcombe', projectId: '25X0016610.02' },
-  ferreira: { requester: { last: 'Ferreira', first: 'Lucia', inst: 'NCI/CCR, Cancer Innovation Laboratory', building: '1050/116', phone: '301-555-0163', email: 'lucia.ferreira@example.org' }, billTo: 'Ferreira', projectId: '25X0024052.01' },
-};
 
 export function seedState({ priceList, ihcCatalog = null, today }) {
   const state = emptyState(today);
@@ -241,40 +236,36 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
   const draft = call('GET', `/api/necropsy/${first.id}`).necropsy;
   call('PUT', `/api/necropsy/${first.id}`, { ...draft, bodyWeight: 26.4, organs: draft.organs.map((o) => (o.organ === 'Lungs' ? { ...o, weight: 0.182 } : o)) });
 
-  // ---- IHC requests placed through the web form (the old phlrequest MH request) ----
+  // ---- IHC requests, each ordered with a new request (New request > Stains and IHC), as every IHC request now is ----
   if (state.assays.length) {
     const assay = (pred, what) => { const a = state.assays.find((x) => x.status === 'Active' && pred(x)); if (!a) throw new Error(`Seed step failed: no catalog assay for ${what}`); return a.id; };
     const plex6 = assay((a) => a.name.startsWith('6-plex PDL1 + Ki67'), '6-plex PDL1 panel');
-    const ki67 = assay((a) => a.name === 'Ki-67' && a.species === 'Mouse' && a.fixative === '10% NBF', 'mouse Ki-67');
-    const cd3 = assay((a) => a.name === 'CD3' && a.species === 'Mouse' && a.catalog.startsWith('ab231775'), 'mouse CD3');
     const cd8 = assay((a) => a.name === 'CD8' && a.kind === 'IHC' && a.catalog.startsWith('ab101500') && a.fixative === '10% NBF', 'CD8 ab101500');
     const f480 = assay((a) => a.name === 'F4/80' && a.fixTags.includes('Frozen'), 'frozen F4/80');
-    const web = (who, extra) => call('POST', '/api/ihc/requests', { ...WEB[who], pathologist: 'Any MHL pathologist', importance: 'Routine', ...extra });
-    const blocks = (list, type = 'BLOCK') => list.map(([tissue, blockNo]) => ({ tissue, blockNo, type }));
+    const order = (extra) => ({ tissue: 'Tumor', sampleType: 'BLOCK', addOn: false, he: { on: false, perBlock: 1 }, unstained: { on: false, perBlock: 1 }, scan: { x20: false, x40: false }, stains: [], notes: '', ...extra });
+    // A request for IHC alone: its estimate is what New request prices the stains at, and its work areas are theirs.
+    const molec = (nasId, species, fixative, ihc, labels) => {
+      const n = labels.length;
+      const est = call('POST', '/api/requests/ihc-estimate', { n, species, fixative, priority: 'R', ihc }).estimate;
+      const res = call('POST', '/api/requests', { nasId, type: 'MOLEC', n, species, fixative, priority: 'R', study: { mode: 'none' }, areas: est.areas,
+        lines: est.lines.map((l) => ({ section: l.section, code: l.code, units: l.units })), ihc });
+      subjectsOf(res.id).forEach((s, i) => call('PATCH', `/api/subjects/${s.id}`, { label: labels[i] }));
+      return res;
+    };
 
-    on(-6, 'LW');
-    const first = web('varga', { species: 'PDX', fixativeUsed: '10% NBF', samples: blocks([['Tumor', 'PDX-117 P4'], ['Tumor', 'PDX-117 P5']]),
-      he: { on: true, perBlock: 1 }, stains: [{ assayId: plex6 }], scan: { x20: true }, additional: 'Immune panel on two passages of one PDX line.' });
-    on(-5, 'BA'); const nasVarga = nas('varga', `${yy(-5)}-0479`, { requesterLast: 'Varga', requesterFirst: 'Eszter', inst: 'NCI/CCR, Thoracic and GI Malignancies', project: '25X0023117.01', authorized: 1500, type: 'MOLEC', n: 3, species: 'PDX', description: 'Opal 6-plex immune panel with H&E and scans on 3 PDX tumor blocks.' });
-    on(-4, 'LW');
-    const second = web('varga', { species: 'PDX', fixativeUsed: '10% NBF', samples: blocks([['Tumor', 'PDX-117 P4'], ['Tumor', 'PDX-117 P5'], ['Tumor', 'PDX-117 P6']]),
-      he: { on: true, perBlock: 1 }, stains: [{ assayId: plex6 }], scan: { x20: true }, additional: 'Replaces my earlier request: three passages, not two.' });
-    call('POST', `/api/ihc/requests/${first.id}/decline`, { reason: `Replaced by ${second.number}, which lists all three blocks.` });
+    on(-5, 'BA'); const nasVarga = nas('varga', `${yy(-5)}-0479`, { project: '25X0023117.01', authorized: 1500, type: 'MOLEC', n: 3, species: 'PDX', description: 'Opal 6-plex immune panel with H&E and scans on 3 PDX tumor blocks.' });
+    on(-4, 'BA'); molec(nasVarga.id, 'PDX', '10%NBF', order({ he: { on: true, perBlock: 1 }, stains: [{ assayId: plex6 }], scan: { x20: true, x40: false }, notes: 'Immune panel on three passages of one PDX line.' }),
+      ['PDX-117 P4', 'PDX-117 P5', 'PDX-117 P6']);
 
-    on(-3, 'LW');
-    web('ferreira', { species: 'Mouse', fixativeUsed: 'Fresh frozen (OCT)', samples: blocks([['Tumor', 'LF-22'], ['Spleen', 'LF-22']], 'FROZEN'),
-      stains: [{ assayId: f480 }, { newAntibody: { name: 'SLC7A11 (xCT)', manufacturer: 'Cell Signaling Technology', catalog: '12691', host: 'Rabbit mAb', supplied: true, notes: 'Datasheet attached to the email.' } }],
-      scan: { x40: true }, additional: 'Ferroptosis study. We will bring the antibody with the samples.' });
+    on(-3, 'BA'); const nasFer = nas('ferreira', `${yy(-3)}-0480`, { project: '25X0024052.01', authorized: 1200, type: 'MOLEC', n: 2, species: 'MOUSE', description: 'F4/80 and a new SLC7A11 antibody on two frozen tumors, scanned at 40x.' });
+    molec(nasFer.id, 'MOUSE', 'FRESH', order({ sampleType: 'FROZEN', scan: { x20: false, x40: true }, notes: 'Ferroptosis study. The investigator brings the SLC7A11 antibody with the samples.',
+      stains: [{ assayId: f480 }, { newAntibody: { name: 'SLC7A11 (xCT)', manufacturer: 'Cell Signaling Technology', catalog: '12691', host: 'Rabbit mAb', supplied: true, notes: 'Datasheet attached to the email.' } }] }),
+    ['LF-22', 'LF-23']);
 
-    on(-1, 'LW');
-    const okaPhls = subjectsOf(ids.oka).slice(0, 4).map((s) => s.phl);
-    web('okafor', { species: 'Mouse', fixativeUsed: '10% NBF', acuc: 'ASP-24-117', samples: blocks(okaPhls.map((p) => ['Lungs', p])),
-      stains: [{ assayId: ki67 }, { assayId: cd3 }], scan: { x20: true }, additional: 'Lung blocks from study ZAP2215 (vehicle group). Proliferation and T cells in the nodules.' });
-
-    on(0, 'LW');
-    web('whitcombe', { species: 'Mouse', fixativeUsed: '10% NBF', fixDate: addDays(today, -339), samples: blocks([['Liver', 'Animal 1042'], ['Liver', 'Animal 1043']], 'FIXED'),
-      he: { on: true, perBlock: 1 }, unstained: { on: true, perBlock: 1 }, stains: [{ assayId: cd8, chromogen: 'DAB' }], scan: { x20: true } });
-    call('POST', `/api/ihc/requests/${second.id}/accept`, { nasId: nasVarga.id });
+    on(0, 'BA'); const nasWhit = nas('whitcombe', `${yy(0)}-0482`, { project: '25X0016610.02', authorized: 900, type: 'MOLEC', n: 2, species: 'MOUSE', description: 'H&E, unstained slides and CD8 on two mouse livers, scanned at 20x.' });
+    // The CD8 protocol chosen is listed for human tissue; the IHC team will find it under Molecular and change it.
+    molec(nasWhit.id, 'MOUSE', '10%NBF', order({ tissue: 'Liver', sampleType: 'FIXED', he: { on: true, perBlock: 1 }, unstained: { on: true, perBlock: 1 }, scan: { x20: true, x40: false },
+      stains: [{ assayId: cd8, chromogen: 'DAB' }], notes: 'Livers from two treated mice, in formalin for almost a year.' }), ['Animal 1042', 'Animal 1043']);
   }
 
   // ---- Pathology: ZAP2215 cases read and signed out across the three groups; Haddad's submitted slides ----
@@ -448,6 +439,9 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
         { name: 'Main study (32 mice)', lines: [...plan('NECRO-FULL', 32), ...ihcLines, { section: 'BLOOD', code: 'HP002204', units: 32, optional: true, note: 'If clinical chemistry is wanted at necropsy' }] }],
       assumptions: ['Three tissues per animal (tumor, spleen, tumor-draining lymph node).', ...ihcNotes] });
   }
+
+  // ---- Lab calendar: fictional staff birthdays and lab events around today ----
+  on(0, 'BA'); call('POST', '/api/calendar/sample', {});
 
   state.settings.initials = '';
   return state;

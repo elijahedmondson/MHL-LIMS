@@ -74,6 +74,7 @@ const STATIC = {
   '/lib/animallist.mjs': path.join(here, 'core', 'animallist.mjs'),
   '/lib/xlsxwrite.mjs': path.join(here, 'core', 'xlsxwrite.mjs'),
   '/lib/outside.mjs': path.join(here, 'core', 'outside.mjs'),
+  '/lib/calendar.mjs': path.join(here, 'core', 'calendar.mjs'),
 };
 const WEB = path.join(here, 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };

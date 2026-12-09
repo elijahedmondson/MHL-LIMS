@@ -31,6 +31,7 @@ export async function renderPathWorklist(app) {
           <section class="panel" style="margin-bottom:16px" data-req="${r.requestId}">
             <div class="row"><a class="idtxt" href="#/request/${r.requestId}/pathology">${esc(r.number)}</a><span class="muted">${esc(r.pi)}</span>
               ${r.zap ? `<a href="#/study/${r.studyId}?view=pathology">${esc(r.zap)}</a>` : `<span class="small muted">${esc(r.type)}</span>`}
+              ${r.groupsEditable ? `<a class="btn small quiet" href="#/pathology/groups/${r.requestId}" title="This request has no study: give its animals groups here">${r.groups ? `Groups (${r.groups})` : 'Add groups'}</a>` : ''}
               <span class="spacer"></span><span class="small muted">Due ${fmtDate(r.due)} · ${r.signed} of ${r.subjects.length} signed out</span></div>
             ${r.studyTitle ? `<p class="small muted" style="margin:4px 0 6px">${esc(r.studyTitle)}</p>` : ''}
             <table class="t"><thead><tr><th><input type="checkbox" data-all="${r.requestId}" aria-label="Select all cases in ${esc(r.number)}"></th><th>MHL#</th><th>Animal or sample</th><th>Group</th><th>Slides</th><th>Pathologist</th><th>Report</th><th></th></tr></thead><tbody>
@@ -86,7 +87,7 @@ function draw(app, meta, pl) {
   const signed = pc.status === 'SIGNED';
   const locked = signed || !!d.waiting;
   const dis = locked ? 'disabled' : '';
-  const group = d.study?.groups.find((g) => g.code === s.groupCode);
+  const group = d.groups.find((g) => g.code === s.groupCode);
   const problems = signOutProblems(pc, { grossFindings: d.grossFindings, needCauseOfDeath: d.needCauseOfDeath });
   const slides = slidesRead(pc);
   const price = (code) => pl.items.find((i) => i.code === code)?.price;
@@ -101,6 +102,11 @@ function draw(app, meta, pl) {
       <span class="spacer"></span>
       <button class="btn small quiet" type="button" id="prev" ${d.prevId ? '' : 'disabled'}>Previous case</button>
       <button class="btn small quiet" type="button" id="next" ${d.nextId ? '' : 'disabled'}>Next case</button>
+    </div>
+    <div class="row small" style="margin:2px 0 4px">${d.groupsEditable && d.groups.length ? '<label for="grp" class="muted">Group</label>' : '<span class="muted">Group</span>'}
+      ${d.groupsEditable ? `${d.groups.length ? `<select id="grp" class="inp" style="width:auto" ${signed ? 'disabled title="The report is signed out; change the group on the groups page"' : ''}>${options(d.groups.map((g) => [g.code, `${g.code}${g.name ? `, ${g.name}` : ''}${g.sex === 'F' || g.sex === 'M' ? ` (${g.sex})` : ''}`]), s.groupCode, { blank: 'None' })}</select>` : '<span class="muted">No groups yet.</span>'}
+        <a href="#/pathology/groups/${d.request.id}">${d.groups.length ? 'Edit groups' : 'Add groups'}</a>`
+        : `<span id="grp">${s.groupCode ? esc(`${s.groupCode}${group?.name ? `, ${group.name}` : ''}`) : '<span class="muted">None</span>'}</span> <a href="#/study/${d.study.id}">Study groups (${esc(d.study.zap)})</a>`}
     </div>
     <p class="muted small">${esc(d.request.piName)}. ${esc(d.request.type)}.
       ${d.necropsy ? ` Necropsy ${fmtDate(d.necropsy.date)} by ${esc(d.necropsy.prosector)}: ${esc(d.necropsy.fate.toLowerCase())}, body weight ${d.necropsy.bodyWeight ?? 'not recorded'} g. <a href="#/report/${s.id}/necropsy">Necropsy report</a>` : ' No necropsy at MHL; tissues are added from the submitted material.'}
@@ -192,6 +198,14 @@ function tissueRow(t, ti, dis, meta) {
 
 function wire(app, meta, pl) {
   const s = ctx.subject;
+  // The animal's group (a request without a study keeps its own groups). Saved at once; unsaved case edits stay as they are.
+  const grp = $('select#grp', app);
+  if (grp) grp.addEventListener('change', () => act(grp, async () => {
+    const res = await api('PATCH', `/api/subjects/${s.id}`, { groupCode: grp.value });
+    Object.assign(ctx.subject, { groupCode: res.subject.groupCode, sex: res.subject.sex });
+    draw(app, meta, pl);
+    return res;
+  }, (res) => (res.subject.groupCode ? `${s.phl} is in group ${res.subject.groupCode}` : `${s.phl} has no group`)).then((res) => { if (!res) draw(app, meta, pl); }));
   const redraw = () => {
     const a = document.activeElement;
     const sel = a && a.id ? `#${a.id}` : a && a.dataset && Object.keys(a.dataset).length
@@ -288,4 +302,140 @@ function wire(app, meta, pl) {
     if (!reason) return;
     act(e.currentTarget, async () => { const res = await api('POST', `/api/pathology/${s.id}/amend`, { reason }); ctx = res; pc = structuredClone(res.case); redraw(); }, 'Report reopened for amendment');
   });
+}
+
+// ---------- groups for a request without a study ----------
+// Animals with no necropsy at MHL and no ZAP study (slides or blocks submitted for pathology) can still be grouped, so
+// the request's pathology summary and the reports are by group. The request keeps these groups; a study's requests use
+// the study's groups, which are set on the study page.
+export async function renderPathGroups(app, requestId) {
+  const d = await api('GET', `/api/requests/${requestId}/groups`);
+  const r = d.request;
+  const top = `
+    <div class="crumb"><a href="#/pathology">Pathology</a> <span class="muted">/</span> <a href="#/request/${r.id}/pathology">${esc(r.number)}</a></div>
+    <div class="head" style="margin-top:8px"><h1>Groups for ${esc(r.number)}</h1><span class="muted">${esc(r.piName)} · ${esc(r.type)} · ${d.animals.length} ${esc(r.species.toLowerCase())} MHL number${d.animals.length === 1 ? '' : 's'}</span></div>`;
+  const sexName = (x) => (x === 'F' ? 'F' : x === 'M' ? 'M' : x === 'U' ? 'Unknown' : '');
+  if (!d.editable) {
+    app.innerHTML = `${top}
+      <p class="note info">This request belongs to study <a href="#/study/${d.study.id}">${esc(d.study.zap)}</a>, so its animals use the study's groups. Change them, and which animal is in which group, on the study page.</p>
+      <table class="t section" style="max-width:900px"><thead><tr><th>Code</th><th>Name</th><th>Sex</th><th>Treatment</th></tr></thead><tbody>
+        ${d.groups.map((g) => `<tr><td class="code">${esc(g.code)}</td><td>${esc(g.name)}</td><td>${sexName(g.sex)}</td><td>${esc(g.treatment)}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">The study has no groups yet.</td></tr>'}</tbody></table>`;
+    pageTop(app);
+    return;
+  }
+  // Editing copy. Animals point at a group by its place in the list, so renaming a code keeps its animals with it.
+  const groups = structuredClone(d.groups);
+  const animals = d.animals.map((a) => ({ ...a, gi: groups.findIndex((g) => g.code === a.groupCode), sexNow: a.sex, autoSex: false }));
+  // A group of one sex fills in an animal's missing sex; moving the animal again takes that back first.
+  const putIn = (a, gi) => {
+    if (a.autoSex) { a.sexNow = a.sex || ''; a.autoSex = false; }
+    a.gi = gi;
+    const g = groups[gi];
+    if (g && (g.sex === 'F' || g.sex === 'M') && !a.sexNow) { a.sexNow = g.sex; a.autoSex = true; }
+  };
+  const nextCode = () => { let k = 1; while (groups.some((g) => g.code.trim().toUpperCase() === `G${k}`)) k++; return `G${k}`; };
+  const changedSigned = () => animals.filter((a) => a.signed && ((groups[a.gi]?.code || '') !== a.groupCode || (a.sexNow || '') !== (a.sex || '')));
+
+  const groupRows = () => groups.map((g, i) => `<tr>
+      <td><input class="inp" data-g="${i}" data-f="code" value="${esc(g.code)}" maxlength="20" style="width:80px" aria-label="Code of group ${i + 1}" placeholder="G${i + 1}"></td>
+      <td><input class="inp" data-g="${i}" data-f="name" value="${esc(g.name)}" maxlength="100" aria-label="Name of group ${i + 1}" placeholder="e.g. Vehicle"></td>
+      <td><select class="inp" data-g="${i}" data-f="sex" style="width:90px" aria-label="Sex of group ${i + 1}">${options([['F', 'F'], ['M', 'M'], ['U', 'Mixed or unknown']], g.sex, { blank: '' })}</select></td>
+      <td><input class="inp" data-g="${i}" data-f="treatment" value="${esc(g.treatment)}" maxlength="200" aria-label="Treatment of group ${i + 1}" placeholder="e.g. Compound A 30 mg/kg"></td>
+      <td class="n">${animals.filter((a) => a.gi === i).length}</td>
+      <td class="mid"><button class="btn small quiet" type="button" data-rmg="${i}" aria-label="Remove group ${esc(g.code || i + 1)}">Remove</button></td></tr>`).join('');
+  const choices = () => groups.map((g, i) => [i, g.code ? `${g.code}${g.name ? `, ${g.name}` : ''}` : `(group ${i + 1}, no code yet)`]);
+  const animalRows = () => animals.map((a, k) => `<tr>
+      <td class="mid"><input type="checkbox" class="pick" value="${k}" aria-label="Select ${esc(a.phl)}"></td>
+      <td class="code">${esc(a.phl)}${a.priority === 'S' ? ' <span class="badge stat">STAT</span>' : ''}</td>
+      <td>${esc(subjectLabel(a))}${[a.strain, a.genotype].filter(Boolean).length ? `<br><span class="small muted">${esc([a.strain, a.genotype].filter(Boolean).join(' · '))}</span>` : ''}</td>
+      <td><select class="inp" data-ag="${k}" aria-label="Group of ${esc(a.phl)}">${options(choices(), a.gi >= 0 ? a.gi : '', { blank: 'None' })}</select></td>
+      <td><select class="inp" data-as="${k}" style="width:100px" aria-label="Sex of ${esc(a.phl)}">${options([['F', 'F'], ['M', 'M'], ['U', 'Unknown']], a.sexNow, { blank: '' })}</select></td>
+      <td>${a.pathology ? caseBadge(a.pathology) : '<span class="small muted">No pathology</span>'}</td></tr>`).join('');
+
+  const draw = () => {
+    app.innerHTML = `${top}
+      <p class="muted" style="max-width:900px">This request has no ZAP study${r.areas.includes('NECRO') ? '' : ' and no necropsy at MHL'}, so it keeps its own groups. The request's pathology summary (on its Pathology tab) gives the incidence of each finding by group, and each animal's report shows its group. Define the groups, then put each animal in one.</p>
+      <div class="section" style="max-width:1000px">
+        <section>
+          <h2>Groups</h2>
+          <div class="scroll-x"><table class="t" id="groups"><thead><tr><th>Code</th><th>Name</th><th>Sex</th><th>Treatment</th><th class="n">Animals</th><th></th></tr></thead>
+            <tbody>${groupRows() || '<tr><td colspan="6" class="muted">No groups yet. Add one, or add two to start with (G1 and G2).</td></tr>'}</tbody></table></div>
+          <div class="actions" style="margin-top:10px"><button class="btn small quiet" type="button" id="addg">Add group</button>${groups.length ? '' : '<button class="btn small quiet" type="button" id="add2">Add G1 and G2</button>'}</div>
+        </section>
+        <section class="section">
+          <h2>Animals</h2>
+          <div class="row" style="margin-bottom:8px"><label class="small muted" for="bulkg">Put selected in</label>
+            <select id="bulkg" class="inp" style="width:auto">${options(choices(), '', { blank: 'No group' })}</select>
+            <button class="btn small quiet" type="button" id="bulk">Apply</button><span class="small muted" id="selcount">0 selected</span></div>
+          <div class="scroll-x"><table class="t" id="animals"><thead><tr><th><input type="checkbox" id="all" aria-label="Select all"></th><th>MHL#</th><th>Animal or sample</th><th>Group</th><th>Sex</th><th>Pathology</th></tr></thead>
+            <tbody>${animalRows()}</tbody></table></div>
+        </section>
+      </div>
+      <div class="actions section"><button class="btn" type="button" id="save">Save groups</button><a class="btn quiet" href="#/request/${r.id}/pathology">Back to ${esc(r.number)}</a></div>`;
+    wireGroups();
+  };
+  const wireGroups = () => {
+    $$('[data-g]', app).forEach((el) => {
+      el.addEventListener('input', () => { groups[Number(el.dataset.g)][el.dataset.f] = el.value; });
+      // A new code or name is shown in the animals' lists once the box is left.
+      el.addEventListener('change', () => { groups[Number(el.dataset.g)][el.dataset.f] = el.value; if (el.dataset.f === 'code' || el.dataset.f === 'name') redrawAnimals(); });
+    });
+    $$('[data-rmg]', app).forEach((b) => b.addEventListener('click', () => {
+      const i = Number(b.dataset.rmg);
+      const n = animals.filter((a) => a.gi === i).length;
+      if (n && !window.confirm(`${n} animal${n === 1 ? ' is' : 's are'} in ${groups[i].code || 'this group'}. Remove the group and leave ${n === 1 ? 'it' : 'them'} with no group?`)) return;
+      groups.splice(i, 1);
+      for (const a of animals) a.gi = a.gi === i ? -1 : a.gi > i ? a.gi - 1 : a.gi;
+      draw();
+    }));
+    $('#addg').addEventListener('click', () => { groups.push({ code: nextCode(), name: '', sex: '', genotype: '', treatment: '' }); draw(); $(`[data-g="${groups.length - 1}"][data-f="name"]`, app)?.focus(); });
+    $('#add2')?.addEventListener('click', () => { groups.push({ code: 'G1', name: '', sex: '', genotype: '', treatment: '' }, { code: 'G2', name: '', sex: '', genotype: '', treatment: '' }); draw(); });
+    wireAnimals();
+    $('#save').addEventListener('click', (e) => {
+      const blank = groups.findIndex((g, i) => !g.code.trim() && animals.some((a) => a.gi === i));
+      if (blank >= 0) { toast(`Group ${blank + 1} has animals but no code. Give it a code, or move its animals first.`, 'error'); $(`[data-g="${blank}"][data-f="code"]`, app)?.focus(); return; }
+      const signed = changedSigned();
+      if (signed.length && !window.confirm(`${signed.map((a) => a.phl).join(', ')} ${signed.length === 1 ? 'has a' : 'have'} signed-out pathology report${signed.length === 1 ? '' : 's'}. The report${signed.length === 1 ? '' : 's'} will show the new group or sex. Save anyway?`)) return;
+      act(e.currentTarget, async () => {
+        const res = await api('PUT', `/api/requests/${r.id}/groups`, {
+          groups: groups.map((g) => ({ code: g.code.trim(), name: g.name, sex: g.sex, genotype: g.genotype || '', treatment: g.treatment })),
+          animals: animals.map((a) => ({ id: a.id, groupCode: a.gi >= 0 ? groups[a.gi].code.trim() : '', sex: a.sexNow || '' })),
+        });
+        await renderPathGroups(app, r.id);
+        return res;
+      }, (res) => `Groups saved${res.changed ? `; ${res.changed} animal${res.changed === 1 ? '' : 's'} changed` : ''}`);
+    });
+  };
+  const redrawAnimals = () => {
+    $('#animals tbody').innerHTML = animalRows();
+    $('#bulkg').innerHTML = options(choices(), '', { blank: 'No group' });
+    $('#groups tbody').querySelectorAll('tr').forEach((tr, i) => { const c = tr.querySelector('td.n'); if (c) c.textContent = animals.filter((a) => a.gi === i).length; });
+    wireAnimals();
+  };
+  const wireAnimals = () => {
+    const sel = () => $$('.pick:checked', app).map((c) => Number(c.value));
+    const count = () => { $('#selcount').textContent = `${sel().length} selected`; };
+    $$('.pick', app).forEach((c) => c.addEventListener('change', count));
+    const all = $('#all');
+    all.checked = false;
+    all.onchange = () => { $$('.pick', app).forEach((c) => { c.checked = all.checked; }); count(); };
+    $$('[data-ag]', app).forEach((el) => el.addEventListener('change', () => {
+      const a = animals[Number(el.dataset.ag)];
+      putIn(a, el.value === '' ? -1 : Number(el.value));
+      $(`[data-as="${el.dataset.ag}"]`, app).value = a.sexNow || '';
+      redrawCounts();
+    }));
+    $$('[data-as]', app).forEach((el) => el.addEventListener('change', () => { const a = animals[Number(el.dataset.as)]; a.sexNow = el.value; a.autoSex = false; }));
+    $('#bulk').onclick = () => {
+      const picked = sel();
+      if (!picked.length) { toast('Tick the animals to put in a group first.', 'error'); return; }
+      const gi = $('#bulkg').value === '' ? -1 : Number($('#bulkg').value);
+      for (const k of picked) putIn(animals[k], gi);
+      redrawAnimals();
+      toast(`${picked.length} animal${picked.length === 1 ? '' : 's'} put in ${gi >= 0 ? groups[gi].code || 'the group' : 'no group'}. Save groups to keep it.`);
+    };
+  };
+  const redrawCounts = () => { $('#groups tbody').querySelectorAll('tr').forEach((tr, i) => { const c = tr.querySelector('td.n'); if (c) c.textContent = animals.filter((a) => a.gi === i).length; }); };
+  draw();
+  pageTop(app);
 }

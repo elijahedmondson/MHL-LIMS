@@ -17,7 +17,7 @@ export async function renderRequest(app, id, tab) {
   const restricted = d.subjects.some((s) => s.restricted);
   const pending = d.charges.filter((c) => c.status === 'PENDING').length;
   // The old "IHC worksheet" tab moved to Molecular.
-  if (tab === 'ihc') { location.replace(d.webRequest ? `#/molecular/request/${d.webRequest.id}` : `#/request/${r.id}`); return; }
+  if (tab === 'ihc') { location.replace(d.ihcOrder ? `#/molecular/request/${d.ihcOrder.id}` : `#/request/${r.id}`); return; }
   const tabs = TABS;
   // Tabs that do not apply to this request are dimmed (they still open, and say why they are empty).
   const applies = { necropsy: r.areas.includes('NECRO'), bloodwork: r.areas.includes('BLOOD') || d.bloodwork.results.length > 0 || d.bloodwork.cytology.length > 0,
@@ -118,9 +118,9 @@ function overviewTab(box, d, meta, reload) {
         <h2>Funding</h2>
         <dl class="dl">
           <dt>NAS#</dt><dd>${d.nas ? `${esc(d.nas.number)}<span class="src">from NAS</span>` : '<span class="badge warn">Not linked yet</span>'}</dd>
-          <dt>Project</dt><dd>${esc(r.project || 'None')}<span class="src">${d.webRequest && !d.nas ? 'from the IHC request' : 'Costpoint'}</span></dd>
+          <dt>Project</dt><dd>${esc(r.project || 'None')}<span class="src">${d.ihcOrder?.fromWebForm && !d.nas ? 'from the old IHC web form' : 'Costpoint'}</span></dd>
           ${d.nas && d.financials.otherRequests.length ? `<dt>Shared with</dt><dd>${d.financials.otherRequests.map((x) => `<a class="idtxt" href="#/request/${x.id}">${esc(x.number)}</a>`).join(', ')} <span class="muted small">also funded by NAS# ${esc(d.nas.number)}</span></dd>` : ''}
-          ${d.webRequest ? `<dt>IHC request</dt><dd><a class="idtxt" href="#/molecular/request/${d.webRequest.id}">${esc(d.webRequest.number)}</a> <span class="muted small">submitted ${fmtDate(d.webRequest.submittedOn)}; worksheet and assignment under Molecular</span></dd>` : ''}
+          ${d.ihcOrder ? `<dt>IHC request</dt><dd><a class="idtxt" href="#/molecular/request/${d.ihcOrder.id}">${esc(d.ihcOrder.number)}</a> <span class="muted small">${d.ihcOrder.fromWebForm ? 'from the old web form' : 'ordered with this request'} ${fmtDate(d.ihcOrder.orderedOn)}; worksheet and assignment under Molecular</span></dd>` : ''}
           ${d.xeniumRuns.length ? `<dt>Xenium</dt><dd>${d.xeniumRuns.map((x) => `<a class="idtxt" href="#/molecular/xenium/run/${x.id}">${esc(x.number)}</a> <span class="muted small">${esc(x.statusLabel)}</span>`).join('<br>')}</dd>` : ''}
         </dl>
         ${!d.nas && d.openNas.length ? `<div class="row" style="margin-top:10px"><select id="linknas" class="inp" style="width:auto" aria-label="NAS request to link">${options(d.openNas.map((n) => [n.id, `${n.number}, ${n.requester.last}, ${money(n.authorized)}`]), d.openNas.find((n) => n.requester.last === r.pi.last)?.id || '', { blank: 'Choose a NAS request' })}</select>
@@ -150,7 +150,7 @@ function overviewTab(box, d, meta, reload) {
           <span class="small muted" id="selcount">0 selected</span>
         </div>
         <table class="t" id="subjects">
-          <thead><tr><th><input type="checkbox" id="all" aria-label="Select all"></th><th>MHL#</th><th>${d.study ? 'Animal' : d.webRequest ? 'Sample' : 'ID'}</th>${groups ? '<th>Group</th>' : ''}<th>Where</th><th>Since</th>${hasNecro ? '<th>Necropsy</th>' : ''}${r.areas.includes('PATHO') ? '<th>Pathology</th>' : ''}</tr></thead>
+          <thead><tr><th><input type="checkbox" id="all" aria-label="Select all"></th><th>MHL#</th><th>${d.study ? 'Animal' : d.ihcOrder ? 'Sample' : 'ID'}</th>${groups ? '<th>Group</th>' : ''}<th>Where</th><th>Since</th>${hasNecro ? '<th>Necropsy</th>' : ''}${r.areas.includes('PATHO') ? '<th>Pathology</th>' : ''}</tr></thead>
           <tbody>${d.subjects.map((s) => `
             <tr>
               <td class="mid"><input type="checkbox" class="sel" value="${s.id}" aria-label="Select ${esc(s.phl)}"></td>
@@ -363,7 +363,8 @@ async function pathologyTab(box, r, d, meta, reload) {
   box.innerHTML = `
     ${d.study ? `<div class="actions" style="margin-top:0"><a class="btn small" href="#/studyreport/${d.study.id}/pathology">Study pathology report (${esc(d.study.zap)})</a></div>` : ''}
     <div class="row"><p class="muted" style="margin:0">One pathology case per MHL number. ${r.areas.includes('NECRO') ? 'Cases open when the necropsy is approved.' : 'Tissues are added from the submitted material.'}</p>
-      <span class="spacer"></span><a class="btn small quiet" href="#/pathology">Pathology worklist</a></div>
+      <span class="spacer"></span>${d.study ? `<a class="btn small quiet" href="#/study/${d.study.id}">Groups (study ${esc(d.study.zap)})</a>` : `<a class="btn small quiet" href="#/pathology/groups/${r.id}">${d.groups.length ? `Groups (${d.groups.length})` : 'Add groups'}</a>`}<a class="btn small quiet" href="#/pathology">Pathology worklist</a></div>
+    ${!d.study && !d.groups.length && d.subjects.length > 1 ? '<p class="small muted" style="margin:6px 0 0">This request has no study. Add groups (for example treated and control) to summarize the findings by group.</p>' : ''}
     <div class="section">${casesTable(sum)}</div>
     <section class="section" id="pathsum">${pathologySummaryHtml(sum, { csvPath: `/api/requests/${r.id}/pathology.csv`, scope: 'request', id: r.id, necropsy: r.areas.includes('NECRO') })}</section>`;
   wireSummary(box);

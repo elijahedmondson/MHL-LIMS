@@ -90,30 +90,29 @@ test('an estimate in phases gives its NAS request one scope per phase; each requ
   assert.deepEqual(t.call('GET', `/api/estimates/${h.id}`).nas.requests.map((x) => x.estimatePhase), ['Pilot (8 mice)', '']);
 });
 
-test('IHC web requests and request links accept a NAS request that already funds other requests', () => {
+test('an IHC request can be ordered on a NAS request that already funds another request', () => {
   const t = fresh();
-  const okafor = t.state.ihcRequests.find((w) => w.requester.last === 'Okafor' && w.status === 'Submitted');
   const nas = t.state.nas.find((n) => n.requester.last === 'Okafor');
-  assert.ok(t.call('GET', `/api/ihc/requests/${okafor.id}`).openNas.some((n) => n.id === nas.id && n.requests === 1));
-  const res = t.call('POST', `/api/ihc/requests/${okafor.id}/accept`, { nasId: nas.id });
+  const ki67 = t.state.assays.find((a) => a.status === 'Active' && a.name === 'Ki-67' && a.species === 'Mouse' && a.fixative === '10% NBF');
+  const ihc = { tissue: 'Lungs', sampleType: 'BLOCK', addOn: false, he: { on: false, perBlock: 1 }, unstained: { on: false, perBlock: 1 }, scan: { x20: false, x40: false }, stains: [{ assayId: ki67.id }] };
+  const res = t.call('POST', '/api/requests', { nasId: nas.id, type: 'MOLEC', n: 4, species: 'MOUSE', study: { mode: 'none' }, lines: [{ section: 'STAIN', code: 'HP006004', units: 4 }], ihc });
+  assert.match(res.ihcNumber, /^MH\d\d-\d{4}$/);
   assert.equal(t.state.requests.find((r) => r.id === res.id).nasId, nas.id);
   assert.equal(t.call('GET', `/api/requests/${res.id}`).financials.nasRequests, 2);
 });
 
 // ---------- Molecular: IHC assignment ----------
-test('accepted IHC requests are assigned and worked; submitted and declined ones are not', () => {
+test('IHC requests are assigned and worked: Start takes on work nobody was given, Done records the day', () => {
   const t = fresh();
   const varga = t.state.ihcRequests.find((w) => w.requester.last === 'Varga' && w.status === 'Accepted');
   const list = () => t.call('GET', '/api/ihc/requests').requests;
   assert.deepEqual(['LW', 'In progress'], [list().find((r) => r.id === varga.id).assignedTo, list().find((r) => r.id === varga.id).workStatus]);
-  const okafor = t.state.ihcRequests.find((w) => w.requester.last === 'Okafor' && w.status === 'Submitted');
-  assert.match(t.fails('POST', '/api/ihc/requests/assign', { ids: [okafor.id], to: 'JM' }), /only accepted requests are assigned/);
   assert.match(t.fails('POST', '/api/ihc/requests/assign', { ids: [varga.id], to: 'J1' }), /two to four letters/);
   assert.match(t.fails('POST', '/api/ihc/requests/assign', { ids: [] }), /at least one/);
-  const accepted = t.call('POST', `/api/ihc/requests/${okafor.id}/accept`, {});
-  const w2 = t.state.ihcRequests.find((w) => w.id === okafor.id);
+  assert.match(t.fails('POST', '/api/ihc/requests/assign', { ids: [987654], to: 'JM' }), /not found/);
+  const w2 = t.state.ihcRequests.find((w) => w.requester.last === 'Ferreira');
   assert.deepEqual([list().find((r) => r.id === w2.id).workStatus, w2.assignedTo], ['Not started', undefined]);
-  assert.equal(t.call('GET', '/api/meta').ihc.unassigned, 1);
+  assert.equal(t.call('GET', '/api/meta').ihc.unassigned, 2, 'Ferreira\'s and Whitcombe\'s are not assigned yet');
   assert.equal(t.call('POST', '/api/ihc/requests/assign', { ids: [varga.id, w2.id], to: 'jm' }).changed, 2);
   assert.deepEqual([varga, w2].map((w) => t.state.ihcRequests.find((x) => x.id === w.id).assignedTo), ['JM', 'JM']);
   // Starting work nobody was given takes it on; Done records the day.
@@ -125,7 +124,6 @@ test('accepted IHC requests are assigned and worked; submitted and declined ones
   t.call('POST', `/api/ihc/requests/${w2.id}/work`, { status: 'Done' });
   assert.equal(t.state.ihcRequests.find((x) => x.id === w2.id).doneOn, TODAY);
   assert.deepEqual(t.state.audit.filter((a) => a.entity === 'ihc' && a.entityId === w2.id).map((a) => a.action).slice(-4), ['IHC_ASSIGNED', 'IHC_UNASSIGNED', 'IHC_WORK', 'IHC_WORK']);
-  assert.ok(accepted.id);
   assert.ok(t.call('GET', '/api/meta').staff.includes('LW'));
 });
 
@@ -198,7 +196,7 @@ test('every request has a Necropsy tab summary: status, prosector, weights and f
   const order = [...src.match(/const TABS = \[([\s\S]*?)\];/)[1].matchAll(/'(\w+)', '([^']+)'/g)].map((m) => m[2]);
   assert.deepEqual(order, ['Overview', 'Labels', 'Estimate', 'Necropsy', 'Bloodwork', 'Pathology', 'Slide images', 'Charges', 'History']);
   const nav = readFileSync(path.join(here, '..', 'web', 'index.html'), 'utf8');
-  assert.deepEqual([...nav.matchAll(/data-tab="\w+"[^>]*>([^<]+)</g)].map((m) => m[1]), ['Look up', 'Estimates', 'New request', 'Necropsy', 'Bloodwork', 'Pathology', 'Molecular', 'WSI', 'Billing']);
+  assert.deepEqual([...nav.matchAll(/data-tab="\w+"[^>]*>([^<]+)</g)].map((m) => m[1]), ['Look up', 'Estimates', 'New request', 'Necropsy', 'Bloodwork', 'Pathology', 'Molecular', 'WSI', 'Billing', 'Calendar']);
 });
 
 // ---------- study reports ----------
@@ -256,7 +254,7 @@ test('saved data from version 6 upgrades: NAS requests open, Xenium runs, study 
   for (const s of old.studies) delete s.reportNotes;
   for (const w of old.ihcRequests) { delete w.workStatus; delete w.assignedTo; }
   createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
-  assert.equal(old.version, 9);
+  assert.equal(old.version, 10);
   assert.deepEqual(old.xenium, { runs: [] });
   // A NAS request whose requests are all complete has served its purpose and is closed; the rest stay open.
   const done = (n) => { const reqs = old.requests.filter((r) => r.nasId === n.id); return reqs.length > 0 && reqs.every((r) => r.status === 'Complete'); };
