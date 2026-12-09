@@ -9,7 +9,7 @@
 // Modules are named after their file name, so two files may not share a name: the build checks that
 // every import resolves to the file it names, and stops if not.
 
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 
@@ -19,17 +19,17 @@ const lims = path.resolve(here, '..');
 // In dependency order is not required (modules load on first use), but the app module must come last.
 const FILES = [
   path.join(lims, 'tools', 'rules-reference', 'rules.mjs'),
-  ...['stats', 'defs', 'ihc', 'pathology', 'necrules', 'terminology', 'protocols', 'bloodwork', 'sheets', 'dilution', 'wsi', 'estimates', 'estimatemail', 'xenium', 'animallist', 'xlsxwrite', 'outside', 'calendar', 'core', 'seed'].map((m) => path.join(here, 'core', `${m}.mjs`)),
+  ...['stats', 'defs', 'ihc', 'pathology', 'necrules', 'terminology', 'protocols', 'bloodwork', 'sheets', 'dilution', 'wsi', 'estimates', 'estimatemail', 'xenium', 'animallist', 'xlsxwrite', 'outside', 'calendar', 'antibodystock', 'core', 'seed'].map((m) => path.join(here, 'core', `${m}.mjs`)),
   path.join(here, 'web', 'ui.js'),
   ...['lookup', 'request', 'intake', 'necropsy', 'studies', 'billing', 'labels', 'settings', 'assays', 'ihcviews', 'pathviews', 'reports',
-    'protocolviews', 'terms', 'bloodviews', 'calculator', 'wsiviews', 'tracking', 'estimateviews', 'xeniumviews', 'charts', 'studyreports', 'outsideviews', 'calendarviews'].map((m) => path.join(here, 'web', 'views', `${m}.js`)),
+    'protocolviews', 'terms', 'bloodviews', 'calculator', 'wsiviews', 'tracking', 'estimateviews', 'xeniumviews', 'charts', 'studyreports', 'outsideviews', 'calendarviews', 'multiplex'].map((m) => path.join(here, 'web', 'views', `${m}.js`)),
   path.join(here, 'web', 'app.js'),
 ];
 
 // What the browser's /lib/... paths point to (the same table as server.mjs).
 export const LIB = {
   'rules.mjs': path.join(lims, 'tools', 'rules-reference', 'rules.mjs'),
-  ...Object.fromEntries(['stats', 'defs', 'ihc', 'pathology', 'terminology', 'protocols', 'bloodwork', 'sheets', 'dilution', 'wsi', 'estimates', 'estimatemail', 'xenium', 'animallist', 'xlsxwrite', 'outside', 'calendar'].map((m) => [`${m}.mjs`, path.join(here, 'core', `${m}.mjs`)])),
+  ...Object.fromEntries(['stats', 'defs', 'ihc', 'pathology', 'terminology', 'protocols', 'bloodwork', 'sheets', 'dilution', 'wsi', 'estimates', 'estimatemail', 'xenium', 'animallist', 'xlsxwrite', 'outside', 'calendar', 'antibodystock'].map((m) => [`${m}.mjs`, path.join(here, 'core', `${m}.mjs`)])),
 };
 
 const nameOf = (spec) => path.basename(spec).replace(/\.(m?js)$/, '');
@@ -93,6 +93,8 @@ export function bundleModules() {
 export function buildHtml() {
   const priceList = JSON.parse(readFileSync(path.join(lims, 'src', 'SeedData', 'price-list-CY2027.json'), 'utf8'));
   const ihcCatalog = JSON.parse(readFileSync(path.join(lims, 'src', 'SeedData', 'ihc-assays.json'), 'utf8'));
+  const stockFile = path.join(lims, 'src', 'SeedData', 'antibody-stock.json');
+  if (existsSync(stockFile)) ihcCatalog.stockFiles = JSON.parse(readFileSync(stockFile, 'utf8')).files;
   const boot = `
 const PRICE_LIST = ${JSON.stringify(priceList)};
 const IHC_CATALOG = ${JSON.stringify(ihcCatalog)};

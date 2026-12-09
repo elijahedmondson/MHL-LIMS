@@ -35,6 +35,9 @@ const clock = {
 
 const priceList = JSON.parse(readFileSync(path.join(lims, 'src', 'SeedData', 'price-list-CY2027.json'), 'utf8'));
 const ihcCatalog = JSON.parse(readFileSync(path.join(lims, 'src', 'SeedData', 'ihc-assays.json'), 'utf8'));
+// The antibody price sheets (cost per µL, location), converted by tools/antibody-import; optional.
+const stockFile = path.join(lims, 'src', 'SeedData', 'antibody-stock.json');
+if (existsSync(stockFile)) ihcCatalog.stockFiles = JSON.parse(readFileSync(stockFile, 'utf8')).files;
 mkdirSync(BACKUP_DIR, { recursive: true });
 
 function save(state) {
@@ -75,6 +78,7 @@ const STATIC = {
   '/lib/xlsxwrite.mjs': path.join(here, 'core', 'xlsxwrite.mjs'),
   '/lib/outside.mjs': path.join(here, 'core', 'outside.mjs'),
   '/lib/calendar.mjs': path.join(here, 'core', 'calendar.mjs'),
+  '/lib/antibodystock.mjs': path.join(here, 'core', 'antibodystock.mjs'),
 };
 const WEB = path.join(here, 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };

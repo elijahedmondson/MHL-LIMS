@@ -1,7 +1,9 @@
 // Molecular (formerly the IHC tab): IHC requests, assigned and worked with their bench worksheet; Xenium runs
 // (xeniumviews.js); the assay catalog (assays.js) and the dilution calculator (calculator.js). Every IHC request is
-// ordered with a new request (New request > Stains and IHC); the investigator web form was taken out in version 10.
+// ordered with a new request (New request > Stains, IHC and RNAscope); the investigator web form was taken out in version 10.
 import { $, $$, api, esc, money, fmtDate, fmtDateTime, getMeta, sectionName, act, pageTop, options, kindBadge } from '../ui.js';
+import { multiplexBuilder } from './multiplex.js';
+import { fmtPerUl } from '../lib/antibodystock.mjs';
 
 export function ihcTabs(current, meta) {
   const t = [['requests', '#/molecular', `IHC requests${meta.ihc.unassigned ? ` <span class="count" title="Not assigned yet">${meta.ihc.unassigned}</span>` : ''}`],
@@ -26,7 +28,7 @@ export async function renderIhcHome(app) {
   const rows = accepted.filter(pick).sort((a, b) => (a.workStatus === 'Done') - (b.workStatus === 'Done') || (a.importance === 'STAT' ? 0 : 1) - (b.importance === 'STAT' ? 0 : 1) || (a.due || '').localeCompare(b.due || ''));
   app.innerHTML = `
     ${ihcTabs('requests', meta)}
-    <p class="muted" style="max-width:900px">IHC requests, each ordered with a new request (<a href="#/new">New request</a>, step 3: Stains and IHC). Assign each to the person doing the work, and record when it is under way and done.</p>
+    <p class="muted" style="max-width:900px">IHC requests, each ordered with a new request (<a href="#/new">New request</a>, step 3: Stains, IHC and RNAscope). Assign each to the person doing the work, and record when it is under way and done.</p>
     <div class="filters" role="group" aria-label="Show">${FILTERS.map(([k, label, f]) => `<button type="button" data-f="${k}" aria-pressed="${k === homeState.filter}">${esc(label)} ${accepted.filter(f).length}</button>`).join('')}</div>
     ${rows.length ? `
       <div class="row" style="margin:8px 0">
@@ -80,13 +82,16 @@ function stainRows(stains, { linkAssays = true } = {}) {
       const n = s.newAntibody;
       return `<tr><td><strong>${esc(n.name)}</strong> <span class="badge warn">not in catalog</span>${n.host ? `<br><span class="muted small">${esc(n.host)}</span>` : ''}</td>
         <td colspan="5">New antibody to optimize. ${n.supplied ? '<strong>The requester supplies the antibody.</strong> ' : ''}${esc(n.notes || '')}</td>
-        <td>${esc(n.manufacturer)}<br><span class="muted small">${esc(n.catalog)}</span></td><td>${esc(s.chromogen)}</td></tr>`;
+        <td>${esc(n.manufacturer)}<br><span class="muted small">${esc(n.catalog)}</span></td><td>${esc(s.chromogen)}</td><td class="small">${n.supplied ? 'Comes with the samples' : ''}</td></tr>`;
     }
     const p = s.snapshot || s.protocol;
+    const abs = s.antibodies || [];
     return `<tr><td>${linkAssays ? `<a href="#/molecular/assay/${p.id}">${esc(p.name)}</a>` : esc(p.name)} <span class="muted small">#${p.id}</span><br>${kindBadge({ ...p, kindLabel: s.kindLabel || s.current?.kindLabel || p.kind })}
-        ${s.changedSince ? '<br><span class="badge warn" title="The catalog entry was edited after this request was submitted">changed in catalog since</span>' : ''}</td>
+        ${s.changedSince ? '<br><span class="badge warn" title="The catalog entry was edited after this request was ordered">changed in catalog since</span>' : ''}</td>
       <td>${esc(p.dilution)}</td><td>${esc(p.retrieval)}</td><td>${esc(p.digestion)}</td><td class="small">${esc(p.kit)}</td><td>${esc(p.control)}</td>
-      <td>${esc(p.manufacturer)}<br><span class="muted small">${esc(p.catalog)}</span></td><td>${esc(s.chromogen)}</td></tr>`;
+      <td>${esc(p.manufacturer)}<br><span class="muted small">${esc(p.catalog)}</span></td><td>${esc(s.chromogen)}</td>
+      <td class="small">${abs.length ? abs.map((u) => `${abs.length > 1 ? `<strong>${esc(u.name)}</strong>: ` : ''}${u.location ? esc(u.location) : '<span class="muted">location not on file</span>'}${u.location2 ? ` <span class="muted">(also ${esc(u.location2)})</span>` : ''}${u.ulPerSlide != null ? `<br><span class="muted">${u.ulPerSlide} µL a slide</span>` : ''}`).join('<br>')
+        : p.kind === 'RNAscope' ? '<span class="muted">probe</span>' : '<span class="muted">location not on file</span>'}</td></tr>`;
   }).join('');
 }
 // Narrow layout: one card per stain with its protocol.
@@ -107,7 +112,7 @@ function stainCards(stains, { linkAssays = true } = {}) {
         ${row('Positive control', p.control)}${row('Source', `${p.manufacturer} ${p.catalog}`)}${row('Validated on', `${p.species || 'species not recorded'}, ${p.fixative}`)}${row('Chromogen', s.chromogen)}</dl></div>`;
   }).join('');
 }
-const STAIN_HEAD = '<thead><tr><th>Antibody</th><th>Dilution and time</th><th>Antigen retrieval</th><th>Digestion</th><th>Detection</th><th>Positive control</th><th>Source</th><th>Chromogen</th></tr></thead>';
+const STAIN_HEAD = '<thead><tr><th>Antibody</th><th>Dilution and time</th><th>Antigen retrieval</th><th>Digestion</th><th>Detection</th><th>Positive control</th><th>Source</th><th>Chromogen</th><th>Kept at</th></tr></thead>';
 
 export function estimateTable(meta, est) {
   const groups = meta.sections.map((s) => [s.code, est.lines.filter((l) => l.section === s.code)]).filter(([, ls]) => ls.length);
@@ -145,8 +150,10 @@ function stainEditor(box, { w, stains, meta, onSaved, onCancel }) {
         ${accepted ? 'Stains that stay keep the protocol as it was requested; a new one uses the catalog as it is now. The request\'s estimate changes by the difference.' : ''}</p>
       <div id="se-list"></div>
       <h3 class="section" id="se-findlabel">Add a stain</h3>
-      <div class="picker" style="max-width:none;margin-top:0"><input id="se-find" placeholder="Target, clone or catalog number, e.g. CD8, D4W2Z, ab101500" autocomplete="off" aria-labelledby="se-findlabel"></div>
+      <div class="picker" style="max-width:none;margin-top:0"><input id="se-find" placeholder="Target, clone, RNAscope probe or catalog number, e.g. CD8, D4W2Z, ab101500, Mm-Cd8a" autocomplete="off" aria-labelledby="se-findlabel"></div>
       <div id="se-found" aria-live="polite"></div>
+      <p class="small" style="margin:8px 0 0"><button class="btn small quiet" type="button" id="se-mx">Build a multiplex from these stains…</button> <span class="muted">Combine antibodies and RNAscope probes into one stain on one slide.</span></p>
+      <div id="se-mxbox" class="section"></div>
       <details class="section"><summary><strong>The antibody is not in the catalog</strong></summary>
         <form class="form section" id="se-new" style="grid-template-columns:1fr 1fr">
           <div class="field"><label for="se-nn">Target</label><input id="se-nn" maxlength="120" required></div>
@@ -205,6 +212,17 @@ function stainEditor(box, { w, stains, meta, onSaved, onCancel }) {
   };
   let t = null;
   $('#se-find').addEventListener('input', () => { clearTimeout(t); t = setTimeout(search, 150); });
+  $('#se-mx').addEventListener('click', () => {
+    const picked = list.filter((x) => x.assayId && x.view && !(x.view.plex > 1) && !x.view.components).map((x) => ({ ...x.view, id: x.assayId }));
+    multiplexBuilder($('#se-mxbox'), { meta, picked, fit: { species: w.species, fixative: w.fixativeUsed, types }, askReplace: true,
+      onCancel: () => { $('#se-mxbox').innerHTML = ''; },
+      onCreated: (a, { replace, componentIds }) => {
+        if (replace) for (let i = list.length - 1; i >= 0; i--) if (componentIds.includes(list[i].assayId)) list.splice(i, 1);
+        if (!list.some((x) => x.assayId === a.id)) list.push({ assayId: a.id, chromogen: a.chromogen === 'Red' ? 'Red' : 'DAB', view: a });
+        $('#se-mxbox').innerHTML = ''; drawList(); search();
+      } });
+    $('#se-mxbox').scrollIntoView({ block: 'nearest' });
+  });
   $('#se-new').addEventListener('submit', (e) => {
     e.preventDefault();
     const clone = $('#se-nl').value.trim();
@@ -289,7 +307,8 @@ export async function renderIhcRequest(app, id) {
           <span class="small muted">Replace a protocol, add a stain to this work, or remove one.</span></div>
       </div>
       <div id="stain-edit-box"></div>
-      <h2 class="section">Worksheet</h2><div id="worksheet"></div>` : ''}
+      <h2 class="section">Worksheet</h2><div id="worksheet"></div>
+      <h2 class="section noprint">Antibodies at cost (${esc(d.reagents.code)})</h2><div id="reagents" class="noprint"></div>` : ''}
     <details class="section"><summary><strong>The IHC order as placed</strong></summary>
       <div class="split wide-left section">
         <div>${requestSummary(meta, w, { stains: d.stains, matches: d.matches })}</div>
@@ -298,6 +317,7 @@ export async function renderIhcRequest(app, id) {
   pageTop(app);
   if (w.status === 'Accepted') {
     await ihcWorksheetTab($('#worksheet'), d.linked.id);
+    reagentPanel($('#reagents'), d, () => renderIhcRequest(app, id));
     $('#saveassign').addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', '/api/ihc/requests/assign', { ids: [w.id], to: $('#assignto').value.trim() }); await renderIhcRequest(app, id); }, 'Assignment saved'));
     $$('[data-st]', app).forEach((b) => b.addEventListener('click', () => act(b, async () => { await api('POST', `/api/ihc/requests/${w.id}/work`, { status: b.dataset.st }); await renderIhcRequest(app, id); }, `Marked ${b.dataset.st.toLowerCase()}`)));
     $('#chg-stains').addEventListener('click', () => {
@@ -305,6 +325,47 @@ export async function renderIhcRequest(app, id) {
       $('#stain-edit-box').scrollIntoView({ block: 'start' });
     });
   }
+}
+
+// The antibodies an IHC request uses, worked out at 150 µL a slide and one slide per block from each catalog dilution,
+// priced at the price sheet's cost per µL. The bench corrects the µL actually used; "Add charges" puts one HP009003
+// line per antibody on the LIMS request (pending, like any charge, until billing approves it).
+function reagentPanel(box, d, reload) {
+  const R = d.reagents;
+  const w = d.request;
+  const open = d.linked?.status === 'Open';
+  const fmt$ = (v) => (v == null ? '' : money(v));
+  const per = fmtPerUl;
+  const chargedFor = (key) => R.charged.filter((c) => c.key === key && c.status !== 'VOID');
+  if (!R.uses.length) { box.innerHTML = '<p class="small muted">No catalog antibodies on this request (RNAscope probes and new antibodies are not priced from the price sheets).</p>'; return; }
+  box.innerHTML = `
+    <p class="small muted" style="max-width:900px">Worked out at ${R.perSlideUl} µL a slide and one slide per block (${w.samples.length}), from each catalog dilution, at the cost per µL on the antibody price sheet. ${R.atCost ? 'The estimate includes this as ' + esc(R.code) + '.' : 'This request was ordered without antibodies at cost, so the estimate does not include them; charges can still be added here.'} Correct the µL to what the bench used, then add the charges.</p>
+    <div class="scroll-x"><table class="t"><thead><tr><th>Antibody</th><th>Kept at</th><th class="n">µL a slide</th><th class="n">µL used</th><th class="n">Cost per µL</th><th class="n">Charge</th><th>Charged so far</th></tr></thead><tbody>
+      ${R.uses.map((u) => `<tr>
+        <td><strong>${esc(u.name)}</strong>${u.stain !== u.name ? `<br><span class="small muted">in ${esc(u.stain)}</span>` : ''}<br><span class="small muted">${esc([u.manufacturer, u.catalog].filter(Boolean).join(' '))}</span></td>
+        <td class="small">${esc(u.location) || '<span class="muted">not on file</span>'}</td>
+        <td class="n">${u.ulPerSlide ?? '<span class="muted small">?</span>'}</td>
+        <td class="n"><input class="inp" type="number" min="0" step="0.01" style="width:90px;text-align:right" data-ul="${esc(u.key)}" value="${u.ul ?? ''}" ${u.costPerUl == null || !open ? 'disabled' : ''} aria-label="µL of ${esc(u.name)} used"></td>
+        <td class="n">${u.costPerUl != null ? per(u.costPerUl) : `<span class="small muted">${esc(u.why)}</span>`}</td>
+        <td class="n" data-cost="${esc(u.key)}">${fmt$(u.cost)}</td>
+        <td class="small">${chargedFor(u.key).map((c) => `${fmt$(c.amount)} <span class="muted">(${c.ul} µL, ${esc(c.status.toLowerCase())})</span>`).join('<br>')}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="actions"><button class="btn" type="button" id="addreag" ${open ? '' : `disabled title="Request ${esc(d.linked?.number || '')} is not open"`}>Add ${esc(R.code)} charges</button>
+      <span class="small muted" id="reagtotal"></span></div>`;
+  const total = () => {
+    let t = 0;
+    for (const u of R.uses) { const v = Number($(`[data-ul="${u.key}"]`, box)?.value); if (u.costPerUl != null && v > 0) { const c = Math.round(v * u.costPerUl * 100) / 100; t += c; $(`[data-cost="${u.key}"]`, box).textContent = fmt$(c); } else $(`[data-cost="${u.key}"]`, box).textContent = ''; }
+    $('#reagtotal', box).textContent = `Total ${fmt$(Math.round(t * 100) / 100)}`;
+  };
+  $$('[data-ul]', box).forEach((el) => el.addEventListener('input', total));
+  total();
+  $('#addreag', box).addEventListener('click', (e) => {
+    const items = R.uses.filter((u) => u.costPerUl != null).map((u) => ({ key: u.key, ul: Number($(`[data-ul="${u.key}"]`, box).value) })).filter((x) => x.ul > 0);
+    const again = items.filter((x) => chargedFor(x.key).length).map((x) => R.uses.find((u) => u.key === x.key).name);
+    if (again.length && !window.confirm(`${again.join(', ')} ${again.length === 1 ? 'has' : 'have'} been charged on this request already. Add another charge?`)) return;
+    act(e.currentTarget, async () => { const res = await api('POST', `/api/ihc/requests/${w.id}/reagent-charges`, { items }); await reload(); return res; },
+      (res) => `${res.charges.length} ${R.code} charge${res.charges.length === 1 ? '' : 's'} added (${fmt$(res.total)}); see the request's Charges tab`);
+  });
 }
 
 // "IHC worksheet" tab on an accepted request: what the bench needs, one sheet per request.

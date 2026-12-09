@@ -3,7 +3,7 @@
 // accepted request's worksheet. The arithmetic is in core/dilution.mjs.
 import { $, $$, api, esc, getMeta, pageTop, options } from '../ui.js';
 import { ihcTabs } from './ihcviews.js';
-import { VOLUME_UNITS, CONC_UNITS, toUl, toUgMl, fromUl, fromUgMl, nice, showVolume, showRatio, solveC1V1, byRatio, forSlides, intermediate, parseCatalogDilution, PER_SLIDE_DEFAULT } from '../lib/dilution.mjs';
+import { VOLUME_UNITS, CONC_UNITS, toUl, toUgMl, fromUl, fromUgMl, nice, showVolume, showRatio, solveC1V1, byRatio, forSlides, intermediate, parseCatalogDilution, PER_SLIDE_DEFAULT, DEFAULT_PER_SLIDE_UL } from '../lib/dilution.mjs';
 
 const VOL = Object.keys(VOLUME_UNITS).filter((u) => u !== 'L' && u !== 'nL');
 const CONC = Object.keys(CONC_UNITS);
@@ -37,7 +37,7 @@ export async function renderCalculator(app, params = new URLSearchParams()) {
       <ul class="small">
         <li><strong>1:X</strong> means one part antibody in X parts in total, as on antibody datasheets. Antibody volume = final volume ÷ X; diluent = final volume − antibody volume.</li>
         <li><strong>C1V1 = C2V2</strong>: stock concentration × stock volume = working concentration × final volume. Give three and the fourth is calculated. 1 mg/mL = 1 µg/µL = 1,000 µg/mL.</li>
-        <li>For slides: working solution = slides × volume per slide × (1 + spare) + dead volume. Check the volume per slide against your platform's dispense setting; the Leica BOND default used here is 150 µL and manual staining 100 µL.</li>
+        <li>For slides: working solution = slides × volume per slide × (1 + spare) + dead volume. Every row starts at 150 µL per slide; change it to your platform's dispense setting if it differs.</li>
         <li>Below the smallest volume you pipette, an intermediate dilution is suggested (1:5, 1:10, 1:20 … of the stock), with 20% spare.</li>
       </ul>
     </details>`;
@@ -121,8 +121,8 @@ function concMode(box) {
 // ---------- a run of slides ----------
 function rowFromAssay(a, slides = 1) {
   const parsed = parseCatalogDilution(a.dilution);
-  const names = a.name.replace(/^(double stain|duplex|triplex|\d-plex)\s*:?\s*/i, '').split(/\s*\+\s*/);
-  const per = PER_SLIDE_DEFAULT[a.platform] || 100;
+  const names = a.name.replace(/^(double stain|multiplex|duplex|triplex|\d-plex)\s*:?\s*/i, '').split(/\s*\+\s*/);
+  const per = PER_SLIDE_DEFAULT[a.platform] || DEFAULT_PER_SLIDE_UL;
   if (!parsed.length) return [{ name: a.name, assayId: a.id, group: '', first: true, catalog: a.dilution || 'not recorded', dilution: '', stock: '', stocku: 'mg/mL', slides, perSlide: per }];
   // One antibody with several dilutions listed is a choice, not a panel: use the first and say so.
   if (parsed.length > 1 && (a.plex || 1) === 1 && !parsed.some((p) => /^\d+(st|nd|rd|th)$/i.test(p.label || ''))) {
@@ -149,7 +149,7 @@ async function prefill(params) {
     const d = await api('GET', `/api/requests/${Number(params.get('request'))}/ihc`);
     const slides = d.blocks.length + 1;   // one slide per block plus a control slide
     calc.slides.rows = d.stains.flatMap((s) => (s.protocol ? rowFromAssay(s.protocol, slides)
-      : [{ name: `${s.newAntibody.name} (new antibody)`, assayId: null, group: '', first: true, catalog: 'to optimize', dilution: '', stock: '', stocku: 'mg/mL', slides, perSlide: 150 }]));
+      : [{ name: `${s.newAntibody.name} (new antibody)`, assayId: null, group: '', first: true, catalog: 'to optimize', dilution: '', stock: '', stocku: 'mg/mL', slides, perSlide: DEFAULT_PER_SLIDE_UL }]));
     calc.slides.source = `${d.request.number} (${d.web.number}): ${d.blocks.length} blocks plus one control slide per stain`;
   }
 }
@@ -206,7 +206,7 @@ function slidesMode(box) {
   };
   $('#sx').addEventListener('input', () => { S.extraPct = $('#sx').value; compute(); });
   $('#sd').addEventListener('input', () => { S.deadUl = $('#sd').value; compute(); });
-  $('#sadd').addEventListener('click', () => { S.rows.push({ name: '', assayId: null, group: '', first: true, catalog: '', dilution: '', stock: '', stocku: 'mg/mL', slides: 1, perSlide: 150 }); slidesMode(box); });
+  $('#sadd').addEventListener('click', () => { S.rows.push({ name: '', assayId: null, group: '', first: true, catalog: '', dilution: '', stock: '', stocku: 'mg/mL', slides: 1, perSlide: DEFAULT_PER_SLIDE_UL }); slidesMode(box); });
   $('#sclear')?.addEventListener('click', () => { S.rows = []; S.source = ''; slidesMode(box); });
   $('#sprint')?.addEventListener('click', () => window.print());
   let t = null; let found = [];

@@ -196,7 +196,10 @@ function viewer(app, meta, d) {
   pageTop(app);
   const go = (path, msg) => (ev) => act(ev.currentTarget, async () => { const r = await api('POST', `/api/estimates/${e.id}/${path}`, {}); navigate(`#/estimates/${r.id || e.id}`); return r; }, msg);
   $('#accept')?.addEventListener('click', go('accept', `${d.label} accepted. Link it to the NAS request when the investigator submits one.`));
-  $('#revise')?.addEventListener('click', go('revise', 'A new revision has been started; prices come from the price list again'));
+  $('#revise')?.addEventListener('click', (ev) => {
+    if (e.status === 'ACCEPTED' && !window.confirm(`${d.label} was accepted. Revising it marks it revised and starts a new draft that must be sent and accepted again (discarding the draft puts the acceptance back). Go on?`)) return;
+    go('revise', 'A new revision has been started; prices come from the price list again')(ev);
+  });
   $('#copy').addEventListener('click', go('copy', 'Copied as a new estimate'));
   $('#csv').addEventListener('click', (ev) => act(ev.currentTarget, () => download(`/api/estimates/${e.id}/csv`), (f) => `Downloaded ${f.name}`));
   $('#decline')?.addEventListener('click', () => { $('#declineform').hidden = false; $('#reason').focus(); });
@@ -211,21 +214,25 @@ function viewer(app, meta, d) {
 // An accepted estimate: link it to the investigator's NAS request, or (pilot only) make the NAS request from it.
 function nasPanel(meta, d) {
   const e = d.estimate;
-  if (d.nas) {
-    return `<p class="note ok">Linked to NAS# <strong>${esc(d.nas.number)}</strong> (${money(d.nas.authorized)} authorized).
-      ${d.nas.requests.length ? `${d.nas.requests.length === 1 ? 'Request' : 'Requests'} made from it: ${d.nas.requests.map((r) => `<a href="#/request/${r.id}">${esc(r.number)}</a>${r.estimatePhase ? ` (${esc(r.estimatePhase)})` : ''}`).join(', ')}. ` : ''}
-      ${d.nas.closed ? 'The NAS request is closed.' : d.nas.scopeFromEstimate ? `Under <a href="#/new">New request</a>, choosing that NAS request starts ${d.nas.requests.length ? 'another request' : 'the estimate'} from these lines${e.phases.length > 1 ? ' (one phase at a time if you like)' : ''}.`
-        : 'That NAS request came with its own scope, so New request starts from its scope rather than from these lines.'}</p>`;
-  }
+  const links = (d.links || []).map(({ nas, phases }) => `<p class="note ok">Linked to NAS# <strong>${esc(nas.number)}</strong> (${money(nas.authorized)} authorized)${e.phases.length > 1 ? ` for ${phases.map(esc).join(', ')}` : ''}.
+      ${nas.requests.length ? `${nas.requests.length === 1 ? 'Request' : 'Requests'} made from it: ${nas.requests.map((r) => `<a href="#/request/${r.id}">${esc(r.number)}</a>${r.estimatePhase ? ` (${esc(r.estimatePhase)})` : ''}`).join(', ')}. ` : ''}
+      ${nas.closed ? 'The NAS request is closed.' : nas.scopeFromEstimate ? `Under <a href="#/new">New request</a>, choosing that NAS request starts ${nas.requests.length ? 'another request' : 'the estimate'} from these lines${phases.length > 1 ? ' (one phase at a time if you like)' : ''}, with the stains added here filled in on step 3.`
+        : 'That NAS request came with its own scope, so New request starts from its scope rather than from these lines.'}</p>`).join('');
+  const rest = d.unlinkedPhases || [];
+  if (links && (!rest.length || e.status !== 'ACCEPTED')) return links;
   if (e.status !== 'ACCEPTED') return '';
   const many = e.phases.length > 1;
+  const choosable = links ? rest : e.phases.map((ph, i) => ({ index: i, name: ph.name, subtotal: d.priced.phases[i].subtotal }));
   const sorted = [...d.openNas].sort((a, b) => Number(b.suggested) - Number(a.suggested));
   return `
+    ${links}
     <form class="panel section noprint" id="nasform" style="max-width:860px">
-      <h2>Link to the NAS request</h2>
+      <h2>${links ? 'Link the other phases to another NAS request' : 'Link to the NAS request'}</h2>
+      ${links ? `<p class="small">Not linked yet: ${rest.map((x) => `${esc(x.name)} (${money(x.subtotal)})`).join(', ')}. A later phase is often funded by its own NAS request.</p>` : ''}
       <p class="small muted">The investigator submits a NAS request quoting this estimate. Linking it gives the NAS request this estimate's price list lines, and New request starts from them
         (unless the NAS request came with its own scope). Optional lines, lines not on the price list and codes priced by hand are left out; New request lists them.</p>
-      ${many ? `<div class="field"><span class="lbl">Phases this NAS request covers</span><div class="checks">${e.phases.map((ph, i) => `<label><input type="checkbox" name="ph" value="${i}" checked> ${esc(ph.name)} (${money(d.priced.phases[i].subtotal)})</label>`).join('')}</div></div>` : ''}
+      ${many ? `<div class="field"><span class="lbl">Phases this NAS request covers</span><div class="checks">${choosable.map((x) => `<label><input type="checkbox" name="ph" value="${x.index}" checked> ${esc(x.name)} (${money(x.subtotal)})</label>`).join('')}</div>
+        <span class="small muted">Phases not ticked can be linked to another NAS request later.</span></div>` : ''}
       <div class="checks" style="flex-direction:column;align-items:flex-start;gap:6px;margin-top:8px">
         <label><input type="radio" name="nasmode" value="link" ${sorted.length ? 'checked' : 'disabled'}> A NAS request already received</label>
         <label><input type="radio" name="nasmode" value="create" ${sorted.length ? '' : 'checked'}> Make the NAS request here (pilot only; in production NAS requests come from the NAS site)</label>
@@ -252,6 +259,22 @@ function bindNasPanel(d) {
   const show = () => { $('#naslink').hidden = mode() !== 'link'; $('#nascreate').hidden = mode() !== 'create'; };
   $$('input[name="nasmode"]', f).forEach((r) => r.addEventListener('change', show));
   show();
+  // The MHL numbers of a NAS request made here follow the phases ticked (one phase's animals, or several phases' together),
+  // until typed over.
+  const nField = $('#nn2', f);
+  let nTyped = false;
+  const phaseN = () => {
+    const ticked = $$('input[name="ph"]', f).filter((b) => b.checked).map((b) => d.estimate.phases[Number(b.value)]);
+    const rest = d.unlinkedPhases?.length && (d.links || []).length ? d.unlinkedPhases.map((x) => d.estimate.phases[x.index]) : d.estimate.phases;
+    const list = $$('input[name="ph"]', f).length ? ticked : rest;
+    if (list.length === 1 && list[0]?.n) return list[0].n;
+    return list.length > 1 && list.every((ph) => ph?.n > 0) ? list.reduce((k, ph) => k + ph.n, 0) : d.estimate.n ?? '';
+  };
+  if (nField) {
+    nField.value = phaseN();
+    nField.addEventListener('input', () => { nTyped = true; });
+    $$('input[name="ph"]', f).forEach((b) => b.addEventListener('change', () => { if (!nTyped) nField.value = phaseN(); }));
+  }
   f.addEventListener('submit', (ev) => {
     ev.preventDefault();
     act(ev.submitter, async () => {
@@ -368,7 +391,9 @@ function editor(app, meta, pl, d) {
   bind('#eassume', (v) => { ed.assumptions = v.split('\n').map((x) => x.trim()).filter(Boolean); });
   $('#addphase').addEventListener('click', () => {
     if (ed.phases.length >= ESTX.MAX_PHASES) { toast(`An estimate can have at most ${ESTX.MAX_PHASES} phases.`, 'error'); return; }
-    ed.phases.push({ name: `Phase ${ed.phases.length + 1}`, lines: [] }); changed(); drawPhases();
+    let k = ed.phases.length + 1;
+    while (ed.phases.some((ph) => ph.name.toLowerCase() === `phase ${k}`)) k++;   // phases are found by name, so each needs its own
+    ed.phases.push({ name: `Phase ${k}`, n: null, ihc: [], lines: [] }); changed(); drawPhases();
     $(`[data-phname="${ed.phases.length - 1}"]`)?.select();
   });
 
@@ -413,7 +438,7 @@ function editor(app, meta, pl, d) {
     const src = ed.phases[i].lines[j];
     return `<tr data-row="${key}"${l.optional ? ' class="dim"' : ''}>
       <td class="code">${l.code ? esc(l.code) : '<span class="badge info">Not on list</span>'}<br><span class="small muted">${esc(sectionName(meta, l.section))}</span></td>
-      <td>${esc(l.description || (l.custom ? 'Describe the work' : ''))}${l.custom && l.unit && !l.description.toLowerCase().includes(l.unit.toLowerCase()) ? ` <span class="small muted">per ${esc(l.unit)}</span>` : ''}
+      <td>${src.ihc ? '<span class="badge info" title="Added with Add IHC and stains: New request fills in its step 3 from these stains and replaces these lines with them">IHC</span> ' : ''}${esc(l.description || (l.custom ? 'Describe the work' : ''))}${l.custom && l.unit && !l.description.toLowerCase().includes(l.unit.toLowerCase()) ? ` <span class="small muted">per ${esc(l.unit)}</span>` : ''}
         <input class="est-note" data-note="${key}" value="${esc(src.note || '')}" maxlength="200" placeholder="${l.needsNote ? 'Say what this work is (needed before sending)' : 'Note (optional)'}" aria-label="Note for line ${j + 1}">
         <div class="small fitnote" data-prob="${key}">${esc(l.problem)}</div></td>
       <td class="n"><input class="units" type="number" min="0.01" step="any" data-units="${key}" value="${Number.isFinite(src.units) ? src.units : ''}" aria-label="Units"></td>
@@ -429,6 +454,7 @@ function editor(app, meta, pl, d) {
       <section class="panel est-phase">
         <div class="est-ph-head">
           <input class="est-ph-name" data-phname="${i}" value="${esc(ed.phases[i].name)}" maxlength="60" aria-label="Phase name">
+          <label class="small muted" title="New request starts a request for this phase with this many MHL numbers">Animals or samples <input class="units" data-phn="${i}" type="number" min="1" max="500" value="${ed.phases[i].n ?? ''}" placeholder="${ed.n ?? ''}" style="width:70px"></label>
           <span class="spacer"></span>
           <span class="small muted">${ph.lines.length} line${ph.lines.length === 1 ? '' : 's'}</span><b data-sub="${i}">${money(ph.subtotal)}</b>
           ${ed.phases.length > 1 ? `<button class="btn small quiet" type="button" data-phrm="${i}">Remove phase</button>` : ''}
@@ -468,6 +494,7 @@ function editor(app, meta, pl, d) {
   const at = (key) => { const [i, j] = key.split('.').map(Number); return { i, j, line: ed.phases[i].lines[j] }; };
   function bindPhases() {
     $$('[data-phname]').forEach((el) => el.addEventListener('input', () => { ed.phases[Number(el.dataset.phname)].name = el.value; changed(); refreshNumbers(); }));
+    $$('[data-phn]').forEach((el) => el.addEventListener('input', () => { const v = Math.round(Number(el.value)); ed.phases[Number(el.dataset.phn)].n = el.value === '' || !(v >= 1 && v <= 500) ? null : v; changed(); }));
     $$('[data-phrm]').forEach((b) => b.addEventListener('click', () => {
       const i = Number(b.dataset.phrm);
       if (ed.phases[i].lines.length && !window.confirm(`Remove ${ed.phases[i].name} and its ${ed.phases[i].lines.length} lines?`)) return;
@@ -519,7 +546,7 @@ function editor(app, meta, pl, d) {
       box.innerHTML = `
         <div class="form" style="grid-template-columns:2fr 1fr 1fr;max-width:none">
           <div class="field"><label for="ptype">Kind of work</label><select id="ptype">${options(Object.entries(meta.requestTypes).map(([k, v]) => [k, v.name]), type0)}</select></div>
-          <div class="field"><label for="pn">Animals or samples</label><input id="pn" type="number" min="1" max="5000" value="${ed.n ?? 10}"></div>
+          <div class="field"><label for="pn">Animals or samples</label><input id="pn" type="number" min="1" max="5000" value="${ed.phases[i].n ?? ed.n ?? 10}"></div>
           <div class="field"><label for="pper">Blocks or slides per animal</label><input id="pper" type="number" min="1" max="100" value="${ESTX.planPerBlock(meta.requestTypes[type0], pl.items)}"></div>
         </div>
         <div id="pprev"></div>
@@ -545,6 +572,7 @@ function editor(app, meta, pl, d) {
         if (!addLines(i, lines.map((l) => ({ ...l, optional: false, note: '', unitPrice: null })), `${lines.length} lines added to ${ed.phases[i].name}`)) return;
         if (!ed.type) { ed.type = type; $('#etype').value = type; }
         if (!ed.n) { ed.n = Math.min(500, n); $('#en').value = ed.n; }
+        if (!ed.phases[i].n && n <= 500) ed.phases[i].n = n;   // New request starts this phase with this many MHL numbers
         tool = null; drawPhases();
       });
     } else if (tool.kind === 'custom') {
@@ -570,21 +598,23 @@ function editor(app, meta, pl, d) {
   // The IHC helper uses the same rules as New request: stains from the catalog, per block, priced by the IHC rules.
   function newIhc(i) {
     const blocksHere = ed.phases[i].lines.filter((l) => ['HP003003', 'HP003005'].includes(l.code)).reduce((k, l) => k + (Number(l.units) || 0), 0);
-    return { blocks: blocksHere || ed.n || 1, sampleType: 'BLOCK', addOn: blocksHere > 0, he: { on: false, perBlock: 1 }, unstained: { on: false, perBlock: 1 }, scan: { x20: true, x40: false }, stains: [], found: [], q: '', preview: null };
+    // One block per animal or sample unless changed: New request stains one block per MHL number.
+    return { blocks: ed.phases[i].n || ed.n || 1, sampleType: 'BLOCK', addOn: blocksHere > 0, he: { on: false, perBlock: 1 }, unstained: { on: false, perBlock: 1 }, scan: { x20: true, x40: false }, stains: [], found: [], q: '', preview: null, reagentAtCost: true };
   }
   const ihcBody = () => ({ n: Math.max(1, Math.min(500, ihc.blocks)), species: ed.species || 'OTHER', fixative: ed.fixative || '10%NBF',
-    ihc: { tissue: '', sampleType: ihc.sampleType, addOn: ihc.addOn, he: ihc.he, unstained: ihc.unstained, scan: ihc.scan, stains: ihc.stains.map(({ view, ...s }) => s), notes: '' } });
+    ihc: { tissue: '', sampleType: ihc.sampleType, addOn: ihc.addOn, he: ihc.he, unstained: ihc.unstained, scan: ihc.scan, stains: ihc.stains.map(({ view, ...s }) => s), notes: '', reagentAtCost: ihc.reagentAtCost !== false } });
 
   function drawIhc(box, i) {
     box.innerHTML = `
       <div class="form" style="grid-template-columns:1fr 1.4fr 1fr 1fr;max-width:none">
-        <div class="field"><label for="hblocks">Blocks</label><input id="hblocks" type="number" min="1" max="500" value="${ihc.blocks}"></div>
+        <div class="field"><label for="hblocks">Blocks to stain</label><input id="hblocks" type="number" min="1" max="500" value="${ihc.blocks}" title="One per animal or sample unless more blocks are stained"></div>
         <div class="field"><label for="htype">Material</label><select id="htype">${options(meta.ihc.sampleTypes, ihc.sampleType)}</select></div>
         <div class="field"><label><input type="checkbox" id="hhe" ${ihc.he.on ? 'checked' : ''}> H&E per block</label><input id="hhen" type="number" min="1" max="10" value="${ihc.he.perBlock}" aria-label="H&E per block"></div>
         <div class="field"><label><input type="checkbox" id="hun" ${ihc.unstained.on ? 'checked' : ''}> Unstained per block</label><input id="hunn" type="number" min="1" max="20" value="${ihc.unstained.perBlock}" aria-label="Unstained per block"></div>
         <div class="field full"><div class="checks">
           <label><input type="checkbox" id="haddon" ${ihc.addOn ? 'checked' : ''}> On blocks this estimate already makes (extra sections, no new blocks)</label>
-          <label><input type="checkbox" id="hx20" ${ihc.scan.x20 ? 'checked' : ''}> Scan 20x</label><label><input type="checkbox" id="hx40" ${ihc.scan.x40 ? 'checked' : ''}> Scan 40x</label></div></div>
+          <label><input type="checkbox" id="hx20" ${ihc.scan.x20 ? 'checked' : ''}> Scan 20x</label><label><input type="checkbox" id="hx40" ${ihc.scan.x40 ? 'checked' : ''}> Scan 40x</label>
+          <label><input type="checkbox" id="hreag" ${ihc.reagentAtCost !== false ? 'checked' : ''}> Antibodies at cost (${esc(meta.ihc.reagentCode)})</label></div></div>
       </div>
       <div class="split even" style="gap:20px">
         <div>
@@ -605,6 +635,7 @@ function editor(app, meta, pl, d) {
       ihc.he = { on: $('#hhe').checked, perBlock: Math.max(1, Math.min(10, Math.round(Number($('#hhen').value)) || 1)) };
       ihc.unstained = { on: $('#hun').checked, perBlock: Math.max(1, Math.min(20, Math.round(Number($('#hunn').value)) || 1)) };
       ihc.scan = { x20: $('#hx20').checked, x40: $('#hx40').checked };
+      ihc.reagentAtCost = $('#hreag').checked;
     };
     const chosen = () => ihc.stains.length > 0 || ihc.he.on || ihc.unstained.on;
     let seq = 0;
@@ -649,7 +680,7 @@ function editor(app, meta, pl, d) {
     };
     let t = null;
     $('#hfind').addEventListener('input', (e) => { ihc.q = e.target.value.trim(); clearTimeout(t); t = setTimeout(search, 150); });
-    $$('#hblocks, #htype, #hhe, #hhen, #hun, #hunn, #haddon, #hx20, #hx40').forEach((el) => el.addEventListener('change', () => { preview(); if (el.id === 'htype') search(); }));
+    $$('#hblocks, #htype, #hhe, #hhen, #hun, #hunn, #haddon, #hx20, #hx40, #hreag').forEach((el) => el.addEventListener('change', () => { preview(); if (el.id === 'htype') search(); }));
     $('#hnewadd').addEventListener('click', () => {
       const name = $('#hnew').value.trim();
       if (!name) { toast('Give the antibody target.', 'error'); return; }
@@ -662,9 +693,14 @@ function editor(app, meta, pl, d) {
       if (!ihc.preview) throw new Error('Choose stains, H&E or unstained slides first.');
       const names = ihc.stains.map((s) => (s.newAntibody ? s.newAntibody.name : s.view.name));
       const note = clip(`IHC${names.length ? `: ${names.join(', ')}` : ''}`, 200);
-      const lines = ihc.preview.estimate.lines.map((l) => ({ section: l.section, code: l.code, units: l.units, optional: false, unitPrice: null,
-        note: l.code === 'HP009002' ? 'Optimizing a new antibody (2 hours each)' : note }));
+      // The lines remember the order they came from, so New request can fill in its stains and replace these lines.
+      const gid = `g${Math.random().toString(36).slice(2, 8)}`;
+      const lines = ihc.preview.estimate.lines.map((l) => ({ section: l.section, code: l.code, units: l.units, optional: false, unitPrice: null, ihc: gid,
+        note: l.note || (l.code === 'HP009002' ? 'Optimizing a new antibody (2 hours each)' : note) }));
       if (!addLines(i, lines, `${lines.length} IHC lines added to ${ed.phases[i].name}`)) return;
+      (ed.phases[i].ihc ||= []).push({ id: gid, stains: ihc.stains.map(({ view, ...x }) => x), blocks: ihc.blocks, sampleType: ihc.sampleType, addOn: ihc.addOn,
+        he: ihc.he, unstained: ihc.unstained, scan: ihc.scan, reagentAtCost: ihc.reagentAtCost !== false, tissue: '' });
+      changed();
       const add = ihc.preview.estimate.assumptions.map(ESTX.forEstimate).filter((a) => !ed.assumptions.includes(a));
       if (add.length) { ed.assumptions.push(...add); $('#eassume').value = ed.assumptions.join('\n'); }
       tool = null; ihc = null; drawPhases();

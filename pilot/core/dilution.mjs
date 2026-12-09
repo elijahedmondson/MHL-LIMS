@@ -108,13 +108,17 @@ export function forSlides({ slides, perSlideUl, extraPct = 10, deadUl = 0, facto
 export function parseCatalogDilution(text) {
   const t = String(text || '').trim();
   if (!t || /^n\/?a$/i.test(t)) return [];
-  if (/\b(rtu|ready[- ]to[- ]use|prediluted|pre-diluted)\b/i.test(t)) return [{ rtu: true }];
+  const RTU = /\b(rtu|ready[- ]to[- ]use|prediluted|pre-diluted)\b/i;
   const parts = t.split(/\s*[|;]\s*|,\s+(?=\d+(?:st|nd|rd|th)?\s*[:]?\s*1\s*[:/])/i).filter(Boolean);
+  // One antibody: ready to use if it says so anywhere. In a panel or multiplex ("1st: … | 2nd: …") only that part is.
+  const panel = parts.length > 1 && parts.some((x) => !RTU.test(x) || /^\s*\d+(?:st|nd|rd|th)\s*:/i.test(x));
+  if (!panel && RTU.test(t)) return [{ rtu: true }];
   const out = [];
   for (const part of parts) {
     const label = (part.match(/^\s*(\d+(?:st|nd|rd|th))\s*:/i) || [])[1] || '';
     const body = label ? part.replace(/^\s*\d+(?:st|nd|rd|th)\s*:\s*/i, '') : part;
     if (/^\s*n\/?a\b/i.test(body)) continue;
+    if (RTU.test(body)) { out.push({ rtu: true, ...(label ? { label } : {}) }); continue; }
     // "1:50 to 1:100 (lot dependent)": one antibody with a range; the stronger end is used.
     const range = body.match(/\b1\s*[:/]\s*([\d,]+)\s*(?:to|-|–)\s*1\s*[:/]\s*([\d,]+)/i);
     if (range) { out.push({ factor: Number(range[1].replace(/,/g, '')), range: [Number(range[1].replace(/,/g, '')), Number(range[2].replace(/,/g, ''))], ...(label ? { label } : {}) }); continue; }
@@ -128,5 +132,6 @@ export function parseCatalogDilution(text) {
   return out;
 }
 
-// Default dispense volume per slide by platform. Editable on the page: check the instrument's settings.
-export const PER_SLIDE_DEFAULT = { 'Leica Bond': 150, Manual: 100, Mixed: 150 };
+// Default dispense volume per slide: 150 µL on every platform, as the lab asked (December 2026). Editable on the page.
+export const DEFAULT_PER_SLIDE_UL = 150;
+export const PER_SLIDE_DEFAULT = { 'Leica Bond': DEFAULT_PER_SLIDE_UL, Manual: DEFAULT_PER_SLIDE_UL, Ventana: DEFAULT_PER_SLIDE_UL, Mixed: DEFAULT_PER_SLIDE_UL };

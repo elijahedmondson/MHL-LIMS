@@ -130,12 +130,83 @@ export function scopeOf(est, phaseIndexes = null) {
   return [...units].map(([k, u]) => { const [section, code] = k.split('|'); return [section, code, u]; });
 }
 
+// The lines "Add IHC and stains" put on the chosen phases (marked with the IHC group they came from), added up by code:
+// New request replaces them with the stains chosen on its step 3, so the stains are not counted twice.
+export function ihcScopeOf(est, phaseIndexes = null, orderId = null) {
+  const pick = phaseIndexes == null ? null : new Set(phaseIndexes.map(Number));
+  const units = new Map();
+  (est.phases || []).forEach((ph, i) => {
+    if (pick && !pick.has(i)) return;
+    for (const l of ph.lines || []) {
+      if (!l.ihc || (orderId && l.ihc !== orderId) || l.optional || !l.code || l.priceByHand || !(Number(l.units) > 0)) continue;
+      const k = `${l.section}|${l.code}`;
+      units.set(k, round2((units.get(k) || 0) + Number(l.units)));
+    }
+  });
+  return [...units].map(([k, u]) => { const [section, code] = k.split('|'); return [section, code, u]; });
+}
+// The IHC orders behind those lines (stains, blocks, H&E, scanning), so New request can fill in its step 3 from them.
+export function ihcOrdersOf(est, phaseIndexes = null) {
+  const pick = phaseIndexes == null ? null : new Set(phaseIndexes.map(Number));
+  return (est.phases || []).flatMap((ph, i) => (pick && !pick.has(i) ? [] : (ph.ihc || []).filter((o) => (ph.lines || []).some((l) => l.ihc === o.id && !l.optional))));
+}
+// Optional lines of the chosen phases, for New request to list (they are not in the scope).
+export function optionalOf(est, phaseIndexes = null) {
+  const pick = phaseIndexes == null ? null : new Set(phaseIndexes.map(Number));
+  return (est.phases || []).flatMap((ph, i) => (pick && !pick.has(i) ? [] : (ph.lines || []).filter((l) => l.optional)
+    .map((l) => `${l.code ? `${l.code} ${l.description || ''}`.trim() : l.description || 'A line not on the price list'} (${l.units} x ${l.unitPrice != null ? `$${Number(l.unitPrice).toFixed(2)}` : 'price to be confirmed'})${l.note ? `: ${l.note}` : ''}`)));
+}
+
 // Lines of the chosen phases that the scope cannot carry: not on the price list, or a code with no list price (optional
-// lines are simply not wanted yet).
+// lines are listed separately by optionalOf).
 export function leftOutOfScope(est, phaseIndexes = null) {
   const pick = phaseIndexes == null ? null : new Set(phaseIndexes.map(Number));
   return (est.phases || []).flatMap((ph, i) => (pick && !pick.has(i) ? [] : (ph.lines || []).filter((l) => !l.optional && (!l.code || l.priceByHand))
     .map((l) => `${l.code ? `${l.code} ${l.description || ''}`.trim() : l.description || 'A line not on the price list'} (${l.units} x ${l.unitPrice ? `$${Number(l.unitPrice).toFixed(2)}` : 'price to be confirmed'}${l.code ? ', no list price' : ''})`)));
+}
+
+// The lines a new request starts from (New request, step 4). base: the estimate phase's (or NAS request's) lines, or the
+// request type's usual lines. stainLines: what the stains chosen on step 3 cost.
+//  - From an estimate whose IHC order filled step 3, that order's lines (estimateIhc) are taken out and the stain lines go
+//    in, so stains are never counted twice and every other estimate line stays.
+//  - From an estimate with no such order (IHC lines typed as codes, or added before the estimate kept its orders), the
+//    stains stand for the estimate's IHC (replacedLike): for an IHC request, every line with a code the stains use, since
+//    its stains are all of its slide work; for other requests, only if the estimate has a stain code the stains use (an
+//    IHC slide, say), and then each code the stains use loses up to the stains' own units, so the request's own H&E
+//    sections and scans stay. An estimate with no stain code had no IHC, and the stains are added.
+//  - Not from an estimate: for an IHC request the stain lines replace the base; for other requests they are added.
+export const HE_CODE = 'HP005003';
+const isStainCode = (l) => l.section === 'STAIN' && l.code !== HE_CODE;
+export function requestStartLines({ base, estimateIhc = [], stainLines = [], fromEstimate = false, ihcRequest = false }) {
+  const usedBase = fromEstimate || !(ihcRequest && stainLines.length);
+  let lines = (usedBase ? base : []).map((l) => ({ ...l }));
+  let replacedLike = null;
+  const sameAs = (a, b) => a.code === b.code && a.section === b.section;
+  if (fromEstimate && estimateIhc.length) {
+    for (const [section, code, units] of estimateIhc) {
+      const m = lines.find((x) => x.code === code && x.section === section);
+      if (m) m.units = round2(m.units - units);
+    }
+    lines = lines.filter((l) => l.units > 0);
+  } else if (fromEstimate && stainLines.length) {
+    const gone = [];
+    if (ihcRequest) {
+      for (const l of lines) if (stainLines.some((x) => sameAs(x, l))) { gone.push([l.section, l.code, l.units]); l.units = 0; }
+    } else if (lines.some((l) => isStainCode(l) && stainLines.some((x) => sameAs(x, l)))) {
+      for (const x of stainLines) {
+        const m = lines.find((l) => sameAs(l, x));
+        if (!m) continue;
+        const take = Math.min(m.units, x.units);
+        if (take > 0) { gone.push([m.section, m.code, round2(take)]); m.units = round2(m.units - take); }
+      }
+    }
+    if (gone.length) { replacedLike = gone; lines = lines.filter((l) => l.units > 0); }
+  }
+  for (const l of stainLines) {
+    const same = lines.find((m) => m.code === l.code && m.section === l.section);
+    if (same) same.units = round2(same.units + l.units); else lines.push({ ...l });
+  }
+  return { lines, usedBase, replacedIhc: fromEstimate && estimateIhc.length ? estimateIhc : null, replacedLike, replacedBase: usedBase ? null : base };
 }
 
 // The total of the chosen phases (all phases if none are named).

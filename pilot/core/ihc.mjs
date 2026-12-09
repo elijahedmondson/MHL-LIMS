@@ -99,6 +99,8 @@ const FLUOR = /alexa|fitc|\bcy[235]\b|texas red|dylight|\bpe\b|rhodamine|tritc|r
 // so a protocol that borrows BOND or Ventana reagents for it is still a manual stain.
 const OVERNIGHT = (dilution) => /\b(?:o\/n|onrt|on\s?rt|overnight)\b/i.test(dilution) || /\bON(?:\b|\d)/.test(dilution);   // "ON", "ON 4C", "ON4C"
 export const isOvernight = (dilution) => OVERNIGHT(String(dilution || ''));
+const ISH = /\b(?:rna\s?scope|base\s?scope|mirna\s?scope)\b/i;
+export const isRnascope = (a) => a?.kind === 'RNAscope';
 
 // What kind of assay a protocol is, and how it is detected. Platform and chromogen are a best guess from the text;
 // the IHC team can set them by hand (see deriveAssay).
@@ -111,6 +113,13 @@ export function classify({ name = '', kit = '', dilution: dil = '' }) {
   const namePlex = /^duplex\b/i.test(n) ? 2 : /^triplex\b/i.test(n) ? 3 : Number(n.match(/^(\d)-plex/i)?.[1] || 0);
   const byHand = isOvernight(dilution) || /\bmanual\b/i.test(k);
   const platform = byHand ? 'Manual' : /bond/i.test(k) ? 'Leica Bond' : /ventana|ultraview|optiview/i.test(k) ? 'Ventana' : 'Manual';
+  // RNAscope (and BaseScope, miRNAscope) in situ hybridization: probes, not antibodies, priced per slide by HP006017.
+  // The LS kits run on the Leica BOND RX; the Multiplex Fluorescent kits (and Opal dyes) are fluorescent.
+  if (ISH.test(n) || ISH.test(k)) {
+    const probes = namePlex || 1;
+    const chromogen = FLUOR.test(k) || /opal|fluorescent|hiplex/i.test(k) ? 'Fluorescent' : /duplex/i.test(`${n} ${k}`) ? 'DAB + Red' : /\bred\b/i.test(k) ? 'Red' : 'DAB';
+    return { kind: 'RNAscope', plex: probes, chromogen, platform: byHand ? 'Manual' : /\bls\b|bond/i.test(k) ? 'Leica Bond' : /ventana|discovery/i.test(k) ? 'Ventana' : 'Manual' };
+  }
   // A 4- to 6-plex panel is always fluorescent here, even when the kit column does not say so.
   if (namePlex >= 4 && !opal) return { kind: 'Opal', plex: namePlex, chromogen: 'Opal', platform: platform === 'Ventana' ? 'Manual' : platform };
   const fluor = FLUOR.test(k) || FLUOR.test(n);
@@ -129,6 +138,7 @@ export function classify({ name = '', kit = '', dilution: dil = '' }) {
 }
 
 export const kindLabel = (a) => (a.kind === 'Opal' ? (a.plex > 1 ? `Opal ${a.plex}-plex` : 'Opal (1 marker)')
+  : a.kind === 'RNAscope' ? (a.mix?.antibodies ? `RNAscope + IHC ${a.plex}-plex` : a.plex > 1 ? `RNAscope ${a.plex}-plex` : 'RNAscope')
   : a.kind === 'IF' ? (a.plex > 1 ? `IF ${a.plex}-plex` : 'Immunofluorescence')
     : a.kind === 'IHC' ? (a.plex > 1 ? `IHC ${a.plex}-plex` : 'IHC')
       : a.kind === 'TUNEL' && a.chromogen === 'Fluorescent' ? 'TUNEL (fluorescent)' : a.kind);
@@ -280,6 +290,13 @@ export function stainCodes(stain, assay) {
   if (assay.kind === 'TUNEL') return [{ section: 'STAIN', code: 'HP006008', perSlide: 1 }];
   if (assay.kind === 'β-gal') return [{ section: 'STAIN', code: 'HP006001', perSlide: 1 }];
   if (assay.kind === 'Opal') return [{ section: 'STAIN', code: OPAL_CODES[Math.min(6, assay.plex)], perSlide: 1 }];
+  // RNAscope: HP006017 covers 1 to 3 probes on a slide. Antibodies detected on the same slide (co-detection) are
+  // counted as IHC, one HP006004 each.
+  if (assay.kind === 'RNAscope') {
+    const probes = assay.mix ? assay.mix.probes : Math.max(1, assay.plex);
+    const abs = assay.mix ? assay.mix.antibodies : 0;
+    return [{ section: 'STAIN', code: 'HP006017', perSlide: Math.ceil(probes / 3) }, ...(abs ? [{ section: 'STAIN', code: 'HP006004', perSlide: abs }] : [])];
+  }
   return [{ section: 'STAIN', code: 'HP006004', perSlide: Math.max(1, assay.plex) }];
 }
 
@@ -321,6 +338,12 @@ export function estimateIhc(draft, assayById, { addOn = false } = {}) {
       assumptions.add('A new antibody is estimated with 2 hours of optimization labor (HP009002 x 8) plus one slide per block; MHL confirms after reviewing the antibody.');
       if (s.newAntibody.supplied) assumptions.add('The requester supplies the antibody, so slides use HP006005 (IHC, labor only).');
     } else if (a && a.kind === 'IHC' && a.plex > 1) assumptions.add(`${a.name}: the price list has no chromogenic multiplex code, so it is estimated as ${a.plex} x HP006004 per slide.`);
+    else if (a && a.kind === 'Opal' && a.plex > 6) assumptions.add(`${a.name}: the price list stops at a 6-plex Opal panel (HP006014), so this ${a.plex}-plex is estimated at that code.`);
+    else if (a && a.kind === 'RNAscope') {
+      const probes = a.mix ? a.mix.probes : Math.max(1, a.plex);
+      if (probes > 3) assumptions.add(`${a.name}: HP006017 covers up to 3 RNAscope probes on a slide; ${probes} probes are estimated as ${Math.ceil(probes / 3)} x HP006017 per slide.`);
+      if (a.mix?.antibodies) assumptions.add(`${a.name}: the antibodies detected with the probes are estimated as IHC, ${a.mix.antibodies} x HP006004 per slide.`);
+    }
     else if (a && a.kind === 'IF') assumptions.add(`${a.name}: non-Opal immunofluorescence has no code of its own, so it is estimated as HP006004 per slide.`);
   }
   if (scanning && stains.some(({ a }) => a && isFluorescent(a))) assumptions.add('Fluorescent slides are scanned on the Akoya system (HP001009) instead of the Aperio.');
@@ -378,18 +401,94 @@ export function summarize(draft, assayById) {
   return `IHC request: ${parts.join('; ')} on ${(draft.samples || []).length} block(s)${tissues ? ` (${tissues})` : ''}${scan ? `; scan at ${scan}` : ''}.`;
 }
 
+// ---------- a multiplex built from single assays ----------
+// The IHC team combines protocols already in the catalog (antibodies, RNAscope probes, or both) into one stain on one
+// slide. The result is a catalog entry like the double stains: it names its components, and its kind and plex decide
+// the price (an Opal panel by its plex, chromogenic multiplex as n x HP006004, RNAscope as HP006017 per 3 probes).
+export const MULTIPLEX_FORMATS = [
+  ['opal', 'Opal fluorescent multiplex (antibodies)', 8],
+  ['chromogenic', 'Chromogenic multiplex on brightfield (antibodies)', 3],
+  ['rnascope-fl', 'RNAscope multiplex, fluorescent (probes, one Opal dye each)', 8],
+  ['rnascope-bf', 'RNAscope duplex on brightfield (probes)', 2],
+  ['rnascope-ihc', 'RNAscope probes and antibodies on the same slide (co-detection, fluorescent)', 8],
+];
+export const OPAL_DYES = ['Opal 520', 'Opal 570', 'Opal 620', 'Opal 690', 'Opal 480', 'Opal 780', 'Opal 540', 'Opal 650'];
+export const fluorescentFormat = (f) => f === 'opal' || f === 'rnascope-fl' || f === 'rnascope-ihc';
+
+export function suggestFormat(components) {
+  const probes = components.filter(isRnascope).length;
+  if (probes && probes < components.length) return 'rnascope-ihc';
+  if (probes) return components.length === 2 && !components.some(isFluorescent) ? 'rnascope-bf' : 'rnascope-fl';
+  return components.length > 3 || components.some(isFluorescent) ? 'opal' : 'chromogenic';
+}
+
+export function multiplexProblems(components, format) {
+  const out = [];
+  const f = MULTIPLEX_FORMATS.find(([k]) => k === format);
+  if (!f) return ['Choose how the multiplex is detected.'];
+  if (components.length < 2) out.push('Choose at least two assays to combine.');
+  if (components.length > f[2]) out.push(`${f[1]} takes at most ${f[2]} assays; ${components.length} are chosen.`);
+  const probes = components.filter(isRnascope).length;
+  if ((format === 'opal' || format === 'chromogenic') && probes) out.push('RNAscope probes need an RNAscope format; choose "RNAscope probes and antibodies on the same slide" to combine them with antibodies.');
+  if ((format === 'rnascope-fl' || format === 'rnascope-bf') && probes < components.length) out.push('Only RNAscope probes go in this format; choose co-detection to add antibodies.');
+  if (format === 'rnascope-ihc' && (!probes || probes === components.length)) out.push('Co-detection needs at least one RNAscope probe and at least one antibody.');
+  for (const c of components) if (c.components || c.plex > 1) out.push(`${c.name} (#${c.id}) is already a panel or double stain; combine single assays.`);
+  return out;
+}
+
+// Worth a second look but not a reason to refuse: protocols validated for different species (a PDX can need a human
+// and a mouse marker on the same slide).
+export function multiplexWarnings(components) {
+  const tags = components.map((c) => (Array.isArray(c.speciesTags) && c.speciesTags.length ? c.speciesTags : speciesTags(c.species).tags));
+  if (components.length < 2 || tags.some((t) => !t.length)) return [];
+  const common = tags.reduce((acc, t) => acc.filter((x) => t.includes(x)));
+  return common.length ? [] : [`These protocols were validated for different species (${components.map((c) => `${c.name}: ${c.species}`).join('; ')}); check that they work together on this tissue.`];
+}
+// A dye chosen for two markers, which cannot be told apart on the image.
+export function repeatedDyes(fluors) {
+  const used = fluors.filter(Boolean);
+  return [...new Set(used.filter((f, i) => used.indexOf(f) !== i))];
+}
+
+const ordinal = (i) => `${i + 1}${i % 10 === 0 && i !== 10 ? 'st' : i % 10 === 1 && i !== 11 ? 'nd' : i % 10 === 2 && i !== 12 ? 'rd' : 'th'}`;
+// The catalog entry for a multiplex: each column lists the components' values as "1st: ... | 2nd: ...", as the double
+// stains do, so the dilution calculator and the bench worksheet read one row per component.
+export function buildMultiplex(components, { format, fluors = [], name = '' }) {
+  const n = components.length;
+  const probes = components.filter(isRnascope).length;
+  const fl = fluorescentFormat(format);
+  const dyes = fl ? components.map((c, i) => fluors[i] || OPAL_DYES[i % OPAL_DYES.length]) : null;
+  const join = (k, max = 600) => components.map((c, i) => `${ordinal(i)}: ${String(c[k] || '').trim() || '—'}`).join(' | ').slice(0, max);
+  const common = (k) => components.map((c) => c[k] || []).reduce((acc, t) => acc.filter((x) => t.includes(x)));
+  const kind = format.startsWith('rnascope') ? 'RNAscope' : format === 'opal' ? 'Opal' : 'IHC';
+  const platforms = [...new Set(components.map((c) => c.platform))];
+  const platform = platforms.length === 1 ? platforms[0] : 'Manual';
+  const speciesTags = common('speciesTags'); const fixTags = common('fixTags');
+  return {
+    name: (String(name || '').trim() || `Multiplex: ${components.map((c) => c.name).join(' + ')}`).slice(0, 200),
+    dilution: join('dilution'), retrieval: join('retrieval'), digestion: join('digestion'),
+    kit: [join('kit', 480), dyes ? `Dyes: ${components.map((c, i) => `${c.name} ${dyes[i]}`).join(', ')}` : ''].filter(Boolean).join(' | ').slice(0, 600),
+    fixative: fixTags.length ? fixTags.join(', ') : join('fixative'), species: speciesTags.length ? speciesTags.join(', ') : join('species'),
+    control: join('control'), manufacturer: join('manufacturer'), catalog: join('catalog'),
+    kind, plex: n, chromogen: fl ? (kind === 'Opal' ? 'Opal' : 'Fluorescent') : 'DAB + Red', platform, platformBuilt: platform,
+    components: components.map((c) => c.id), fluors: dyes, mix: kind === 'RNAscope' ? { probes, antibodies: n - probes } : null,
+    speciesTags, fixTags, multiplexFormat: format,
+  };
+}
+
 // ---------- the catalog as an Excel workbook ----------
 // The workbook: one row per protocol with every column, and a second sheet saying what the columns mean.
 export const CATALOG_COLUMNS = [
   ['#', 'id', 7], ['Antibody', 'name', 28], ['Antibody clone', 'cloneShown', 14], ['Antibody host', 'hostShown', 13], ['Clonality', 'clonalityShown', 13],
   ['Kind', 'kindLabel', 16], ['Platform', 'platform', 12], ['Chromogen', 'chromogen', 12], ['Dilution and time', 'dilution', 22], ['Antigen retrieval', 'retrieval', 30],
   ['Proteolytic digestion', 'digestion', 18], ['Secondary antibody / detection kit', 'kit', 40], ['Fixative', 'fixative', 16], ['Species', 'species', 18],
-  ['Control tissue', 'control', 24], ['Manufacturer', 'manufacturer', 20], ['Catalog number', 'catalog', 20], ['Target gene', 'target', 12], ['RRID', 'rrid', 14], ['Public', 'publicText', 10], ['Preferred', 'preferredText', 10],
+  ['Control tissue', 'control', 24], ['Manufacturer', 'manufacturer', 20], ['Catalog number', 'catalog', 20], ['Cost per µL ($)', 'costText', 12], ['Stored at', 'storage', 10],
+  ['Location (rack)', 'rack', 22], ['2nd location', 'location2', 18], ['Target gene', 'target', 12], ['RRID', 'rrid', 14], ['Public', 'publicText', 10], ['Preferred', 'preferredText', 10],
   ['Result', 'resultLabel', 15], ['Status', 'status', 10], ['Needs checking', 'checkText', 14], ['Notes', 'notes', 40], ['Last changed', 'changed', 12], ['Export line', 'sourceLine', 10],
 ];
 export function catalogSheets(assays, { filtered = false, today = '', source = '' } = {}) {
   const row = (a) => {
-    const v = { ...a, publicText: a.visibility === 'Internal' ? 'Not public' : 'Public', preferredText: a.preferred ? 'Yes' : 'No',
+    const v = { ...a, publicText: a.visibility === 'Internal' ? 'Not public' : 'Public', preferredText: a.preferred ? 'Yes' : 'No', costText: a.costPerUl != null ? a.costPerUl.toFixed(4).replace(/0{1,2}$/, '') : '',
       checkText: a.flags.filter((x) => x !== 'duplicate').length ? 'Yes' : '', changed: a.updatedAt ? a.updatedAt.slice(0, 10) : '' };
     return CATALOG_COLUMNS.map(([, k]) => (k === 'id' || k === 'sourceLine' ? (Number.isFinite(v[k]) ? v[k] : '') : String(v[k] ?? '')));
   };
@@ -401,6 +500,7 @@ export function catalogSheets(assays, { filtered = false, today = '', source = '
       [{ v: 'Column', style: 'header' }, { v: 'Meaning', style: 'header' }],
       ['Antibody clone, host, clonality', 'As entered on the assay; where nobody has entered them, as read from the antibody name and catalog number. N/A = not applicable.'],
       ['Kind, platform, chromogen', 'Worked out from the detection kit and dilution unless set by hand on the assay.'],
+      ['Cost per µL, stored at, location', 'From the lab\'s antibody price sheets (matched on catalog number and maker), or typed on the assay. A panel lists each antibody\'s location; its cost per µL is left blank.'],
       ['Target gene, RRID', 'The target\'s gene symbol and the antibody\'s RRID (Antibody Registry), as entered or accepted on the assay page. N/A = not applicable.'],
       ['Public', 'Public: may be offered to investigators. Not public: MHL staff only.'],
       ['Preferred', 'The protocol to use first when there are several for the same target.'],

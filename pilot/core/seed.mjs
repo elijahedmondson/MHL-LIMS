@@ -242,6 +242,22 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
     const plex6 = assay((a) => a.name.startsWith('6-plex PDL1 + Ki67'), '6-plex PDL1 panel');
     const cd8 = assay((a) => a.name === 'CD8' && a.kind === 'IHC' && a.catalog.startsWith('ab101500') && a.fixative === '10% NBF', 'CD8 ab101500');
     const f480 = assay((a) => a.name === 'F4/80' && a.fixTags.includes('Frozen'), 'frozen F4/80');
+    // RNAscope probes: MHL's catalog export has none, so a few examples are added here (fictional entries; replace them with
+    // the lab's probe list). They are read as RNAscope from the name and kit, and priced per slide by HP006017.
+    on(-8, 'LW');
+    const probe = (name, species, kit, extra = {}) => call('POST', '/api/ihc/assays', { name, species, fixative: '10% NBF', kit, manufacturer: 'Advanced Cell Diagnostics (ACD)', catalog: '',
+      dilution: 'Ready to use (C1)', retrieval: 'Target retrieval 15\' 95C, Protease III 15\' 40C', digestion: 'Protease III', control: species === 'Mouse' ? 'Mouse spleen; Ppib (positive) and dapB (negative) control probes' : 'Human tonsil; PPIB (positive) and dapB (negative) control probes',
+      clone: 'N/A', host: 'Not applicable', clonality: 'Not applicable', notes: 'Example probe added in the pilot: confirm the catalog number and channel, or replace it with MHL\'s probe list.', ...extra });
+    const lsBrown = 'RNAscope 2.5 LS Reagent Kit - BROWN (Leica BOND RX)';
+    const fluorV2 = 'RNAscope Multiplex Fluorescent v2, Opal dyes';
+    probe('RNAscope Mm-Cd8a', 'Mouse', lsBrown);
+    probe('RNAscope Mm-Ifng', 'Mouse', fluorV2);
+    probe('RNAscope Mm-Ppib (positive control)', 'Mouse', lsBrown);
+    probe('RNAscope Hs-EGFR', 'Human, Human xenograft', fluorV2);
+    probe('RNAscope Hs-SOX2', 'Human, Human xenograft', fluorV2);
+    probe('RNAscope Hs-CD274 (PD-L1)', 'Human, Human xenograft', fluorV2);
+    probe('RNAscope dapB (negative control)', 'Mouse, Human', lsBrown);
+
     const order = (extra) => ({ tissue: 'Tumor', sampleType: 'BLOCK', addOn: false, he: { on: false, perBlock: 1 }, unstained: { on: false, perBlock: 1 }, scan: { x20: false, x40: false }, stains: [], notes: '', ...extra });
     // A request for IHC alone: its estimate is what New request prices the stains at, and its work areas are theirs.
     const molec = (nasId, species, fixative, ihc, labels) => {
@@ -422,21 +438,24 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
     on(-3, 'BA'); act(moreau, 'nas', { nasId: state.nas.find((x) => x.requester.last === 'Moreau').id });
 
     on(-1, 'BA');
-    let ihcLines = []; let ihcNotes = [];
+    let ihcLines = []; let ihcNotes = []; let ihcOrders = [];
     if (state.assays.length) {
       const find = (pred) => state.assays.find((x) => x.status === 'Active' && pred(x))?.id;
-      const stains = [find((a) => a.name === 'CD8' && a.kind === 'IHC' && a.catalog.startsWith('ab101500') && a.fixative === '10% NBF'),
+      // Mouse-validated protocols (CD8a is CST D4W2Z, 98941), with the Abcam CD8 as a fallback for a trimmed catalog.
+      const stains = [find((a) => a.name === 'CD8a' && a.species === 'Mouse' && a.catalog.startsWith('98941') && a.fixative === '10% NBF') || find((a) => a.name === 'CD8' && a.kind === 'IHC' && a.catalog.startsWith('ab101500') && a.fixative === '10% NBF'),
         find((a) => a.name === 'Ki-67' && a.species === 'Mouse' && a.fixative === '10% NBF')].filter(Boolean).map((assayId) => ({ assayId }));
-      const res = call('POST', '/api/requests/ihc-estimate', { n: 32, species: 'MOUSE', fixative: '10%NBF',
-        ihc: { tissue: 'Tumor', sampleType: 'BLOCK', addOn: true, he: { on: false, perBlock: 1 }, unstained: { on: false, perBlock: 1 }, scan: { x20: true, x40: false }, stains } });
-      ihcLines = res.estimate.lines.map((l) => ({ section: l.section, code: l.code, units: l.units, note: 'IHC on the tumor blocks: CD8 and Ki-67' }));
+      const order = { tissue: 'Tumor', sampleType: 'BLOCK', addOn: true, he: { on: false, perBlock: 1 }, unstained: { on: false, perBlock: 1 }, scan: { x20: true, x40: false }, stains };
+      const res = call('POST', '/api/requests/ihc-estimate', { n: 32, species: 'MOUSE', fixative: '10%NBF', ihc: order });
+      // As "Add IHC and stains" saves them: each line marked with its order, so New request can fill in the stains.
+      ihcLines = res.estimate.lines.map((l) => ({ section: l.section, code: l.code, units: l.units, ihc: 'g1', note: l.note || 'IHC on the tumor blocks: CD8 and Ki-67' }));
       ihcNotes = res.estimate.assumptions.map(ESTX.forEstimate);
+      ihcOrders = [{ id: 'g1', blocks: 32, reagentAtCost: true, ...order }];
     }
     est({ investigator: person('Halvorsen', 'Ingrid', 'NCI/CCR, Cancer and Inflammation Program'), title: 'Anti-PD-1 efficacy study in MC38 tumors',
       description: 'A pilot of 8 mice, then a main study of 32 mice in four groups. Necropsy with three tissues per animal, H&E, 20x scans and pathology; CD8 and Ki-67 IHC on the tumors in the main study.',
       species: 'MOUSE', type: 'NECRO-FULL', n: 32,
-      phases: [{ name: 'Pilot (8 mice)', lines: plan('NECRO-FULL', 8) },
-        { name: 'Main study (32 mice)', lines: [...plan('NECRO-FULL', 32), ...ihcLines, { section: 'BLOOD', code: 'HP002204', units: 32, optional: true, note: 'If clinical chemistry is wanted at necropsy' }] }],
+      phases: [{ name: 'Pilot (8 mice)', n: 8, lines: plan('NECRO-FULL', 8) },
+        { name: 'Main study (32 mice)', n: 32, ihc: ihcOrders, lines: [...plan('NECRO-FULL', 32), ...ihcLines, { section: 'BLOOD', code: 'HP002204', units: 32, optional: true, note: 'If clinical chemistry is wanted at necropsy' }] }],
       assumptions: ['Three tissues per animal (tumor, spleen, tumor-draining lymph node).', ...ihcNotes] });
   }
 

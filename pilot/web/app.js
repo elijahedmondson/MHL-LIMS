@@ -11,7 +11,7 @@ import { renderSettings, askInitials } from './views/settings.js';
 import { renderIhcHome, renderIhcRequest } from './views/ihcviews.js';
 import { renderXenium, renderXeniumRun } from './views/xeniumviews.js';
 import { renderStudyReport } from './views/studyreports.js';
-import { renderAssays, renderAssay, renderAssayEdit } from './views/assays.js';
+import { renderAssays, renderAssay, renderAssayEdit, renderMultiplexPage } from './views/assays.js';
 import { renderOutside } from './views/outsideviews.js';
 import { renderCalculator } from './views/calculator.js';
 import { renderWsi, renderWsiImage } from './views/wsiviews.js';
@@ -71,7 +71,8 @@ async function route() {
       if (parts[1] === 'new') { location.replace('#/new'); return undefined; }   // new requests are made under New request
       if (parts[1] === 'assays') return await renderAssays(app, params);
       if (parts[1] === 'outside') return await renderOutside(app);
-      if (parts[1] === 'assay' && parts[2] === 'new') return await renderAssayEdit(app, null);
+      if (parts[1] === 'multiplex') return await renderMultiplexPage(app, params);
+      if (parts[1] === 'assay' && parts[2] === 'new') return await renderAssayEdit(app, null, params);
       if (parts[1] === 'assay' && parts[3] === 'edit') return await renderAssayEdit(app, Number(parts[2]));
       if (parts[1] === 'assay') return await renderAssay(app, Number(parts[2]));
       return await renderIhcHome(app);

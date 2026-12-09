@@ -1,14 +1,16 @@
 // New request: approved NAS request -> request details and study -> stains and IHC -> estimate -> create, MHL numbers and labels.
-// Every new request starts in this tab, and every IHC request is ordered here (step 3, Stains and IHC); there is no
+// Every new request starts in this tab, and every IHC request is ordered here (step 3, Stains, IHC and RNAscope); there is no
 // investigator web form. A NAS request can fund several requests (a pilot and then the main study) until it is closed.
 import { $, $$, api, esc, money, fmtDate, addDays, getMeta, getPriceList, sectionName, act, pageTop, options, code128Svg, zplJar, subjectLabel, kindBadge, saveFile, toast } from '../ui.js';
 import { loadCatalog, estimateLine, summarizeEstimate } from '../lib/rules.mjs';
+import { requestStartLines } from '../lib/estimates.mjs';
 import * as ANIMALS from '../lib/animallist.mjs';
 import { writeXlsx, XLSX_TYPE } from '../lib/xlsxwrite.mjs';
 import { readSheets } from '../lib/sheets.mjs';
 import { codingBadges } from './assays.js';
+import { multiplexBuilder } from './multiplex.js';
 
-const STEPS = ['Choose NAS request', 'Request details', 'Stains and IHC', 'Estimate', 'Create and label'];
+const STEPS = ['Choose NAS request', 'Request details', 'Stains, IHC and RNAscope', 'Estimate', 'Create and label'];
 let wiz = null;
 let showClosed = false;
 
@@ -19,9 +21,76 @@ function startWizard(n, meta) {
   // From an estimate in phases, start from the first phase no request has used yet.
   const usedPhases = new Set(n.usage.requests.map((r) => r.estimatePhase).filter(Boolean));
   const phase = (n.estimatePhases || []).find((p) => !usedPhases.has(p.name))?.name || n.estimatePhases?.[0]?.name || '';
-  wiz = { step: 1, nas: n, type: n.type, n: n.n, species: n.species, priority: 'R', fixative: '10%NBF', areas: [...def.areas], lines: null, fromScope: false, phase,
+  const ph = (n.estimatePhases || []).find((p) => p.name === phase) || null;
+  // From an estimate: its number of animals for the phase sets the MHL numbers, and the stains it priced with "Add IHC and
+  // stains" fill in step 3 (they then replace that IHC order's lines rather than being counted twice).
+  wiz = { step: 1, nas: n, type: n.type, n: ph?.n || n.n, species: n.species, priority: 'R', fixative: n.fixative || '10%NBF', areas: [...def.areas], lines: null, fromScope: false, phase,
     study: { mode: n.type === 'NECRO-FULL' && !n.usage.requests.length ? 'new' : 'none', studyId: '', zap: '', title: '', acuc: '', necropsyProtocolId: firstOk(meta.protocols.necropsy), trimProtocolId: firstOk(meta.protocols.trim) },
-    ihc: blankIhc(n.type), ihcLines: [], ihcKey: '' };
+    ihc: null, ihcLines: [], ihcKey: '', ihcSource: null, nAuto: true };   // nAuto: the MHL numbers follow the phase until typed
+  fillFromEstimate(orderChoices()[0] || null);
+}
+
+// The IHC orders of the estimate behind the NAS request that this request can start from: those of the phase it starts
+// from, or of every linked phase when it starts from them all (or there is only one). Each comes with the lines the
+// estimate priced for it, which its stains replace on the estimate step.
+function orderChoices(phaseName = wiz.phase) {
+  const n = wiz.nas;
+  if (!n.scopeFromEstimate) return [];
+  const phases = n.estimatePhases || [];
+  const pick = phases.length > 1 && phaseName && phaseName !== '(type)' ? phases.filter((p) => p.name === phaseName) : phaseName === '(type)' ? [] : phases;
+  return pick.flatMap((p) => (p.ihc || []).map((o, k) => ({ phase: p.name, order: o,
+    lines: p.ihcByOrder ? p.ihcByOrder[o.id] || [] : k === 0 ? p.ihcScope || [] : [] })));   // ihcByOrder is missing on links made before it was kept
+}
+const sameChoice = (a, b) => !!a && !!b && a.phase === b.phase && a.order.id === b.order.id;
+
+// Fill step 3 from one of those orders (or with nothing, if null), and remember it. A tissue or note typed on step 3
+// stays when the order has none.
+function fillFromEstimate(choice, type = wiz.type) {
+  const was = wiz.ihc;
+  if (choice) {
+    wiz.ihc = ihcFromOrder(choice.order, type);
+    wiz.ihcSource = { ...choice, key: stainsKey(wiz.ihc) };
+  } else {
+    wiz.ihc = wiz.nas.scopeFromEstimate ? { ...blankIhc(type), he: { on: false, perBlock: 1 } } : blankIhc(type);
+    wiz.ihcSource = null;
+  }
+  if (was) { wiz.ihc.tissue ||= was.tissue || ''; wiz.ihc.notes ||= was.notes || ''; }
+  wiz.ihcLines = [];
+  wiz.ihcKey = '';
+}
+// Whether the stains on step 3 are still the ones filled in (from an order, or none). Only the stains count: typing the
+// tissue or a note does not make them "chosen by hand".
+const stainsKey = (ihc) => JSON.stringify(ihc.stains.map((x) => [x.assayId || null, x.chromogen || '', x.newAntibody?.name || '']));
+const ihcUntouched = () => (wiz.ihcSource ? stainsKey(wiz.ihc) === wiz.ihcSource.key : !wiz.ihc.stains.length);
+// An estimate order in a sentence: its tissue, or else its stains.
+const orderLabel = (o) => (o.tissue ? o.tissue : o.names?.length ? o.names.join(', ') : `${(o.stains || []).length} stain${(o.stains || []).length === 1 ? '' : 's'}`);
+
+// One IHC order of an estimate, as step 3 of New request holds it: the material, add-on or not, H&E, unstained slides
+// and scans as the estimate priced them.
+function ihcFromOrder(o, type) {
+  return { ...blankIhc(type), sampleType: o.sampleType || 'BLOCK', addOn: !!o.addOn,
+    he: { ...o.he }, unstained: { ...o.unstained }, scan: { ...o.scan }, stains: structuredClone(o.stains || []),
+    reagentAtCost: o.reagentAtCost !== false, tissue: o.tissue || '' };
+}
+
+// The number of MHL numbers a start implies: a phase's animals; for every phase, their animals together (when each
+// phase gives them); otherwise the NAS request's number. '(type)' implies nothing.
+function impliedN(phaseName = wiz.phase) {
+  const phases = wiz.nas.estimatePhases || [];
+  if (phaseName === '(type)') return null;
+  const one = phaseName ? phases.find((p) => p.name === phaseName) : null;
+  if (one) return one.n || wiz.nas.n;
+  if (phases.length > 1 && phases.every((p) => p.n > 0)) return phases.reduce((k, p) => k + p.n, 0);
+  return phases.length === 1 && phases[0].n ? phases[0].n : wiz.nas.n;
+}
+const startN = () => impliedN() || wiz.nas.n;
+
+// What the stains on step 3 cost, for the estimate step.
+async function computeIhcLines() {
+  if (!ihcChosen(wiz.ihc)) { wiz.ihcLines = []; return null; }
+  const res = await api('POST', '/api/requests/ihc-estimate', { n: wiz.n, species: wiz.species, fixative: wiz.fixative, priority: wiz.priority, ihc: ihcPayload(wiz.ihc) });
+  wiz.ihcLines = res.estimate.lines.filter((l) => l.amount != null).map((l) => ({ section: l.section, code: l.code, units: l.units }));
+  return res;
 }
 
 export async function renderIntake(app) {
@@ -69,7 +138,7 @@ async function stepNas(app, box, meta) {
       <div class="queue section">${inUse.map(card).join('')}</div></details>` : ''}
     ${shut.length ? `<div class="queue section">${shut.map(card).join('')}</div>` : ''}
     ${closed ? `<p class="small"><button class="btn small quiet" type="button" id="showclosed">${showClosed ? 'Hide' : 'Show'} ${closed} closed NAS request${closed === 1 ? '' : 's'}</button></p>` : ''}
-    <p class="note info section" style="max-width:900px">IHC, RNAscope and multiplex IF are ordered here too: start the request from its NAS request and choose the antibodies on step 3, <strong>Stains and IHC</strong>. The IHC request is then assigned and worked under <a href="#/molecular">Molecular</a>.</p>
+    <p class="note info section" style="max-width:900px">IHC, RNAscope and multiplex IF are ordered here too: start the request from its NAS request and choose the antibodies or RNAscope probes on step 3, <strong>Stains, IHC and RNAscope</strong>. The IHC request is then assigned and worked under <a href="#/molecular">Molecular</a>.</p>
     <details class="section" ${nas.length ? '' : 'open'}>
       <summary><strong>Add an approved NAS request (pilot only)</strong></summary>
       <form class="form section" id="addnas">
@@ -144,7 +213,7 @@ async function stepDetails(app, box, meta) {
       <p class="small muted" style="margin:6px 0 0">One line per animal: ID, group, sex, strain, genotype, date of birth, cage, treatment, priority and notes. Excel (.xlsx or .xls) or CSV; the investigator's own layout is fine if it has an animal ID column. The request then has one MHL number per animal, in the list's order, each with its details; the groups become the study's groups.</p>
       <div id="alpreview"></div>
     </section>
-    <div class="actions"><button class="btn quiet" type="button" id="back">Back</button><button class="btn" type="button" id="next">Continue to estimate</button></div>`;
+    <div class="actions"><button class="btn quiet" type="button" id="back">Back</button><button class="btn" type="button" id="next">Continue to stains</button></div>`;
   const showStudy = () => {
     const mode = $('input[name="smode"]:checked', box)?.value || 'none';
     $$('[data-smode]', box).forEach((el) => { el.hidden = el.dataset.smode !== mode; });
@@ -156,11 +225,17 @@ async function stepDetails(app, box, meta) {
     const typeChanged = newType !== wiz.type;
     const n = wiz.animals ? wiz.animals.length : Math.max(1, Math.min(500, parseInt($('#n').value, 10) || 1));
     if (typeChanged || n !== wiz.n) wiz.lines = null;
+    if (wiz.animals || n !== wiz.n) wiz.nAuto = false;   // set by an animal list or typed: no longer follows the phase
     wiz.areas = typeChanged ? [...meta.requestTypes[newType].areas] : $$('#areas input:checked', box).map((i) => i.value);
     Object.assign(wiz, { type: newType, n, species: $('#species').value, priority: $('#priority').value, fixative: $('#fixative').value, tissueDisp: $('#tdisp').value.trim().toUpperCase() });
     wiz.study = { mode: $('input[name="smode"]:checked', box)?.value || 'none', studyId: $('#sid').value, zap: $('#szap').value.trim(), title: $('#stitle').value.trim(), acuc: $('#sacuc').value.trim(),
       necropsyProtocolId: Number($('#sprot').value), trimProtocolId: $('#strim').value ? Number($('#strim').value) : '' };
-    if (typeChanged) { wiz.ihc = blankIhc(newType); wiz.ihcLines = []; }
+    // A new type: stains filled in from the estimate are filled in again as it priced them; stains chosen by hand stay,
+    // with where they are done (material, add-on, H&E) reset for the new type.
+    if (typeChanged) {
+      if (wiz.ihcSource && ihcUntouched()) fillFromEstimate(wiz.ihcSource, newType);
+      else { const d = blankIhc(newType); wiz.ihc = { ...wiz.ihc, sampleType: d.sampleType, addOn: d.addOn, he: d.he }; wiz.ihcLines = []; }
+    }
   };
   $('#type').addEventListener('change', () => { read(); renderIntake(app); });
   $('#species').addEventListener('change', () => { read(); renderIntake(app); });
@@ -192,7 +267,7 @@ function wireAnimalList(app, box, meta, readForm) {
     if (!src) return;
     const pick = src.candidates[src.pick] || { sheet: src.sheets[0], header: null };
     wiz.animalParse = ANIMALS.parseAnimalList(pick.sheet.grid, { header: pick.header, phi: ANIMALS.phiSpecies(formSpecies()), groups: await studyGroups(), study: studyMode() !== 'none',
-      expected: wiz.nas.n, today: meta.today, necropsy: necropsy(), date1904: !!pick.sheet.date1904 });
+      expected: startN(), today: meta.today, necropsy: necropsy(), date1904: !!pick.sheet.date1904 });
     // A list already in use follows its new check; one that now has problems is taken out of use.
     if (wiz.animals) wiz.animals = wiz.animalParse.problems.length ? null : ANIMALS.forRequest(wiz.animalParse.animals);
   };
@@ -235,7 +310,7 @@ function wireAnimalList(app, box, meta, readForm) {
       readForm();
       const hadList = !!wiz.animals;
       Object.assign(wiz, { animalSource: null, animalParse: null, animals: null, animalFile: '' });
-      if (hadList) { wiz.n = wiz.nas.n; wiz.lines = null; }   // back to the NAS request's number
+      if (hadList) { wiz.n = startN(); wiz.nAuto = true; wiz.lines = null; }   // back to the phase's (or NAS request's) number
       renderIntake(app);
     });
     $('#alsheet')?.addEventListener('change', async (e) => { wiz.animalSource.pick = Number(e.target.value); wiz.animals = null; await parse(); draw(); });
@@ -248,7 +323,7 @@ function wireAnimalList(app, box, meta, readForm) {
       if (f.size > 10 * 1024 * 1024) throw new Error('That file is larger than 10 MB; an animal list should be much smaller.');
       const { sheets } = await readSheets(new Uint8Array(await f.arrayBuffer()), f.name, { fillMerged: true });
       readForm();
-      if (wiz.animals) { wiz.n = wiz.nas.n; wiz.lines = null; }
+      if (wiz.animals) { wiz.n = startN(); wiz.nAuto = true; wiz.lines = null; }
       Object.assign(wiz, { animals: null, animalFile: '' });
       wiz.animalSource = { fileName: f.name, sheets, candidates: ANIMALS.sheetCandidates(sheets), pick: 0 };
       await parse();
@@ -276,7 +351,7 @@ function wireAnimalList(app, box, meta, readForm) {
 function blankIhc(type) {
   const molec = type === 'MOLEC';
   return { tissue: '', sampleType: molec ? 'FIXED' : 'BLOCK', addOn: !molec, he: { on: molec, perBlock: 1 }, unstained: { on: false, perBlock: 1 },
-    scan: { x20: false, x40: false }, stains: [], notes: '' };
+    scan: { x20: false, x40: false }, stains: [], notes: '', reagentAtCost: true };
 }
 const ihcChosen = (ihc) => ihc.stains.length > 0 || (ihc.addOn ? false : ihc.he.on) || ihc.unstained.on;
 const ihcPayload = (ihc) => ({ ...ihc, he: ihc.addOn ? { on: false, perBlock: 1 } : ihc.he, stains: ihc.stains.map(({ view, ...s }) => s) });
@@ -290,6 +365,19 @@ function antibodyLine(a) {
 
 async function stepIhc(app, box, meta) {
   const ihc = wiz.ihc;
+  // The estimate's IHC orders this request can start from; with more than one, staff choose which goes to the bench.
+  const choices = orderChoices();
+  const names = new Map();
+  if (choices.length > 1) {
+    await Promise.all([...new Set(choices.flatMap((c) => (c.order.stains || []).map((x) => x.assayId).filter(Boolean)))].map(async (id) => {
+      try { names.set(id, (await api('GET', `/api/ihc/assays/${id}`)).assay.name); } catch { names.set(id, `#${id}`); }
+    }));
+  }
+  const choiceLabel = (c) => `${c.order.tissue ? `${c.order.tissue}: ` : ''}${(c.order.stains || []).map((x) => (x.assayId ? names.get(x.assayId) : x.newAntibody?.name) || 'a stain').join(', ') || 'no stains'}${c.order.blocks ? ` on ${c.order.blocks} blocks` : ''}${(wiz.nas.estimatePhases || []).length > 1 ? ` (${c.phase})` : ''}`;
+  const byType = wiz.phase === '(type)';
+  const src = wiz.ihcSource;
+  // Stains filled in from an estimate arrive without their catalog details; fetch them to show.
+  await Promise.all(ihc.stains.filter((x) => x.assayId && !x.view).map(async (x) => { try { x.view = (await api('GET', `/api/ihc/assays/${x.assayId}`)).assay; } catch { x.view = { name: `#${x.assayId}`, kind: 'IHC' }; } }));
   const molec = wiz.type === 'MOLEC';
   const species = { MOUSE: 'Mouse', RAT: 'Rat', HUMAN: 'Human', PDX: 'PDX', ORGANOID: 'Organoid' }[wiz.species] || 'Other';
   const fixative = { '10%NBF': '10% NBF', '4%PFA': '4% PFA', FRESH: 'Fresh frozen (OCT)' }[wiz.fixative] || 'Other';
@@ -298,6 +386,12 @@ async function stepIhc(app, box, meta) {
     <p class="muted">${molec ? 'Choose the antibodies, probes or panels for this request from the MHL IHC catalog, with what is done on each block.'
       : 'Optional. Add IHC or special stains on the blocks this request makes; leave it empty if none are needed. These slides are estimated as extra sections from the same blocks.'}
       Each of the ${wiz.n} MHL numbers gets every stain chosen here; the IHC team can adjust it per block on the worksheet.</p>
+    ${src ? `<div class="note info">${ihcUntouched() ? 'Filled in from' : `In place of the IHC order (${esc(orderLabel(src.order))}) on`} estimate ${esc(wiz.nas.estimateLabel || '')}${(wiz.nas.estimatePhases || []).length > 1 ? ` (phase “${esc(src.phase)}”)` : ''}.
+      ${byType ? 'The estimate step starts from the usual lines for the request type, so these stains are added to them.' : 'On the estimate step these stains take the place of the lines the estimate priced for that order, so nothing is counted twice; change them here if the work has changed.'}
+      ${ihcUntouched() ? '' : ' <button class="btn small quiet" type="button" id="irefill">Use the estimate\'s stains again</button>'}${src.order.blocks && src.order.blocks !== wiz.n ? ` The estimate priced them on ${src.order.blocks} blocks; this request stains one block per MHL number (${wiz.n}).` : ''}
+      ${choices.length > 1 ? `<div class="row" style="margin-top:6px"><label for="iorder" class="small">The estimate has ${choices.length} IHC orders; a request sends one to the bench:</label>
+        <select id="iorder" class="inp" style="width:auto;max-width:100%">${options(choices.map((c, i) => [i, choiceLabel(c)]), Math.max(0, choices.findIndex((c) => sameChoice(c, src))))}</select></div>
+        <p class="small" style="margin:4px 0 0">The others stay on the estimate step as the estimate priced them; choose one here instead if it is the one to stain.</p>` : ''}</div>` : ''}
     <div class="split wide-left">
       <div>
         <form class="form" id="ihcform" onsubmit="return false">
@@ -306,10 +400,11 @@ async function stepIhc(app, box, meta) {
             <div class="field"><label><input type="checkbox" id="ihe" ${ihc.he.on ? 'checked' : ''}> H&E slides per block</label><input id="ihen" type="number" min="1" max="10" value="${ihc.he.perBlock}" aria-label="H&E slides per block"></div>` : ''}
           <div class="field"><label><input type="checkbox" id="iun" ${ihc.unstained.on ? 'checked' : ''}> Unstained slides per block</label><input id="iunn" type="number" min="1" max="20" value="${ihc.unstained.perBlock}" aria-label="Unstained slides per block"></div>
           <div class="field"><span class="lbl">Scan the stained slides</span><div class="checks"><label><input type="checkbox" id="ix20" ${ihc.scan.x20 ? 'checked' : ''}> 20x</label><label><input type="checkbox" id="ix40" ${ihc.scan.x40 ? 'checked' : ''}> 40x</label></div></div>
+          <div class="field full"><label><input type="checkbox" id="ireag" ${ihc.reagentAtCost !== false ? 'checked' : ''}> Charge antibodies at cost (${esc(meta.ihc.reagentCode)}): ${meta.ihc.perSlideUl} µL a slide at the catalog dilution × the cost per µL on the price sheet</label></div>
         </form>
         <datalist id="iorgans">${meta.pathology.organs.map((o) => `<option value="${esc(o)}">`).join('')}</datalist>
-        <h3 class="section">Find an antibody</h3>
-        <div class="picker" style="max-width:none;margin-top:0"><input id="ifind" placeholder="Target, clone or catalog number, e.g. CD8, F4/80, RAM34, ab101500" autocomplete="off" aria-label="Search the IHC catalog"></div>
+        <h3 class="section">Find an antibody or RNAscope probe</h3>
+        <div class="picker" style="max-width:none;margin-top:0"><input id="ifind" placeholder="Target, clone, probe or catalog number, e.g. CD8, F4/80, RAM34, ab101500, RNAscope Mm-Cd8a" autocomplete="off" aria-label="Search the IHC catalog"></div>
         <p class="small muted">Protocols validated for ${esc(species.toLowerCase())} tissue in ${esc(fixative)} come first. Clone and host come from the catalog text and may be missing; the assay page has the full protocol.</p>
         <div id="ifound" aria-live="polite"></div>
         <details class="section"><summary><strong>The antibody is not in the catalog</strong></summary>
@@ -327,11 +422,13 @@ async function stepIhc(app, box, meta) {
       <div>
         <h3>Stains on each block</h3>
         <div id="ichosen"></div>
+        <p class="small" style="margin:6px 0 0"><button class="btn small quiet" type="button" id="imx">Build a multiplex…</button> <span class="muted">Combine the antibodies and RNAscope probes chosen into one stain on one slide.</span></p>
         <h3 class="section">What this adds to the estimate</h3>
         <div id="iest"><p class="small muted">Nothing yet.</p></div>
         <div class="field section"><label for="inotes">Notes for the IHC team</label><textarea id="inotes" maxlength="2000">${esc(ihc.notes)}</textarea></div>
       </div>
     </div>
+    <div id="imxbox" class="section"></div>
     <div class="actions"><button class="btn quiet" type="button" id="back">Back</button>${ihcChosen(ihc) ? '' : '<button class="btn quiet" type="button" id="skip">No stains</button>'}<button class="btn" type="button" id="next">Continue to estimate</button></div>`;
 
   const read = () => {
@@ -339,14 +436,14 @@ async function stepIhc(app, box, meta) {
     if (molec) { ihc.sampleType = $('#itype').value; ihc.he = { on: $('#ihe').checked, perBlock: Math.max(1, Math.min(10, parseInt($('#ihen').value, 10) || 1)) }; }
     ihc.unstained = { on: $('#iun').checked, perBlock: Math.max(1, Math.min(20, parseInt($('#iunn').value, 10) || 1)) };
     ihc.scan = { x20: $('#ix20').checked, x40: $('#ix40').checked };
+    ihc.reagentAtCost = $('#ireag').checked;
     ihc.notes = $('#inotes').value.trim();
   };
   const refreshEstimate = async () => {
     read();
-    if (!ihcChosen(ihc)) { wiz.ihcLines = []; $('#iest').innerHTML = '<p class="small muted">Nothing yet.</p>'; return; }
-    const res = await api('POST', '/api/requests/ihc-estimate', { n: wiz.n, species: wiz.species, fixative: wiz.fixative, priority: wiz.priority, ihc: ihcPayload(ihc) });
-    wiz.ihcLines = res.estimate.lines.filter((l) => l.amount != null).map((l) => ({ section: l.section, code: l.code, units: l.units }));
-    $('#iest').innerHTML = `<table class="t"><tbody>${res.estimate.lines.map((l) => `<tr><td class="code">${esc(l.code)}</td><td>${esc(l.description)}</td><td class="n">${l.units}</td><td class="n">${l.amount == null ? '<span class="badge warn">not priced</span>' : money(l.amount)}</td></tr>`).join('')}
+    const res = await computeIhcLines();
+    if (!res) { $('#iest').innerHTML = '<p class="small muted">Nothing yet.</p>'; return; }
+    $('#iest').innerHTML = `<table class="t"><tbody>${res.estimate.lines.map((l) => `<tr><td class="code">${esc(l.code)}</td><td>${esc(l.description)}${l.note ? `<br><span class="small muted">${esc(l.note)}</span>` : ''}</td><td class="n">${l.units}</td><td class="n">${l.amount == null ? '<span class="badge warn">not priced</span>' : money(l.amount)}</td></tr>`).join('')}
       <tr class="total"><td colspan="3">IHC and stains</td><td class="n">${money(res.estimate.total)}</td></tr></tbody></table>
       ${res.estimate.assumptions.map((x) => `<p class="small muted">${esc(x)}</p>`).join('')}
       ${res.warnings.map((x) => `<p class="note">${esc(x)}</p>`).join('')}`;
@@ -387,6 +484,17 @@ async function stepIhc(app, box, meta) {
   let t = null;
   $('#ifind').addEventListener('input', () => { clearTimeout(t); t = setTimeout(search, 150); });
   $$('#ihcform input, #ihcform select', box).forEach((el) => el.addEventListener('change', () => { refreshEstimate(); if (el.id === 'itype') search(); }));
+  $('#imx').addEventListener('click', () => {
+    const picked = ihc.stains.filter((x) => x.assayId && x.view && !(x.view.plex > 1) && !x.view.components).map((x) => x.view);
+    multiplexBuilder($('#imxbox'), { meta, picked, fit: { species, fixative, types: molec ? ihc.sampleType : 'BLOCK' }, askReplace: true,
+      onCancel: () => { $('#imxbox').innerHTML = ''; },
+      onCreated: (a, { replace, componentIds }) => {
+        if (replace) ihc.stains = ihc.stains.filter((x) => !componentIds.includes(x.assayId));
+        if (!ihc.stains.some((x) => x.assayId === a.id)) ihc.stains.push({ assayId: a.id, chromogen: a.chromogen === 'Red' ? 'Red' : 'DAB', view: a });
+        $('#imxbox').innerHTML = ''; drawChosen(); search(); refreshEstimate();
+      } });
+    $('#imxbox').scrollIntoView({ block: 'start' });
+  });
   $('#inew').addEventListener('submit', (e) => {
     e.preventDefault();
     const clone = $('#inl').value.trim();
@@ -395,8 +503,21 @@ async function stepIhc(app, box, meta) {
     e.target.reset(); drawChosen(); refreshEstimate();
   });
   const leave = (to) => { read(); const key = JSON.stringify(ihcPayload(ihc)); if (key !== wiz.ihcKey) { wiz.ihcKey = key; wiz.lines = null; } wiz.step = to; renderIntake(app); };
+  $('#irefill')?.addEventListener('click', () => {
+    if (!window.confirm('Replace the stains on this step with those the estimate priced?')) return;
+    read(); fillFromEstimate(wiz.ihcSource); wiz.lines = null; renderIntake(app);
+  });
+  $('#iorder')?.addEventListener('change', (e) => {
+    read();
+    const c = choices[Number(e.target.value)];
+    if (!ihcUntouched() && !window.confirm('Replace the stains on this step with that IHC order\'s?')) { e.target.value = String(Math.max(0, choices.findIndex((x) => sameChoice(x, wiz.ihcSource)))); return; }
+    fillFromEstimate(c); wiz.lines = null; renderIntake(app);
+  });
   $('#back').addEventListener('click', () => leave(1));
-  $('#skip')?.addEventListener('click', () => { wiz.ihc = blankIhc(wiz.type); wiz.ihc.he.on = false; wiz.ihcLines = []; leave(3); });
+  $('#skip')?.addEventListener('click', () => {
+    wiz.ihc = { ...blankIhc(wiz.type), he: { on: false, perBlock: 1 } }; wiz.ihcLines = [];
+    wiz.ihcKey = JSON.stringify(ihcPayload(wiz.ihc)); wiz.lines = null; wiz.step = 3; renderIntake(app);
+  });
   $('#next').addEventListener('click', async (e) => { e.currentTarget.disabled = true; await refreshEstimate(); leave(3); });
   drawChosen();
   search();
@@ -422,17 +543,23 @@ async function stepEstimate(app, box, meta) {
     const base = phase ? phase.scope.map(([section, code, units]) => ({ section, code, units }))
       : useScope ? wiz.nas.scope.map(([section, code, units]) => ({ section, code, units }))
       : meta.requestTypes[wiz.type].plan.map(([section, code, per]) => ({ section, code, units: per * wiz.n }));
-    // Stains chosen in the previous step: for an IHC request they replace the generic plan; otherwise they are added.
+    // Stains chosen in the previous step. From an estimate, they take the place of the lines the estimate's "Add IHC and
+    // stains" made (which step 3 started from), and every other estimate line stays. Otherwise, for an IHC request they
+    // replace the suggested lines, and for other requests they are added.
     const ihcLines = ihcChosen(wiz.ihc) ? wiz.ihcLines : [];
-    const usedBase = !(wiz.type === 'MOLEC' && ihcLines.length);
-    if (!usedBase) wiz.fromScope = false;   // the stains replace the suggested lines, so no phase or scope was used
+    const fromEstimate = !!wiz.nas.scopeFromEstimate && (!!phase || !!useScope);
+    // The estimate's IHC orders in the lines started from, and the one step 3 holds (filled from it, or chosen instead of
+    // it): only that order's lines are replaced; the others stay as the estimate priced them.
+    const covered = fromEstimate ? orderChoices(phase ? phase.name : '') : [];
+    const src = covered.find((c) => sameChoice(c, wiz.ihcSource)) || null;
+    const start = requestStartLines({ base, estimateIhc: src ? src.lines : [], stainLines: ihcLines, fromEstimate, ihcRequest: wiz.type === 'MOLEC' });
+    wiz.replacedIhc = start.replacedIhc;
+    wiz.replacedLike = start.replacedLike;
+    wiz.keptOrders = covered.filter((c) => !sameChoice(c, src) && c.lines.length);
+    wiz.replacedScope = start.replacedBase && useScope ? base : null;
+    if (!start.usedBase) wiz.fromScope = false;   // the stains replace the suggested lines, so no phase or scope was used
     else if (wiz.fromScope === true && phases.length === 1 && wiz.nas.scopeFromEstimate) { wiz.fromScope = 'phase'; wiz.phase = phases[0].name; }
-    const merged = (usedBase ? base : []).map((l) => ({ ...l }));
-    for (const l of ihcLines) {
-      const same = merged.find((m) => m.code === l.code && m.section === l.section);
-      if (same) same.units += l.units; else merged.push({ ...l });
-    }
-    wiz.lines = merged;
+    wiz.lines = start.lines;
   }
   const draw = () => {
     const lines = []; const problems = [];
@@ -473,6 +600,13 @@ async function stepEstimate(app, box, meta) {
           </div>
           ${problems.length ? `<p class="note">${problems.map(esc).join('<br>')}</p>` : ''}
           ${(() => { const left = wiz.fromScope === 'phase' ? phases.find((p) => p.name === wiz.phase)?.leftOut || [] : wiz.nas.scopeLeftOut || []; return left.length ? `<p class="note">Estimate ${esc(wiz.nas.estimateLabel)} also had work that cannot be charged with a priced code, so it is not above: ${left.map(esc).join('; ')}. Add it with a code (for example labor, HP009002, or a custom stain, HP005007) if it is still wanted.</p>` : ''; })()}
+          ${(() => { const opt = wiz.fromScope === 'phase' ? phases.find((p) => p.name === wiz.phase)?.optional || [] : wiz.fromScope ? wiz.nas.scopeOptional || [] : []; return opt.length ? `<p class="note info">Optional on estimate ${esc(wiz.nas.estimateLabel)}, so not included: ${opt.map(esc).join('; ')}. Add the code if the investigator wants it.</p>` : ''; })()}
+          ${wiz.replacedIhc ? `<p class="small muted">The estimate's IHC lines for ${esc(wiz.ihcSource?.order ? orderLabel(wiz.ihcSource.order) : 'the stains')} (${wiz.replacedIhc.map(([, code, units]) => `${esc(code)} × ${units}`).join(', ')}) ${ihcChosen(wiz.ihc) ? 'are replaced by the stains chosen on step 3' : 'are left out: no stains were chosen on step 3'}.${ihcChosen(wiz.ihc) && wiz.ihcSource?.order?.blocks && wiz.ihcSource.order.blocks !== wiz.n ? ` The estimate priced them on ${wiz.ihcSource.order.blocks} blocks; this request stains one block per MHL number (${wiz.n}), so they come to ${wiz.ihcSource.order.blocks < wiz.n ? 'more' : 'less'} than the estimate. Change the units here, or the blocks on the IHC worksheet, if not every MHL number is stained.` : ''}</p>` : ''}
+          ${wiz.replacedLike ? `<p class="note">The estimate did not record which of its lines were for stains, so the stains chosen on step 3 take the place of what it has of the same codes (${wiz.replacedLike.map(([, code, units]) => `${esc(code)} × ${units}`).join(', ')}). Add back any that was for other work.</p>` : ''}
+          ${wiz.keptOrders?.length ? `<p class="note info">Kept as the estimate priced them: ${wiz.keptOrders.map((c) => `the IHC order ${esc(orderLabel(c.order))}${phases.length > 1 ? ` (phase “${esc(c.phase)}”)` : ''}`).join('; ')}. A request sends one IHC order to the bench, chosen on step 3, so ${wiz.keptOrders.length === 1 ? 'this one is' : 'these are'} not on this request's IHC worksheet. To stain ${wiz.keptOrders.length === 1 ? 'it' : 'them'} too, remove ${wiz.keptOrders.length === 1 ? 'its' : 'their'} lines here and order ${wiz.keptOrders.length === 1 ? 'it' : 'them'} as another request from this NAS request (type IHC, starting from the usual lines for the type), so ${wiz.keptOrders.length === 1 ? 'it is' : 'they are'} counted once.</p>` : ''}
+          ${wiz.stepNotice ? `<p class="note info">${esc(wiz.stepNotice)}</p>` : ''}
+          ${wiz.replacedScope ? `<p class="small muted">The NAS request's scope (${wiz.replacedScope.map((l) => `${esc(l.code)} × ${l.units}`).join(', ')}) is replaced by the lines for the stains chosen on step 3. Add back any that are still wanted.</p>` : ''}
+          ${(() => { const p = wiz.fromScope === 'phase' ? phases.find((x) => x.name === wiz.phase) : null; return p?.n && p.n !== wiz.n ? `<p class="note">Phase “${esc(p.name)}” is for ${p.n} animals or samples; this request has ${wiz.n} MHL numbers (step 2).</p>` : ''; })()}
         </div>
         <div>
           <h2>Against the NAS authorization</h2>
@@ -491,7 +625,38 @@ async function stepEstimate(app, box, meta) {
         </div>
       </div>
       <div class="actions"><button class="btn quiet" type="button" id="back">Back</button><button class="btn" type="button" id="next" ${ok.length ? '' : 'disabled'}>Continue</button></div>`;
-    $('#phasepick')?.addEventListener('change', (e) => { wiz.phase = e.target.value === '(scope)' ? '' : e.target.value; wiz.lines = null; stepEstimate(app, box, meta); });
+    $('#phasepick')?.addEventListener('change', async (e) => {
+      const val = e.target.value;
+      const next = val === '(scope)' ? '' : val;
+      wiz.stepNotice = '';
+      // The MHL numbers follow the phase (8 for a pilot, 32 for the main study) unless an animal list or a number typed
+      // on step 2 set them.
+      const notes = [];
+      let recompute = false;
+      const nNext = impliedN(next);
+      if (!wiz.animals && wiz.nAuto && nNext && nNext !== wiz.n) {
+        wiz.n = nNext; recompute = true;
+        notes.push(`This request now has ${nNext} MHL numbers, as ${val === '(scope)' ? 'the estimate\'s phases together' : `phase “${val}”`} has (step 2).`);
+      }
+      // Starting from another phase (or all of them): step 3 follows, so its stains replace that phase's IHC order.
+      if (val !== '(type)') {
+        const choices = orderChoices(next);
+        if (!choices.some((c) => sameChoice(c, wiz.ihcSource))) {
+          const fresh = choices[0] || null;
+          const where = val === '(scope)' ? 'the estimate' : `phase “${val}”`;
+          if (fresh || wiz.ihcSource) {
+            if (ihcUntouched() || window.confirm(`Step 3 has stains chosen by hand. Replace them with the stains ${where} priced${fresh ? '' : ' (none)'}?\n\nCancel keeps your stains${fresh ? `; they then take the place of the IHC lines ${where} priced` : ''}.`)) {
+              fillFromEstimate(fresh);
+              notes.push(fresh ? `Step 3 now has the stains ${where} priced (${orderLabel(fresh.order)}); go back to change them.` : `Step 3 now has no stains: ${where} priced none.`);
+            } else wiz.ihcSource = fresh ? { ...fresh, key: '' } : null;
+            recompute = true;
+          }
+        }
+      }
+      if (recompute) { await computeIhcLines(); wiz.ihcKey = JSON.stringify(ihcPayload(wiz.ihc)); }
+      wiz.stepNotice = notes.join(' ');
+      wiz.phase = next; wiz.lines = null; stepEstimate(app, box, meta);
+    });
     $$('input.units', box).forEach((inp) => inp.addEventListener('change', () => {
       const v = Math.round(parseFloat(inp.value) * 100) / 100;
       if (v > 0) wiz.lines[Number(inp.dataset.i)].units = v;
@@ -512,8 +677,8 @@ async function stepEstimate(app, box, meta) {
         draw(); $('#add').focus();
       }));
     });
-    $('#back').addEventListener('click', () => { wiz.step = 2; renderIntake(app); });
-    $('#next').addEventListener('click', () => { wiz.step = 4; renderIntake(app); });
+    $('#back').addEventListener('click', () => { wiz.stepNotice = ''; wiz.step = 2; renderIntake(app); });
+    $('#next').addEventListener('click', () => { wiz.stepNotice = ''; wiz.step = 4; renderIntake(app); });
   };
   draw();
 }
@@ -532,7 +697,7 @@ async function stepReview(app, box, meta) {
           <dt>Type</dt><dd>${esc(def.name)}${wiz.priority === 'S' ? ', STAT' : ''}</dd>
           <dt>MHL numbers</dt><dd>${wiz.n}${wiz.animals ? ` <span class="muted">from the animal list ${esc(wiz.animalFile)}${(() => { const g = ANIMALS.groupsFromAnimals(wiz.animals); return g.length ? `: ${g.map((x) => esc(x.code)).join(', ')}` : ''; })()}</span>` : ''}</dd>
           <dt>Study</dt><dd>${s.mode === 'none' ? 'None' : s.mode === 'new' ? `New: ${esc(s.zap || 'next ZAP#')} ${esc(s.title)}` : 'Existing study'}</dd>
-          <dt>Stains and IHC</dt><dd>${ihcChosen(wiz.ihc) ? esc([...wiz.ihc.stains.map((x) => (x.view ? `${x.view.name}${x.view.antibody?.clone ? ` (${x.view.antibody.clone})` : ''}` : x.newAntibody.name)),
+          <dt>Stains, IHC and RNAscope</dt><dd>${ihcChosen(wiz.ihc) ? esc([...wiz.ihc.stains.map((x) => (x.view ? `${x.view.name}${x.view.antibody?.clone ? ` (${x.view.antibody.clone})` : ''}` : x.newAntibody.name)),
     !wiz.ihc.addOn && wiz.ihc.he.on ? `H&E x${wiz.ihc.he.perBlock}` : '', wiz.ihc.unstained.on ? `unstained x${wiz.ihc.unstained.perBlock}` : ''].filter(Boolean).join(', ')) + ' on each block' : 'None'}</dd>
           <dt>Estimate</dt><dd>${money(wiz.total)} of ${money(wiz.nas.authorized)} authorized</dd>
         </dl>

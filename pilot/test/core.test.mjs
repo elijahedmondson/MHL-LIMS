@@ -241,6 +241,6 @@ test('reset restores fresh test data and keeps initials', () => {
   state.requests.pop();
   ok('POST', '/api/reset', {});
   assert.equal(state.requests.length, 10);
-  assert.equal(state.assays.length, ihcCatalog.assays.length);
+  assert.equal(state.assays.filter((a) => !/^RNAscope /.test(a.name)).length, ihcCatalog.assays.length, 'the catalog, plus the example RNAscope probes');
   assert.equal(state.settings.initials, 'ZZ');
 });

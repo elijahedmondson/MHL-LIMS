@@ -246,7 +246,7 @@ test('saved data from version 7 upgrades: assays get the new fields, and nothing
   old.version = 7;
   const fields = old.assays.map((a) => IHC.ASSAY_FIELDS.map(([k]) => a[k]).join('|'));
   createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
-  assert.equal(old.version, 10);   // versions 9 (outside sources) and 10 run after it
+  assert.equal(old.version, 11);   // versions 9 (outside sources), 10 and 11 run after it
   assert.ok(old.assays.every((a) => a.visibility === 'Public' && a.preferred === false && a.result === '' && a.clone === '' && a.platformSet === ''));
   assert.deepEqual(old.assays.map((a) => IHC.ASSAY_FIELDS.map(([k]) => a[k]).join('|')), fields);
   assert.equal(upgradeToV8(old), false);
