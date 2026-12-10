@@ -144,8 +144,9 @@ async function readInstrumentFolders() {
   return { files };
 }
 
-// Reads the scanners' output folders (set on the WSI page): registers every slide image not seen before, reading only
-// its header. Images are never moved or copied. Files changed in the last two minutes may still be being written.
+// Reads the scanners' output folders (set on the WSI page): imports the data of every slide image not seen before,
+// reading only its header. Images are never moved, copied or changed. Files changed in the last two minutes may still
+// be being written.
 async function readScannerFolders() {
   const known = new Set(core.handle('GET', '/api/wsi/known').json.keys);
   const report = [];
@@ -188,7 +189,7 @@ async function readScannerFolders() {
     }
     // An Aperio FL channel .svs listed by an .afi is part of that image, not an image of its own.
     const list = files.filter((f) => !referenced.has(f.path.toLowerCase()));
-    const res = list.length ? core.handle('POST', '/api/wsi/register', {}, { source: 'server', label: `${scanner.name} folder`, scannerId: scanner.id, files: list }) : null;
+    const res = list.length ? core.handle('POST', '/api/wsi/import', {}, { source: 'server', label: `${scanner.name} folder`, scannerId: scanner.id, files: list }) : null;
     report.push({ scanner: scanner.name, ...(res ? (res.status === 200 ? res.json : { error: res.json.error }) : { imported: 0 }), recent, errors });
   }
   return { scanners: report };

@@ -37,7 +37,7 @@ export function addDays(iso, days) {
 
 export function emptyState(today) {
   return {
-    version: 11,
+    version: 12,
     createdOn: today,
     settings: { initials: '', pricingFrom: '2026-01-01', instrumentFolders: { chemistry: '', hematology: '' } },
     counters: {},
@@ -61,6 +61,30 @@ export function emptyState(today) {
 export const newOutside = () => ({ hpa: { version: '', summary: null, tissue: null, genes: {}, tissueByGene: {} }, registry: { import: null, rows: [] } });
 
 const newWsi = () => ({ scanners: WSIX.SCANNERS.map((s) => ({ ...s, status: 'Available', folder: '', serials: [], notes: '' })), images: [], runs: [] });
+
+// Data saved before version 12: whole-slide images are imported, not registered and reviewed. The review step (pass,
+// or send for rescanning) is gone, so every image on an MHL number is simply MATCHED; scan charges already created by
+// a pass stay on the request (the image keeps chargeId), and the review is still in each image's history.
+export function upgradeToV12(state, now = null) {
+  if (state.version >= 12) return false;
+  const subjects = new Set((state.subjects || []).map((s) => s.id));
+  for (const x of state.wsi?.images || []) {
+    x.removed ??= null;
+    x.history ||= [];
+    if (x.subjectId != null && !subjects.has(x.subjectId)) x.subjectId = null;
+    // An image sent for rescanning was not a usable scan: it is taken out of the lists (and the scan counts), with
+    // the reason, and can be restored.
+    if (x.status === 'RESCAN') {
+      const at = x.qc?.at || (now ? now() : '');
+      x.removed = { by: x.qc?.by || 'UPGRADE', at, reason: `Sent for rescanning before version 12${x.qc?.reasons?.length ? ` (${x.qc.reasons.join(', ')})` : ''}`, was: x.subjectId ? 'MATCHED' : 'UNMATCHED' };
+      x.status = 'REMOVED';
+      x.history.push({ at, by: 'UPGRADE', action: 'Removed from the lists: it had been sent for rescanning, and the review step is gone. Restore it if it should count.' });
+    } else if (x.status !== 'REMOVED') x.status = x.subjectId ? 'MATCHED' : 'UNMATCHED';
+    delete x.qc;
+  }
+  state.version = 12;
+  return true;
+}
 
 // Data saved before version 11: assays can carry a cost per µL and location typed by hand (stockSet), and the
 // multiplex fields (components, dyes, probes and antibodies); antibody price sheets are imported into antibodyStock
@@ -265,6 +289,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   if (upgradeToV9(state)) commit();
   if (upgradeToV10(state, () => clock.now())) commit();
   if (upgradeToV11(state)) commit();
+  if (upgradeToV12(state, () => clock.now())) commit();
 
   function audit(action, entity, entityId, detail = '', who = null) {
     state.audit.push({ id: nextId(), at: clock.now(), by: who || by(), action, entity, entityId, detail });
@@ -421,8 +446,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
           sendCt: state.sendCt ? { fileName: state.sendCt.fileName, importedAt: state.sendCt.importedAt } : null },
       },
       wsi: {
-        scanners: state.wsi.scanners.map((x) => ({ id: x.id, name: x.name, modes: x.modes, mags: x.mags, status: x.status })), rescanReasons: WSIX.RESCAN_REASONS,
-        toReview: state.wsi.images.filter((x) => x.status === 'TO_REVIEW' || x.status === 'UNMATCHED').length,
+        scanners: state.wsi.scanners.map((x) => ({ id: x.id, name: x.name, modes: x.modes, mags: x.mags, status: x.status })),
+        unmatched: state.wsi.images.filter((x) => x.status === 'UNMATCHED').length,
       },
       bloodwork: {
         instruments: BW.INSTRUMENTS, chemistry: BW.CHEMISTRY, hematology: BW.HEMATOLOGY, specimens: BW.CYTOLOGY_SPECIMENS, stains: BW.CYTOLOGY_STAINS,
@@ -489,7 +514,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       events: state.events.filter((e) => e.requestId === r.id).slice(-60).reverse()
         .map((e) => ({ ...e, phl: state.subjects.find((s) => s.id === e.subjectId)?.phl })),
       audit: state.audit.filter((a) => a.entity === 'request' && a.entityId === r.id).slice(-30).reverse(),
-      images: state.wsi.images.filter((x) => subjects.some((s) => s.id === x.subjectId)).map(imageSummary),
+      images: state.wsi.images.filter((x) => x.status === 'MATCHED' && subjects.some((s) => s.id === x.subjectId)).sort((a, b) => (a.scannedOn || '').localeCompare(b.scannedOn || '') || a.id - b.id).map(imageSummary),
+      scanSummary: scanSummary(r, subjects),
       xeniumRuns: state.xenium.runs.filter((x) => x.slides.some((sl) => sl.sections.some((sec) => subjects.some((s) => s.id === sec.subjectId)))).map(runSummary),
       bloodwork: {
         results: state.bloodwork.results.filter((x) => subjects.some((s) => s.id === x.subjectId)).map(resultSummary),
@@ -3938,25 +3964,28 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   }
 
   // ---------- whole-slide imaging ----------
-  // Images are registered from what the scanners write (file headers read in the browser or by the server), matched to
-  // MHL numbers by barcode or file name, reviewed (pass, or rescan with a reason), and a pass creates the scan charge.
+  // The LIMS imports what the scanners write about each image: the file's header (read in the browser or by the server,
+  // never the pixels) and where the file is. Images are never copied, moved, renamed or uploaded, and there is no review
+  // step: each image is matched to its MHL number by the slide label's barcode (or the file name) and listed with the
+  // slide. Scan charges are entered on the request's Charges tab; its Slide images tab compares them with the images.
   const WSI = () => state.wsi;
   const getImage = (id) => WSI().images.find((x) => x.id === Number(id)) || (() => { throw new HttpError(404, 'Slide image not found.'); })();
   const getScanner = (id) => WSI().scanners.find((x) => x.id === id) || null;
   const scannerName = (id) => getScanner(id)?.name || id;
   const SCANNER_STATUS = ['Available', 'In use', 'Maintenance', 'Out of service'];
-
-  // A slide sent for rescanning is settled once a later image of the same block and slide has been registered.
-  const openRescans = (subjectId) => WSI().images.filter((r) => r.subjectId === subjectId && r.status === 'RESCAN'
-    && !WSI().images.some((y) => y.id > r.id && y.subjectId === subjectId && y.block === r.block && y.slide === r.slide && ['PASSED', 'TO_REVIEW'].includes(y.status)));
+  const SCAN_CODES = ['HP001006', 'HP001007', 'HP001009'];
+  const liveImages = () => WSI().images.filter((x) => x.status !== 'REMOVED');
+  const imagesOfSubject = (subjectId) => WSI().images.filter((x) => x.subjectId === subjectId && x.status === 'MATCHED');
+  const scanStamp = (x) => `${x.scannedOn || ''} ${x.scannedAt || ''}`;
 
   function imageSummary(x) {
     const subject = x.subjectId ? state.subjects.find((s) => s.id === x.subjectId) : null;
     const req = subject ? requestOf(subject) : null;
-    return { id: x.id, fileName: x.fileName, format: x.format, scannerId: x.scannerId, scannerName: scannerName(x.scannerId), scannerStated: x.scannerStated,
+    return { id: x.id, fileName: x.fileName, path: x.path, format: x.format, scannerId: x.scannerId, scannerName: scannerName(x.scannerId), scannerStated: x.scannerStated,
       subjectId: subject?.id || null, phl: subject?.phl || null, label: subject?.label || '', requestId: req?.id || null, requestNumber: req?.number || null,
-      zap: req ? studyOf(req)?.zap || null : null, block: x.block, slide: x.slide, stain: x.stain, mag: x.mag, channels: x.channels.length,
-      scannedOn: x.scannedOn, scannedAt: x.scannedAt, status: x.status, reasons: x.qc?.reasons || [], idText: x.idText, idFrom: x.idFrom, sizeBytes: x.sizeBytes };
+      zap: req ? studyOf(req)?.zap || null : null, block: x.block, slide: x.slide, stain: x.stain, mag: x.mag, channels: x.channels.length, barcode: x.barcode,
+      scannedOn: x.scannedOn, scannedAt: x.scannedAt, status: x.status, idText: x.idText, idFrom: x.idFrom, sizeBytes: x.sizeBytes, link: x.link || '',
+      scanCode: WSIX.scanCharge(x.scannerId, x).code };
   }
 
   function scanQueue() {
@@ -3976,33 +4005,34 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
         requestId: r.id, number: r.number, pi: piName(r.pi), type: REQUEST_TYPES[r.type].name, due: r.due, zap: studyOf(r)?.zap || null,
         mag, fluorescent, opal, scanner: WSIX.suggestScanner({ fluorescent, opal, mag }), expectedPer: scans ? Math.max(1, Math.round(scans / all.length)) : null,
         ihcNumber: web?.number || null, stains: stains.map((a) => a.name),
-        subjects: waiting.map((s) => {
-          const imgs = WSI().images.filter((x) => x.subjectId === s.id);
-          const count = (st) => imgs.filter((x) => x.status === st).length;
-          return { id: s.id, phl: s.phl, label: s.label, priority: s.priority, since: s.since, passed: count('PASSED'), toReview: count('TO_REVIEW'), rescan: openRescans(s.id).length };
-        }),
+        subjects: waiting.map((s) => ({ id: s.id, phl: s.phl, label: s.label, priority: s.priority, since: s.since, images: imagesOfSubject(s.id).length })),
       });
     }
     return rows.sort((a, b) => (a.due || '').localeCompare(b.due || '') || a.number.localeCompare(b.number));
   }
 
+  const newestFirst = (a, b) => scanStamp(b).localeCompare(scanStamp(a)) || b.id - a.id;
   function wsiHome() {
-    const all = WSI().images;
+    const live = liveImages();
     return {
-      scanners: WSI().scanners.map((s) => ({ ...s, toReview: all.filter((x) => x.scannerId === s.id && x.status === 'TO_REVIEW').length,
-        lastScan: all.filter((x) => x.scannerId === s.id).map((x) => `${x.scannedOn} ${x.scannedAt}`).sort().at(-1) || '' })),
+      scanners: WSI().scanners.map((s) => ({ ...s, images: live.filter((x) => x.scannerId === s.id).length,
+        lastScan: live.filter((x) => x.scannerId === s.id).map(scanStamp).sort().at(-1) || '' })),
       queue: scanQueue(),
-      toReview: all.filter((x) => x.status === 'TO_REVIEW').map(imageSummary).sort((a, b) => (a.phl || '').localeCompare(b.phl || '') || a.fileName.localeCompare(b.fileName)),
-      unmatched: all.filter((x) => x.status === 'UNMATCHED').map(imageSummary),
-      recent: all.filter((x) => x.status === 'PASSED' || x.status === 'RESCAN').slice(-60).reverse().map(imageSummary),
+      images: live.filter((x) => x.status === 'MATCHED').sort(newestFirst).slice(0, 1000).map(imageSummary),
+      matchedCount: live.filter((x) => x.status === 'MATCHED').length,
+      unmatched: live.filter((x) => x.status === 'UNMATCHED').sort(newestFirst).map(imageSummary),
+      removed: WSI().images.filter((x) => x.status === 'REMOVED').sort((a, b) => String(b.removed?.at || '').localeCompare(String(a.removed?.at || '')) || b.id - a.id)
+        .slice(0, 100).map((x) => ({ ...imageSummary(x), removed: x.removed })),
+      removedCount: WSI().images.filter((x) => x.status === 'REMOVED').length,
       runs: WSI().runs.slice(-15).reverse(),
     };
   }
 
-  // Files already registered, so a folder can be read again without re-reading every header.
+  // Files already imported (or removed from the LIMS), so a folder can be read again without re-reading every header
+  // and a removed record does not come back.
   function wsiKnown() { return { keys: WSI().images.map((x) => x.fileKey) }; }
 
-  function registerImages({ body }) {
+  function importImages({ body }) {
     const files = Array.isArray(body.files) ? body.files.slice(0, 2000) : [];
     if (!files.length) fail('Choose slide image files or a scanner folder.');
     const chosen = body.scannerId ? getScanner(text(body.scannerId, 20)) : null;
@@ -4013,7 +4043,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const keys = new Set(WSI().images.map((x) => x.fileKey));
     const names = new Set(WSI().images.filter((x) => x.sizeBytes).map((x) => `${x.fileName.toLowerCase()}|${x.sizeBytes}`));
     for (const f of files) {
-      const fileName = text(f.fileName, 200);
+      const fileName = text(f?.fileName, 200);
       if (!fileName) continue;
       if (f.format === 'UNREADABLE') { out.unreadable++; continue; }
       const path = text(f.path, 600);
@@ -4021,8 +4051,10 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       const fileKey = `${(path || fileName).toLowerCase()}|${sizeBytes}`;
       // The same file reached by another route (chosen files, a browser folder, the server) is still the same image.
       const nameKey = `${fileName.toLowerCase()}|${sizeBytes}`;
-      if (keys.has(fileKey) || (sizeBytes && names.has(nameKey))) { out.duplicates++; continue; }
-      keys.add(fileKey); names.add(nameKey);
+      // A small .afi (a few lines of XML) can have the same name and size as another slide's, so it is matched by path only.
+      const byName = sizeBytes && f.format !== 'AFI';
+      if (keys.has(fileKey) || (byName && names.has(nameKey))) { out.duplicates++; continue; }
+      keys.add(fileKey); if (byName) names.add(nameKey);
       // Which scanner: its instrument ID in the file, then the model the file states, then the choice on the page (or
       // the folder's scanner), then a guess from the file type.
       const serial = text(f.serial, 60);
@@ -4040,25 +4072,21 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
         idFrom: id?.from || '', idText: text(id?.text, 120), subjectId: subject?.id ?? null, block: text(id?.block, 6), slide: text(id?.slide, 6), stain: text(id?.stain, 40),
         mag: [5, 10, 20, 40, 60].includes(Number(f.mag)) ? Number(f.mag) : null, mpp: Number(f.mpp) > 0 && Number(f.mpp) < 10 ? Math.round(Number(f.mpp) * 10000) / 10000 : null,
         width: Number.isInteger(f.width) ? f.width : null, height: Number.isInteger(f.height) ? f.height : null,
-        channels: (Array.isArray(f.channels) ? f.channels : []).slice(0, 20).map((c) => ({ name: text(c.name, 60), biomarker: text(c.biomarker, 60), exposure: text(c.exposure, 20), file: text(c.file, 200) })).filter((c) => c.name),
-        scannedOn: isDate(f.scannedOn) ? f.scannedOn : clock.today(), scannedAt: /^\d{2}:\d{2}$/.test(f.scannedAt || '') ? f.scannedAt : '',
+        channels: (Array.isArray(f.channels) ? f.channels : []).slice(0, 20).map((c) => ({ name: text(c?.name, 60), biomarker: text(c?.biomarker, 60), exposure: text(c?.exposure, 20), file: text(c?.file, 200) })).filter((c) => c.name),
+        scannedOn: isDate(f.scannedOn) ? f.scannedOn : '', scannedAt: /^\d{2}:\d{2}$/.test(f.scannedAt || '') ? f.scannedAt : '',
         serial, operator: text(f.operator, 60), hasLabel: !!f.hasLabel, hasMacro: !!f.hasMacro,
         warnings: [...(Array.isArray(f.warnings) ? f.warnings : []).slice(0, 5).map((w) => text(w, 200)), ...(conflict ? [conflict] : [])], description: text(f.description, 1200),
-        status: subject ? 'TO_REVIEW' : 'UNMATCHED', qc: null, chargeId: null, link: '',
-        history: [{ at: clock.now(), by: by(), action: `Registered from ${run.label}` }],
+        status: subject ? 'MATCHED' : 'UNMATCHED', removed: null, chargeId: null, link: '',
+        history: [{ at: clock.now(), by: by(), action: `Imported from ${run.label}` }],
       };
-      if (subject) {
-        // Work events drive tracking: an image of a slide means the slide was scanned.
-        const req = requestOf(subject);
-        if (req.areas.includes('IMAGE') && AREA_ORDER.indexOf(subject.area) < AREA_ORDER.indexOf('IMAGE')) move(subject, 'IMAGE', `Slide image registered: ${fileName}`);
-      }
+      if (subject) scannedEvent(subject, `Slide image imported: ${fileName}`);
       WSI().images.push(x);
       out.imported++; if (subject) out.matched++; else out.unmatched++;
       out.results.push(imageSummary(x));
     }
     run.count = out.imported; run.skipped = out.duplicates;
     WSI().runs.push(run);
-    audit('WSI_REGISTERED', 'wsi', run.id, `${run.label}: ${out.imported} images (${out.unmatched} unmatched${out.duplicates ? `, ${out.duplicates} already registered` : ''})`);
+    audit('WSI_IMPORTED', 'wsi', run.id, `${run.label}: ${out.imported} images (${out.unmatched} without an MHL number${out.duplicates ? `, ${out.duplicates} already imported` : ''})`);
     commit();
     return { runId: run.id, ...out };
   }
@@ -4067,33 +4095,55 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const x = getImage(params[0]);
     const subject = x.subjectId ? state.subjects.find((s) => s.id === x.subjectId) : null;
     const req = subject ? requestOf(subject) : null;
-    const charge = WSIX.scanCharge(x.scannerId, x);
+    const code = WSIX.scanCharge(x.scannerId, x);
     return {
       image: { ...x, scannerName: scannerName(x.scannerId) }, scanners: WSI().scanners.map((s) => ({ id: s.id, name: s.name })),
       subject: subject ? { id: subject.id, phl: subject.phl, label: subject.label, area: subject.area, groupCode: subject.groupCode } : null,
       request: req ? { id: req.id, number: req.number, piName: piName(req.pi), chargeType: req.chargeType } : null,
-      others: subject ? WSI().images.filter((y) => y.subjectId === subject.id && y.id !== x.id).map(imageSummary) : [],
-      plannedCharge: { ...charge, description: codeInfo(charge.code)?.description || '' },
+      others: subject ? WSI().images.filter((y) => y.subjectId === subject.id && y.id !== x.id && y.status !== 'REMOVED').map(imageSummary) : [],
+      scanCode: { ...code, description: codeInfo(code.code)?.description || '' },
+      // Only images passed before version 12 have one: the review step that created scan charges is gone.
       charge: x.chargeId ? chargeView(state.charges.find((c) => c.id === x.chargeId)) : null,
     };
   }
 
+  // An image passed before version 12 may carry the scan charge the pass created; moving or removing the image would
+  // leave that charge on the old MHL number, so it is voided or adjusted first.
+  function refuseIfCharged(x, doing) {
+    const c = x.chargeId ? state.charges.find((ch) => ch.id === x.chargeId) : null;
+    if (c && c.status !== 'VOID') {
+      const req = state.requests.find((r) => r.id === c.requestId);
+      fail(`This image has a scan charge (${c.code}, ${c.status.toLowerCase()}) on ${req?.number || 'its request'} from before version 12. Void or adjust it on that request's Charges tab before ${doing}.`);
+    }
+  }
+  // Work events drive tracking: an image of a slide means the slide was scanned.
+  function scannedEvent(subject, why) {
+    const req = requestOf(subject);
+    if (req.areas.includes('IMAGE') && AREA_ORDER.indexOf(subject.area) < AREA_ORDER.indexOf('IMAGE')) move(subject, 'IMAGE', why);
+  }
+
+  // Put an image on the right MHL number: one whose barcode could not be read, or one matched to the wrong slide. Block
+  // and slide in a typed slide ID win over the boxes (which hold the old values).
   function assignImage({ params, body }) {
     const x = getImage(params[0]);
-    if (!['UNMATCHED', 'TO_REVIEW'].includes(x.status)) fail('Only images not yet reviewed can be assigned.');
+    if (x.status === 'REMOVED') fail('This image was removed from the LIMS. Restore it first.');
     const id = WSIX.parseSlideId(body.phl);
     const subject = id ? subjectByPhl(id.hasLetter ? id.phl : id.digits) : subjectByPhl(body.phl);
     if (!subject) fail(`${text(body.phl, 30) || 'That'} is not an MHL number in the LIMS.`);
-    Object.assign(x, { subjectId: subject.id, status: 'TO_REVIEW', block: text(body.block || id?.block || x.block, 6), slide: text(body.slide || id?.slide || x.slide, 6) });
-    x.history.push({ at: clock.now(), by: by(), action: `Assigned to ${subject.phl}${x.block ? ` block ${x.block}` : ''}${x.slide ? ` slide ${x.slide}` : ''}` });
-    audit('WSI_ASSIGNED', 'request', subject.requestId, `${subject.phl}: ${x.fileName}`);
+    if (x.subjectId && x.subjectId !== subject.id) refuseIfCharged(x, 'moving the image to another MHL number');
+    const was = x.subjectId ? state.subjects.find((s) => s.id === x.subjectId)?.phl : null;
+    Object.assign(x, { subjectId: subject.id, status: 'MATCHED', block: text(id?.block || body.block || '', 6), slide: text(id?.slide || body.slide || '', 6),
+      idFrom: 'hand', idText: text(body.phl, 120) });
+    x.history.push({ at: clock.now(), by: by(), action: `Assigned to ${subject.phl}${x.block ? ` block ${x.block}` : ''}${x.slide ? ` slide ${x.slide}` : ''}${was && was !== subject.phl ? ` (was ${was})` : ''}` });
+    scannedEvent(subject, `Slide image assigned: ${x.fileName}`);
+    audit('WSI_ASSIGNED', 'request', subject.requestId, `${subject.phl}: ${x.fileName}${was && was !== subject.phl ? ` (was ${was})` : ''}`);
     commit();
     return imageDetail({ params });
   }
 
   function setImageScanner({ params, body }) {
     const x = getImage(params[0]);
-    if (x.status === 'PASSED') fail('Reopen the image to change its scanner.');
+    if (x.status === 'REMOVED') fail('This image was removed from the LIMS. Restore it first.');
     const s = getScanner(text(body.scannerId, 20));
     if (!s) fail('Choose a scanner.');
     x.history.push({ at: clock.now(), by: by(), action: `Scanner set to ${s.name} (was ${scannerName(x.scannerId)})` });
@@ -4102,46 +4152,32 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return imageDetail({ params });
   }
 
-  function passImage({ params, body }) {
+  // Take an image's record out of the lists (a test scan, a duplicate, a file deleted from the share). The file itself is
+  // not touched, and reading the folder again does not bring the record back.
+  function removeImage({ params, body }) {
     const x = getImage(params[0]);
-    if (x.status !== 'TO_REVIEW') fail(x.status === 'UNMATCHED' ? 'Assign the image to an MHL number first.' : `This image is ${x.status === 'PASSED' ? 'already passed' : 'marked for rescan'}.`);
-    const subject = getSubject(x.subjectId);
-    const req = requestOf(subject);
-    const { code } = WSIX.scanCharge(x.scannerId, x);
-    // Charged on the scan date, unless the scanner's clock puts it before the prices in effect or in the future.
-    const date = x.scannedOn >= state.settings.pricingFrom && x.scannedOn <= clock.today() ? x.scannedOn : clock.today();
-    const charge = req.chargeType === 'C'
-      ? newCharge(req, { section: 'IMAGE', code, date, units: 1, subjectId: subject.id, note: x.fileName }, 'EVENT', { wsiImageId: x.id }) : null;
-    Object.assign(x, { status: 'PASSED', chargeId: charge?.id ?? null, qc: { result: 'PASS', reasons: [], note: text(body.note, 500), by: by(), at: clock.now() } });
-    x.history.push({ at: clock.now(), by: by(), action: `Passed QC${charge ? `; charge ${code} created` : ''}` });
-    audit('WSI_PASSED', 'request', req.id, `${subject.phl}: ${x.fileName}${charge ? `, ${code}` : ''}`);
-    commit();
-    return imageDetail({ params });
-  }
-
-  function rescanImage({ params, body }) {
-    const x = getImage(params[0]);
-    if (x.status !== 'TO_REVIEW') fail('Only an image waiting for review can be sent for rescanning.');
-    const reasons = (Array.isArray(body.reasons) ? body.reasons : []).filter((r) => WSIX.RESCAN_REASONS.includes(r));
-    if (!reasons.length) fail('Choose why the slide needs rescanning.');
-    if (reasons.includes('Other') && !text(body.note, 500)) fail('Describe the problem.');
-    Object.assign(x, { status: 'RESCAN', qc: { result: 'RESCAN', reasons, note: text(body.note, 500), by: by(), at: clock.now() } });
-    x.history.push({ at: clock.now(), by: by(), action: `Rescan: ${reasons.join(', ')}${body.note ? ` (${text(body.note, 200)})` : ''}` });
-    audit('WSI_RESCAN', 'request', getSubject(x.subjectId).requestId, `${x.fileName}: ${reasons.join(', ')}`);
-    commit();
-    return imageDetail({ params });
-  }
-
-  function reopenImage({ params, body }) {
-    const x = getImage(params[0]);
-    if (!['PASSED', 'RESCAN'].includes(x.status)) fail('Only reviewed images can be reopened.');
+    if (x.status === 'REMOVED') fail('This image is already removed from the LIMS.');
     const reason = text(body.reason, 300);
-    if (!reason) fail('Give a reason for reopening the image.');
-    const charge = x.chargeId ? state.charges.find((c) => c.id === x.chargeId) : null;
-    if (charge?.status === 'RELEASED') fail('Its scan charge has been released for billing. Correct it with an adjustment in the request\'s charges first.');
-    if (charge && charge.status !== 'VOID') { charge.status = 'VOID'; charge.voidReason = `Slide image reopened: ${reason}`; }
-    Object.assign(x, { status: x.subjectId ? 'TO_REVIEW' : 'UNMATCHED', chargeId: null, qc: null });
-    x.history.push({ at: clock.now(), by: by(), action: `Reopened: ${reason}` });
+    if (!reason) fail('Say why the image is removed from the LIMS.');
+    refuseIfCharged(x, 'removing the image');
+    x.removed = { by: by(), at: clock.now(), reason, was: x.status };
+    x.status = 'REMOVED';
+    x.history.push({ at: clock.now(), by: by(), action: `Removed from the LIMS: ${reason}` });
+    const subject = x.subjectId ? state.subjects.find((s) => s.id === x.subjectId) : null;
+    audit('WSI_REMOVED', subject ? 'request' : 'wsi', subject ? subject.requestId : x.id, `${subject ? `${subject.phl}: ` : ''}${x.fileName}: ${reason}`);
+    commit();
+    return imageDetail({ params });
+  }
+
+  function restoreImage({ params }) {
+    const x = getImage(params[0]);
+    if (x.status !== 'REMOVED') fail('This image is not removed.');
+    x.status = x.subjectId && state.subjects.some((s) => s.id === x.subjectId) ? 'MATCHED' : 'UNMATCHED';
+    if (x.status === 'UNMATCHED') x.subjectId = null;
+    x.removed = null;
+    x.history.push({ at: clock.now(), by: by(), action: 'Restored to the LIMS' });
+    const subject = x.subjectId ? state.subjects.find((s) => s.id === x.subjectId) : null;
+    audit('WSI_RESTORED', subject ? 'request' : 'wsi', subject ? subject.requestId : x.id, `${subject ? `${subject.phl}: ` : ''}${x.fileName}`);
     commit();
     return imageDetail({ params });
   }
@@ -4149,12 +4185,25 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   // A link to the image in HALO Link or eSlide Manager, for the pathologist.
   function setImageLink({ params, body }) {
     const x = getImage(params[0]);
+    if (x.status === 'REMOVED') fail('This image was removed from the LIMS. Restore it first.');
     const link = text(body.link, 500);
     if (link && !/^https?:\/\/[^\s]+$/i.test(link)) fail('The link must start with http:// or https://.');
     x.link = link;
     x.history.push({ at: clock.now(), by: by(), action: link ? 'Viewer link set' : 'Viewer link removed' });
     commit();
     return imageDetail({ params });
+  }
+
+  // The request's Slide images tab: images by scan code (the price list rule) beside the scan charges on the request, so
+  // billing can see what is not charged yet. Nothing is charged from here.
+  function scanSummary(r, subjects) {
+    const ids = new Set(subjects.map((s) => s.id));
+    const imgs = WSI().images.filter((x) => x.status === 'MATCHED' && ids.has(x.subjectId));
+    const charged = chargesOf(r).filter((c) => c.status !== 'VOID' && SCAN_CODES.includes(c.code));
+    return SCAN_CODES.map((code) => ({ code, description: codeInfo(code)?.description || '',
+      images: imgs.filter((x) => WSIX.scanCharge(x.scannerId, x).code === code).length,
+      charged: charged.filter((c) => c.code === code).reduce((n, c) => n + Number(c.units || 0), 0) }))
+      .filter((x) => x.images || x.charged);
   }
 
   function editScanner({ params, body }) {
@@ -4171,20 +4220,18 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
 
   // Scanning is done for these MHL numbers: they move on to the next work area.
   function completeScanning({ body }) {
-    const ids = (Array.isArray(body.subjectIds) ? body.subjectIds : []).map(Number);
+    const ids = [...new Set((Array.isArray(body.subjectIds) ? body.subjectIds : []).map(Number))];
     if (!ids.length) fail('Choose MHL numbers.');
-    const moved = [];
-    for (const id of ids) {
-      const s = getSubject(id);
+    const subs = ids.map((id) => getSubject(id));
+    // Check them all before moving any, so one refusal leaves the rest where they were.
+    for (const s of subs) {
       if (s.area !== 'IMAGE') fail(`${s.phl} is not in scanning.`);
-      const imgs = WSI().images.filter((x) => x.subjectId === s.id);
-      if (imgs.some((x) => x.status === 'TO_REVIEW')) fail(`${s.phl} has slide images waiting for review.`);
-      const rescans = openRescans(s.id);
-      if (rescans.length) fail(`${s.phl} has ${rescans.length === 1 ? 'a slide' : `${rescans.length} slides`} waiting to be rescanned (${rescans.map((x) => x.fileName).join(', ')}). Register the new scan, or reopen and pass the old one.`);
-      if (!imgs.some((x) => x.status === 'PASSED') && !body.force) fail(`${s.phl} has no passed slide image. Register its images, or confirm that it moves on without one.`);
-      const req = requestOf(s);
-      const to = nextAreaAfter(req, 'IMAGE');
-      move(s, to, body.force && !imgs.some((x) => x.status === 'PASSED') ? `Scanning done without a registered image${body.note ? `: ${text(body.note, 200)}` : ''}` : 'Scanning done');
+      if (!imagesOfSubject(s.id).length && !body.force) fail(`${s.phl} has no slide image in the LIMS yet. Import the scanner's folder, or confirm that it moves on without one.`);
+    }
+    const moved = [];
+    for (const s of subs) {
+      const none = !imagesOfSubject(s.id).length;
+      move(s, nextAreaAfter(requestOf(s), 'IMAGE'), none ? `Scanning done without an imported image${body.note ? `: ${text(body.note, 200)}` : ''}` : 'Scanning done');
       moved.push(s.phl);
     }
     audit('WSI_DONE', 'wsi', 0, `Scanning done: ${moved.join(', ')}`);
@@ -4483,15 +4530,14 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['POST', /^\/api\/requests\/ihc-estimate$/, estimateRequestIhc],
     ['GET', /^\/api\/wsi$/, wsiHome],
     ['GET', /^\/api\/wsi\/known$/, wsiKnown],
-    ['POST', /^\/api\/wsi\/register$/, registerImages],
+    ['POST', /^\/api\/wsi\/import$/, importImages],
     ['POST', /^\/api\/wsi\/complete$/, completeScanning],
     ['PUT', /^\/api\/wsi\/scanners\/([A-Z0-9]+)$/, editScanner],
     ['GET', /^\/api\/wsi\/images\/(\d+)$/, imageDetail],
     ['POST', /^\/api\/wsi\/images\/(\d+)\/assign$/, assignImage],
     ['POST', /^\/api\/wsi\/images\/(\d+)\/scanner$/, setImageScanner],
-    ['POST', /^\/api\/wsi\/images\/(\d+)\/pass$/, passImage],
-    ['POST', /^\/api\/wsi\/images\/(\d+)\/rescan$/, rescanImage],
-    ['POST', /^\/api\/wsi\/images\/(\d+)\/reopen$/, reopenImage],
+    ['POST', /^\/api\/wsi\/images\/(\d+)\/remove$/, removeImage],
+    ['POST', /^\/api\/wsi\/images\/(\d+)\/restore$/, restoreImage],
     ['POST', /^\/api\/wsi\/images\/(\d+)\/link$/, setImageLink],
     ['PUT', /^\/api\/settings$/, putSettings],
     ['GET', /^\/api\/estimates$/, listEstimates],

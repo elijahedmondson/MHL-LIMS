@@ -1,11 +1,13 @@
 // Whole-slide imaging for the pilot: the four scanners, reading what they write (image file headers, never the
-// pixels), finding the MHL number and block or slide in a file's barcode or name, and the scan charge.
+// pixels), finding the MHL number and block or slide in a file's barcode or name, the price-list scan code, and a
+// header report of sample files for working out where each scanner puts the slide label's barcode.
 //
 // The scanners do not take orders from a LIMS. What they share is that each reads the slide's barcode label and saves
 // an image file to an output folder: Aperio AT2 and GT 450 write .svs (TIFF with an "Aperio" ImageDescription:
 // AppMag, MPP, ScanScope ID, Date, Time, sometimes Barcode), the Aperio FL writes an .afi (XML listing one .svs per
 // channel), and the Akoya PhenoImager HT writes .qptiff (BigTIFF with a PerkinElmer/Akoya XML description per
-// channel). Reading a few kilobytes from the start of each file is enough to register it.
+// channel). Reading a few kilobytes from the start of each file is enough to import its data; the image itself is
+// never copied, moved or uploaded.
 // Used by the core, the server (folder reading) and the browser (/lib/wsi.mjs).
 
 export const SCANNERS = [
@@ -23,8 +25,6 @@ export const IMAGE_EXTENSIONS = ['.svs', '.afi', '.qptiff', '.tif', '.tiff'];
 export const FOLDER_EXTENSIONS = ['.svs', '.afi', '.qptiff'];
 // The channel files an Aperio FL .afi lists (file names only); they are part of that image, not images of their own.
 export const afiChannelFiles = (xml) => [...String(xml || '').matchAll(/<Path>([^<]*)<\/Path>/gi)].map((m) => m[1].trim().split(/[\\/]/).pop()).filter(Boolean);
-export const RESCAN_REASONS = ['Out of focus', 'Tissue missed (scan area)', 'Bubbles or debris', 'Stitching or striping artifact', 'Barcode unreadable',
-  'Wrong magnification', 'Fluorescence too dim or saturated', 'Wrong slide', 'Other'];
 
 // ---------- TIFF and BigTIFF, read through readAt(offset, length) -> Uint8Array ----------
 const TYPE_SIZE = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 13: 4, 16: 8, 17: 8, 18: 8 };
@@ -226,9 +226,10 @@ export function slideIdOf(info, exists = null) {
   return first;
 }
 
-// ---------- scan charges (CY2027 list) ----------
+// ---------- scan codes (CY2027 list) ----------
 // HP001006 Aperio 20x, HP001007 Aperio 40x, HP001009 Akoya HT fluorescence 20x. Where the list has no code the rule
-// says which it used (open question 35).
+// says which it used (open question 35). Nothing is charged automatically: the code is shown beside each image, and the
+// request's Slide images tab compares the images with the scan charges entered on the request.
 export function scanCharge(scannerId, image) {
   const mag = Number(image.mag) || 20;
   const fluor = scannerId === 'FL' || (scannerId === 'PHENOHT' && (image.channels?.length || 0) > 1);
@@ -246,3 +247,190 @@ export function suggestScanner({ fluorescent = false, opal = false, mag = 20 }) 
 }
 
 export const showBytes = (n) => (!n ? '' : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(0)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
+
+// ---------- header report: what is in a scanner's files ----------
+// For working out where each scanner puts the slide label's barcode (and anything else worth importing), a report of
+// every TIFF tag on every page of the file, with the text tags in full (up to a limit). Only headers are read: no
+// pixels are in it, so a report of a 2 GB image is a few kilobytes and can be emailed.
+const TAG_NAMES = { 254: 'NewSubfileType', 256: 'ImageWidth', 257: 'ImageLength', 258: 'BitsPerSample', 259: 'Compression', 262: 'PhotometricInterpretation',
+  269: 'DocumentName', 270: 'ImageDescription', 271: 'Make', 272: 'Model', 273: 'StripOffsets', 274: 'Orientation', 277: 'SamplesPerPixel', 278: 'RowsPerStrip',
+  279: 'StripByteCounts', 282: 'XResolution', 283: 'YResolution', 284: 'PlanarConfiguration', 285: 'PageName', 296: 'ResolutionUnit', 305: 'Software',
+  306: 'DateTime', 315: 'Artist', 316: 'HostComputer', 317: 'Predictor', 320: 'ColorMap', 322: 'TileWidth', 323: 'TileLength', 324: 'TileOffsets',
+  325: 'TileByteCounts', 330: 'SubIFDs', 338: 'ExtraSamples', 339: 'SampleFormat', 347: 'JPEGTables', 530: 'YCbCrSubSampling', 532: 'ReferenceBlackWhite',
+  700: 'XMP', 32997: 'ImageDepth', 33432: 'Copyright', 33723: 'IPTC', 34377: 'Photoshop', 34665: 'ExifIFD', 34675: 'ICCProfile', 42016: 'ImageUniqueID' };
+const COMPRESSION = { 1: 'none', 5: 'LZW', 6: 'old JPEG', 7: 'JPEG', 8: 'Deflate', 32773: 'PackBits', 33003: 'Aperio JPEG 2000 YCbCr', 33005: 'Aperio JPEG 2000 RGB', 34712: 'JPEG 2000', 50001: 'WebP' };
+const BULK = new Set([273, 279, 324, 325, 320, 347, 34675]);   // offsets, counts, tables: the number of values is enough
+const MAX_TAG_TEXT = 64 * 1024;
+// A file can have hundreds of pages (a .qptiff has every channel at every resolution) and a page thousands of tags, so the
+// report lists the first 40 and the last 20 pages in full (label and overview pages are often last), the others in
+// short, and stops showing text once a file's report holds 2 MB of it.
+const FULL_FIRST = 40;
+const FULL_LAST = 20;
+const MAX_WALK_IFDS = 2000;
+const MAX_FILE_TEXT = 2 * 1024 * 1024;
+const SHORT_TEXT = 160;
+const MAX_TAGS_LISTED = 400;
+const printable = (u8) => u8.length > 0 && u8.every((b) => b === 9 || b === 10 || b === 13 || (b >= 32 && b < 127) || b >= 128 || b === 0);
+
+async function tiffHead(readAt) {
+  const head = await readAt(0, 16);
+  if (head.length < 8) return null;
+  const le = head[0] === 0x49 && head[1] === 0x49;
+  if (!le && !(head[0] === 0x4D && head[1] === 0x4D)) return null;
+  const hv = new DataView(head.buffer, head.byteOffset, head.byteLength);
+  const magic = hv.getUint16(2, le);
+  if (magic === 42) return { le, big: false, first: hv.getUint32(4, le) };
+  if (magic === 43 && head.length >= 16) return { le, big: true, first: Number(hv.getBigUint64(8, le)) };
+  return null;
+}
+
+// One page's directory: its tag count and entries, and where the next page is.
+async function readIfdBlock(readAt, size, off, { le, big }) {
+  const cb = await readAt(off, big ? 8 : 2);
+  if (cb.length < (big ? 8 : 2)) return null;
+  const cv = new DataView(cb.buffer, cb.byteOffset, cb.byteLength);
+  const n = big ? Number(cv.getBigUint64(0, le)) : cv.getUint16(0, le);
+  if (n === 0 || n > 4000) return null;
+  const es = big ? 20 : 12;
+  const block = await readAt(off + (big ? 8 : 2), n * es + (big ? 8 : 4));
+  if (block.length < n * es) return null;
+  const bv = new DataView(block.buffer, block.byteOffset, block.byteLength);
+  const np = n * es;
+  const next = big ? (block.length >= np + 8 ? Number(bv.getBigUint64(np, le)) : 0) : (block.length >= np + 4 ? bv.getUint32(np, le) : 0);
+  return { n, es, block, bv, next: Number.isSafeInteger(next) && (!size || next < size) ? next : 0 };
+}
+
+async function dumpTiff(readAt, size) {
+  const head = await tiffHead(readAt);
+  if (!head) return null;
+  const { le, big } = head;
+  // First pass: where every page is (only each directory is read).
+  const offsets = []; const seen = new Set(); let more = false;
+  for (let off = head.first; off > 0 && (!size || off < size) && !seen.has(off);) {
+    if (offsets.length >= MAX_WALK_IFDS) { more = true; break; }
+    seen.add(off);
+    const d = await readIfdBlock(readAt, size, off, head);
+    if (!d) break;
+    offsets.push(off);
+    off = d.next;
+  }
+  const full = (i) => i < FULL_FIRST || i >= offsets.length - FULL_LAST;
+  let budget = MAX_FILE_TEXT;
+  const ifds = [];
+  for (const [index, off] of offsets.entries()) {
+    const d = await readIfdBlock(readAt, size, off, head);
+    if (!d) break;
+    const { n, es, block, bv } = d;
+    const isFull = full(index);
+    const tags = []; let unlisted = 0;
+    for (let i = 0; i < n; i++) {
+      const p = i * es;
+      const tag = bv.getUint16(p, le); const type = bv.getUint16(p + 2, le);
+      const count = big ? Number(bv.getBigUint64(p + 4, le)) : bv.getUint32(p + 4, le);
+      // A short page keeps only what says what the page is; a full one lists at most MAX_TAGS_LISTED tags.
+      if (!isFull && ![256, 257, 259, 270, 322, 323].includes(tag)) continue;
+      if (tags.length >= MAX_TAGS_LISTED) { unlisted++; continue; }
+      const t = { tag, name: TAG_NAMES[tag] || (tag >= 32768 ? 'private' : 'unknown'), type, count, value: '' };
+      tags.push(t);
+      if (!TYPE_SIZE[type] || !Number.isSafeInteger(count)) { t.value = `(type ${type})`; continue; }
+      if (BULK.has(tag)) { t.value = `(${count} values)`; continue; }
+      const bytes = count * TYPE_SIZE[type];
+      const inline = bytes <= (big ? 8 : 4);
+      const vpos = p + (big ? 12 : 8);
+      const textLike = type === 2 || type === 1 || type === 7;
+      const cap = isFull ? MAX_TAG_TEXT : SHORT_TEXT;
+      if (textLike && !inline && budget <= 0) { t.value = `(${bytes} bytes, not shown: the report's limit for this file is reached)`; continue; }
+      const want = textLike ? Math.min(bytes, cap, Math.max(budget, 0)) : Math.min(bytes, 8 * TYPE_SIZE[type]);
+      let data;
+      if (inline) data = block.subarray(vpos, vpos + bytes);
+      else {
+        const at = big ? Number(bv.getBigUint64(vpos, le)) : bv.getUint32(vpos, le);
+        data = !Number.isSafeInteger(at) || (size && at >= size) ? new Uint8Array(0) : await readAt(at, want);
+      }
+      const clipped = bytes > data.length;
+      if (type === 2 || ((type === 1 || type === 7) && (tag === 700 || printable(data.subarray(0, 256))))) {
+        t.value = decodeText(data); t.text = true;
+        budget -= t.value.length;
+        if (clipped) t.value += `\n[... ${bytes - data.length} more bytes not shown]`;
+        continue;
+      }
+      if (type === 1 || type === 7) { t.value = `(${count} bytes)`; continue; }
+      const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+      const vals = [];
+      const sz = TYPE_SIZE[type];
+      for (let k = 0; k < Math.min(count, 8) && (k + 1) * sz <= data.length; k++) {
+        const o = k * sz;
+        if (type === 3) vals.push(dv.getUint16(o, le));
+        else if (type === 8) vals.push(dv.getInt16(o, le));
+        else if (type === 4 || type === 13) vals.push(dv.getUint32(o, le));
+        else if (type === 9) vals.push(dv.getInt32(o, le));
+        else if (type === 16 || type === 18) vals.push(String(dv.getBigUint64(o, le)));
+        else if (type === 17) vals.push(String(dv.getBigInt64(o, le)));
+        else if (type === 5) vals.push(dv.getUint32(o + 4, le) ? +(dv.getUint32(o, le) / dv.getUint32(o + 4, le)).toPrecision(8) : 0);
+        else if (type === 10) vals.push(dv.getInt32(o + 4, le) ? +(dv.getInt32(o, le) / dv.getInt32(o + 4, le)).toPrecision(8) : 0);
+        else if (type === 11) vals.push(+dv.getFloat32(o, le).toPrecision(8));
+        else if (type === 12) vals.push(dv.getFloat64(o, le));
+        else if (type === 6) vals.push(dv.getInt8(o));
+      }
+      t.value = vals.join(', ') + (count > 8 ? `, ... (${count} values)` : '');
+    }
+    ifds.push({ index, offset: off, full: isFull, tags, unlisted });
+  }
+  return { big, littleEndian: le, ifds, pages: offsets.length, more };
+}
+
+// One file's report: what the LIMS made of it and, for a TIFF-based file, every tag. An .afi is XML and is given whole
+// (up to the text limit).
+export async function headerReport({ name, size, readAt, readText = null, resolve = null }) {
+  const ext = (String(name).match(/\.[^.]+$/) || [''])[0].toLowerCase();
+  const out = { fileName: name, sizeBytes: size || 0, read: null, slideId: null, tiff: null, xml: '', error: '' };
+  try {
+    out.read = await readSlideFile({ name, size, readAt, readText, resolve });
+    out.slideId = slideIdOf(out.read);
+    if (ext === '.afi') {
+      const xml = readText ? String(await readText()) : decodeText(await readAt(0, Math.min(size || MAX_TAG_TEXT, MAX_TAG_TEXT)));
+      out.xml = xml.length > MAX_TAG_TEXT ? `${xml.slice(0, MAX_TAG_TEXT)}\n[... ${xml.length - MAX_TAG_TEXT} more characters not shown]` : xml;
+    } else {
+      out.tiff = await dumpTiff(readAt, size);
+      if (!out.tiff) out.error = 'Not a TIFF-based file, or its header could not be read.';
+    }
+  } catch (err) { out.error = `Could not read the file: ${err?.message || err}`; }
+  return out;
+}
+
+const tagValue = (v) => String(v).replace(/\r\n?/g, '\n').split('\n').map((l, i) => (i ? `      ${l}` : l)).join('\n');
+// The reports as one text file, for email. made: { at, by, app }.
+export function headerReportText(reports, made = {}) {
+  const lines = ['MHL LIMS: slide image header report', `Made${made.at ? ` ${made.at}` : ''}${made.by ? ` by ${made.by}` : ''} with ${made.app || 'the MHL LIMS pilot'}.`,
+    'Only the file headers were read. No image pixels are in this report, and the image files were not changed, copied or moved.',
+    'Each file: what the LIMS read from it, then every TIFF tag on every page (IFD). Look in ImageDescription and the text tags for the slide label\'s barcode.', ''];
+  for (const r of reports) {
+    lines.push('='.repeat(100), `FILE ${r.fileName}  (${showBytes(r.sizeBytes) || 'size unknown'}, ${r.sizeBytes || 0} bytes)`, '='.repeat(100));
+    const x = r.read;
+    if (x) {
+      lines.push('What the LIMS read:',
+        `  Format ${x.format || '?'}; scanner ${x.model || '?'}${x.modelStated ? ' (stated in the file)' : ' (guessed)'}; magnification ${x.mag ? `${x.mag}x` : '?'}; ${x.mpp ? `${Math.round(x.mpp * 10000) / 10000} µm/pixel` : 'µm/pixel ?'}; ${x.width && x.height ? `${x.width} x ${x.height} px` : 'size ?'}`,
+        `  Scanned ${x.scannedOn || '?'} ${x.scannedAt || ''}; instrument ID ${x.serial || '-'}; operator ${x.operator || '-'}`,
+        `  Barcode in the file: ${x.barcode || '(none found)'}${x.slideId ? `; slide ID ${x.slideId}` : ''}${x.internalName ? `; name in the file ${x.internalName}` : ''}`,
+        `  ${x.format === 'SVS' ? `Label image: ${x.hasLabel ? 'yes' : 'no'}; overview (macro) image: ${x.hasMacro ? 'yes' : 'no'}` : 'Label and overview images: not checked for this file type (see the pages below)'}${x.channels?.length ? `; channels ${x.channels.map((c) => c.biomarker ? `${c.name} (${c.biomarker})` : c.name).join(', ')}` : ''}`,
+        `  MHL number found: ${r.slideId ? `${r.slideId.phl}${r.slideId.block ? ` block ${r.slideId.block}` : ''}${r.slideId.slide ? ` slide ${r.slideId.slide}` : ''}${r.slideId.stain ? ` (${r.slideId.stain})` : ''}, from the ${r.slideId.from} "${r.slideId.text}"` : 'none'}`);
+      for (const w of x.warnings || []) lines.push(`  Note: ${w}`);
+    }
+    if (r.error) lines.push(`  ${r.error}`);
+    if (r.xml) lines.push('', 'The .afi file (XML):', r.xml);
+    if (r.tiff) {
+      const shortPages = r.tiff.ifds.filter((d) => !d.full).length;
+      lines.push('', `TIFF: ${r.tiff.big ? 'BigTIFF' : 'classic TIFF'}, ${r.tiff.littleEndian ? 'little' : 'big'}-endian, ${r.tiff.pages}${r.tiff.more ? '+' : ''} pages${shortPages ? ` (pages ${FULL_FIRST} to ${r.tiff.pages - FULL_LAST - 1} in short: size, compression and the start of the description)` : ''}`);
+      for (const ifd of r.tiff.ifds) {
+        const g = (t) => ifd.tags.find((x) => x.tag === t)?.value;
+        const comp = g(259);
+        lines.push(ifd.full ? '' : null, `--- Page ${ifd.index}${ifd.full ? '' : ' (short)'}: ${g(256) || '?'} x ${g(257) || '?'}${g(322) ? `, tiled ${g(322)} x ${g(323)}` : ', strips'}${comp ? `, ${COMPRESSION[Number(comp)] || `compression ${comp}`}` : ''}`);
+        if (ifd.unlisted) lines.push(`  [${ifd.unlisted} more tags on this page are not listed]`);
+        for (const t of ifd.tags) if (ifd.full || t.tag === 270) lines.push(`  ${t.tag} ${t.name}${t.text ? ' (text)' : ''} [${t.count}]: ${ifd.full ? tagValue(t.value) : String(t.value).replace(/\s+/g, ' ').slice(0, SHORT_TEXT)}`);
+      }
+      if (r.tiff.more) lines.push('', `[More than ${MAX_WALK_IFDS} pages: the rest are not listed.]`);
+    }
+    lines.push('');
+  }
+  return lines.filter((l) => l !== null).join('\n');
+}

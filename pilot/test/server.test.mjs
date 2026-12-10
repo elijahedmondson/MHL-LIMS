@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, existsSync, readFileSync, copyFileSync, mkdirSync, readdirSync, utimesSync, writeFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, copyFileSync, mkdirSync, readdirSync, utimesSync, writeFileSync, chmodSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -88,7 +88,7 @@ test('reads the instrument folders like Zaphod: imports each file and moves it t
   assert.deepEqual(again.files.map((f) => f.name), ['putty-still-writing.log']);
 });
 
-test('reads the scanner folders: registers new slide images in place, an .afi with its channels as one image', async () => {
+test('reads the scanner folders: imports the data of new slide images in place, an .afi with its channels as one image', async () => {
   const gt = path.join(dataDir, 'gt450'); const fl = path.join(dataDir, 'fl', '2026-11-06');
   mkdirSync(gt, { recursive: true }); mkdirSync(fl, { recursive: true });
   const scans = path.join(here, '..', 'samples', 'scanners');
@@ -98,7 +98,10 @@ test('reads the scanner folders: registers new slide images in place, an .afi wi
   for (const n of ['26000306A-B2-IF.afi', '26000306A-B2-IF_DAPI.svs', '26000306A-B2-IF_FITC.svs', '26000306A-B2-IF_TRITC.svs']) put(fl, n);
   assert.equal((await send('PUT', '/api/wsi/scanners/GT450', { folder: gt })).status, 200);
   assert.equal((await send('PUT', '/api/wsi/scanners/FL', { folder: path.dirname(fl) })).status, 200);
+  const stamp = (dir) => readdirSync(dir).map((n) => { const st = statSync(path.join(dir, n)); return `${n}|${st.size}|${st.mtimeMs}|${readFileSync(path.join(dir, n)).toString('base64')}`; }).sort();
+  const gtBefore = stamp(gt); const flBefore = stamp(fl);
   const res = await (await send('POST', '/api/wsi/read-folders', {})).json();
+  assert.deepEqual([stamp(gt), stamp(fl)], [gtBefore, flBefore], 'the image files are not changed, moved or added to');
   const by = Object.fromEntries(res.scanners.map((r) => [r.scanner, r]));
   assert.equal(by['Aperio GT 450'].imported, 2);
   assert.equal(by['Aperio FL'].imported, 1, 'the channel .svs files belong to the .afi');
@@ -106,7 +109,7 @@ test('reads the scanner folders: registers new slide images in place, an .afi wi
   const again = await (await send('POST', '/api/wsi/read-folders', {})).json();
   assert.ok(again.scanners.every((r) => !r.imported));
   const home = await (await get('/api/wsi')).json();
-  const afi = home.toReview.find((x) => x.format === 'AFI');
+  const afi = home.images.find((x) => x.format === 'AFI');
   assert.deepEqual([afi.phl, afi.scannerId, afi.channels], ['26000306A', 'FL', 3]);
 });
 
@@ -118,7 +121,7 @@ test('an unreadable file in a scanner folder is counted and skipped; exported TI
   for (const n of ['26000307A-B4-HE.svs', 'Slide_0042.svs']) { copyFileSync(path.join(scans, n), path.join(dir, n)); utimesSync(path.join(dir, n), old, old); }
   copyFileSync(path.join(scans, '26000307A-B4-HE.svs'), path.join(dir, '26000307A-B4-HE_thumbnail.tif')); utimesSync(path.join(dir, '26000307A-B4-HE_thumbnail.tif'), old, old);
   chmodSync(path.join(dir, 'Slide_0042.svs'), 0o000);
-  // On Windows, or as root, the file stays readable; then both are registered and nothing is skipped.
+  // On Windows, or as root, the file stays readable; then both are imported and nothing is skipped.
   const blocked = (() => { try { readFileSync(path.join(dir, 'Slide_0042.svs')); return false; } catch { return true; } })();
   assert.equal((await send('PUT', '/api/wsi/scanners/AT2', { folder: dir })).status, 200);
   const res = await (await send('POST', '/api/wsi/read-folders', {})).json();

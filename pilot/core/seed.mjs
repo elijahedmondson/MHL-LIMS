@@ -344,8 +344,9 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
     Liver: [dx('Adenoma, hepatocellular', { behavior: 'Benign', distribution: 'Focal' }), dx('Vacuolation, hepatocellular', { distribution: 'Multifocal', severity: '2' })] } });
   readCase(had[2].id, { read: ['Liver'], extraTissues: slides3.map((t) => ({ ...t, recut: t.organ === 'Skin', recutNote: t.organ === 'Skin' ? 'Section too thin; recut 2 levels' : '' })), plan: {}, sign: false });
 
-  // Slide images, registered through the same API as files read from the scanners' output folders. The instrument IDs
-  // are examples (they match the sample files in samples/scanners); each lab enters its scanners' real IDs.
+  // Slide image data, imported through the same API as files read from the scanners' output folders (only the
+  // headers; the images stay where the scanner saved them). The instrument IDs are examples (they match the sample
+  // files in samples/scanners); each lab enters its scanners' real IDs.
   {
     const SERIALS = { AT2: ['SS7201'], GT450: ['SS45001'], FL: ['FL1234'], PHENOHT: ['PHENO-HT-01'] };
     for (const s of state.wsi.scanners) s.serials = SERIALS[s.id] || [];
@@ -355,16 +356,15 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
       width: gt ? 98304 : 46000, height: gt ? 61440 : 32914, serial: gt ? 'SS45001' : 'SS7201', barcode, internalName: fileName.replace(/\.svs$/, ''), hasLabel: true, hasMacro: true,
     });
     on(-3, 'JM');
-    call('POST', '/api/wsi/register', { source: 'folder', label: 'Aperio AT2 output folder', files: [svs('26000306A-B2-HE.svs', -3, '14:10'), svs('26000306A-B4-HE.svs', -3, '14:13'), svs('26000307A-B2-HE.svs', -3, '14:17')] });
-    call('POST', '/api/wsi/register', { source: 'folder', label: 'Aperio GT 450 output folder',
+    call('POST', '/api/wsi/import', { source: 'folder', label: 'Aperio AT2 output folder', files: [svs('26000306A-B2-HE.svs', -3, '14:10'), svs('26000306A-B4-HE.svs', -3, '14:13'), svs('26000307A-B2-HE.svs', -3, '14:17')] });
+    call('POST', '/api/wsi/import', { source: 'folder', label: 'Aperio GT 450 output folder',
       files: [1, 2, 3].map((n) => svs(`26000325A-S0${n}.svs`, -3, `15:0${n * 2}`, { gt: true, barcode: `26000325A-S0${n}` })).concat([svs('Slide_0017.svs', -3, '15:09', { gt: true })]) });
-    on(-2, 'JM');
-    const img = (name) => state.wsi.images.find((x) => x.fileName === name).id;
-    for (const n of ['26000306A-B2-HE.svs', '26000306A-B4-HE.svs', '26000325A-S01.svs', '26000325A-S02.svs']) call('POST', `/api/wsi/images/${img(n)}/pass`, {});
-    call('POST', `/api/wsi/images/${img('26000325A-S03.svs')}/rescan`, { reasons: ['Out of focus'], note: 'Lower left corner soft; rescan with extra focus points.' });
+    // Nothing is charged by importing: scan charges are entered on the request like any other charge (these requests
+    // were charged their scans in one line each, as PHL.exe staff do), and each request's Slide images tab shows its
+    // images by scan code beside those charges.
     on(-1, 'JM');
     const opal = [['DAPI', ''], ['Opal 480', 'CD8'], ['Opal 520', 'PD-L1'], ['Opal 570', 'CD68'], ['Opal 620', 'FoxP3'], ['Opal 690', 'PanCK'], ['Opal 780', 'Ki-67']];
-    call('POST', '/api/wsi/register', { source: 'folder', label: 'PhenoImager HT output folder', files: [{
+    call('POST', '/api/wsi/import', { source: 'folder', label: 'PhenoImager HT output folder', files: [{
       fileName: '26000312A_Scan1.qptiff', path: `S:\\Scans\\PhenoImagerHT\\${addDays(today, -1)}\\26000312A_Scan1.qptiff`, format: 'QPTIFF', model: 'PHENOHT', modelStated: true,
       sizeBytes: 31_800_000_000, scannedOn: addDays(today, -1), scannedAt: '11:42', mag: 20, mpp: 0.4972, width: 52440, height: 38612, serial: 'PHENO-HT-01',
       barcode: '26000312A', slideId: '26000312A', channels: opal.map(([name, biomarker]) => ({ name, biomarker })),
