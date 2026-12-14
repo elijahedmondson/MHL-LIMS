@@ -191,9 +191,9 @@ test('data saved before the IHC module gets the catalog on start-up', () => {
   const core = createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T09:00:00` }, save: () => { saved++; } });
   assert.equal(old.assays.length, ihcCatalog.assays.length);
   assert.deepEqual(old.ihcRequests, []);
-  assert.equal(old.version, 14);   // every later upgrade runs too
+  assert.equal(old.version, 15);   // every later upgrade runs too
   assert.deepEqual(old.pathology, {});
-  assert.equal(saved, 12);   // the catalog, the pathology module, and the version-5 to 14 stamps
+  assert.equal(saved, 13);   // the catalog, the pathology module, and the version-5 to 15 stamps
   assert.equal(core.handle('GET', '/api/meta').json.ihc.catalog.entries, ihcCatalog.assays.length);
 });
 
@@ -206,7 +206,7 @@ test('saved data from version 9 upgrades: web-form requests waiting for review o
   old.ihcRequests.push({ ...structuredClone(accepted), id: 99001, number: 'MH26-0901', status: 'Submitted', requestId: null },
     { ...structuredClone(accepted), id: 99002, number: 'MH26-0902', status: 'Declined', requestId: null, declineReason: 'Send fixed tissue.' });
   const core = createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T09:00:00` } });
-  assert.equal(old.version, 14);
+  assert.equal(old.version, 15);
   assert.deepEqual(old.calendar, { people: [], events: [] });
   assert.deepEqual(old.ihcRequests.map((w) => w.number), state.ihcRequests.map((w) => w.number));
   const note = old.audit.at(-1);
@@ -224,5 +224,5 @@ test('saved data from version 9 upgrades: web-form requests waiting for review o
   delete clean.calendar; clean.version = 9;
   const notes = clean.audit.length;
   createCore({ state: clean, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T09:00:00` } });
-  assert.deepEqual([clean.version, clean.audit.length], [14, notes]);
+  assert.deepEqual([clean.version, clean.audit.length], [15, notes]);
 });

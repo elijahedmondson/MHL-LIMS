@@ -230,7 +230,7 @@ test('importing the sample files: HPA data on the assay, RRIDs suggested on cata
   assert.equal(d.uniprotFromHpa, 'P46013');
   assert.equal(d.links[0].links[0].url, 'https://www.proteinatlas.org/ENSG00000148773-MKI67');
   const cd8 = byName(t, 'CD8', 'ab101500');
-  assert.deepEqual(t.call('GET', `/api/ihc/assays/${cd8.id}`).outside.rridSuggestions[0], { rrid: 'AB_9990101', level: 'exact', why: 'same catalog number and vendor', catalog: 'ab101500', vendor: 'Abcam', name: 'Anti-CD8 antibody (sample record)', clone: 'SAMPLE-1' });
+  assert.deepEqual(t.call('GET', `/api/ihc/assays/${cd8.id}`).outside.rridSuggestions[0], { rrid: 'AB_9990101', level: 'exact', why: 'same catalog number and vendor', catalog: 'ab101500', vendor: 'Abcam', name: 'Anti-CD8 antibody (sample record)', clone: 'SAMPLE-1', host: '', reacts: '', productType: '', notPrimary: false });
   const aldob = byName(t, 'ALDOB');
   assert.match(t.call('GET', `/api/ihc/assays/${aldob.id}`).outside.rridSuggestions[0].why, /HPA antibody HPA002198/);
   // A mouse protocol shows the human data with a caution.
@@ -337,7 +337,7 @@ test('saved data from version 8 upgrades: assays get empty identifiers and no sa
   delete old.outside; old.version = 8;
   const fields = old.assays.map((a) => IHC.ASSAY_FIELDS.map(([k]) => a[k]).join('|'));
   createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
-  assert.equal(old.version, 14);   // versions 10 (no IHC web form, calendar) and 11 run after it
+  assert.equal(old.version, 15);   // versions 10 (no IHC web form, calendar) and 11 run after it
   assert.ok(old.assays.every((a) => a.target === '' && a.uniprot === '' && a.rrid === '' && Array.isArray(a.refs) && !a.refs.length));
   assert.deepEqual(old.outside.registry, { import: null, rows: [] });
   assert.deepEqual(old.assays.map((a) => IHC.ASSAY_FIELDS.map(([k]) => a[k]).join('|')), fields);
@@ -446,4 +446,138 @@ test('review: the UniProt suggested from the HPA can always be saved', () => {
   const u = t.call('GET', `/api/ihc/assays/${ki.id}`).outside.uniprotFromHpa;
   assert.equal(u.split(', ').length, 3);
   t.call('PUT', `/api/ihc/assays/${ki.id}/identifiers`, { uniprot: u });
+});
+
+// ---------- the real downloads (December 2026) ----------
+// The first import of the real files found that the registry's own export writes RRIDs as "ab:350359", which the
+// reader did not recognize: every row was thrown away. These tests hold the shapes of the real files.
+
+test('the registry export writes RRIDs as ab:nnnnnn, and that is an RRID', () => {
+  assert.equal(O.readRrid('ab:350359').value, 'AB_350359');
+  assert.equal(O.readRrid('AB:350359').value, 'AB_350359');
+  assert.equal(O.readRrid('AB_350359').value, 'AB_350359');
+  // Still not an RRID, and still says why.
+  assert.match(O.readRrid('ab:').error, /looks like AB_2722/);
+  assert.match(O.readRrid('CVCL_0030').error, /not an antibody RRID/);
+});
+
+test('the registry export is read by its own column names, repeats of one product are kept once', async () => {
+  const t = fresh();
+  const { out, res } = await importRegistry(t, sample('antibody-registry-export-sample.csv'));
+  assert.equal(out.duplicates, 1, 'the same product listed twice is kept once');
+  assert.ok(res.kept >= 5, `kept ${res.kept}`);
+  const rows = t.state.outside.registry.rows;
+  const cd8 = rows.find((r) => r.rrid === 'AB_9990101');
+  assert.deepEqual([cd8.vendor, cd8.catalog, cd8.clone, cd8.host, cd8.reacts], ['Abcam', 'ab101500', 'SAMPLE-1', 'Rabbit', 'Human | Mouse']);
+  const secondary = rows.find((r) => r.rrid === 'AB_9990105');
+  assert.equal(secondary.productType, 'Secondary antibody or reagent');
+});
+
+test('a detection reagent sharing a catalog number is suggested, but says it is not a primary antibody', async () => {
+  const t = fresh();
+  await importRegistry(t, sample('antibody-registry-export-sample.csv'));
+  const cd8 = byName(t, 'CD8', 'ab101500');
+  const list = t.call('GET', `/api/ihc/assays/${cd8.id}`).outside.rridSuggestions;
+  const primary = list.find((c) => c.rrid === 'AB_9990101');
+  const reagent = list.find((c) => c.rrid === 'AB_9990105');
+  assert.equal(primary.notPrimary, false);
+  assert.equal(primary.level, 'exact', 'the vendor matches, so the primary comes first');
+  assert.equal(list[0].rrid, 'AB_9990101');
+  assert.equal(reagent.notPrimary, true);
+  assert.equal(reagent.productType, 'Secondary antibody or reagent');
+});
+
+test('once an assay has an RRID, the registry fills the clone and host the catalog never had columns for', async () => {
+  const t = fresh();
+  await importRegistry(t, sample('antibody-registry-export-sample.csv'));
+  const cd8 = byName(t, 'CD8', 'ab101500');
+  assert.equal(t.call('GET', `/api/ihc/assays/${cd8.id}`).outside.registry, null, 'nothing until the RRID is accepted');
+  t.call('PUT', `/api/ihc/assays/${cd8.id}/identifiers`, { rrid: 'AB_9990101' });
+  const r = t.call('GET', `/api/ihc/assays/${cd8.id}`).outside.registry;
+  assert.equal(r.rrid, 'AB_9990101');
+  // The clone is new; the host and clonality this catalog read from "(rabb mAb)" in the catalog number are confirmed.
+  assert.deepEqual(r.toFill.map((f) => [f.key, f.value]), [['clone', 'SAMPLE-1']]);
+  assert.deepEqual(r.fields.map((f) => [f.key, f.state]), [['clone', 'fill'], ['host', 'agrees'], ['clonality', 'agrees']]);
+  assert.equal(r.differs.length, 0);
+  // Taking one is an ordinary edit of the assay: it is in the assay's history and the registry then agrees with it.
+  t.call('PATCH', `/api/ihc/assays/${cd8.id}`, { clone: 'SAMPLE-1' });
+  const after = t.call('GET', `/api/ihc/assays/${cd8.id}`);
+  assert.equal(after.assay.clone, 'SAMPLE-1');
+  assert.match(after.history[0].detail, /Antibody clone/);
+  assert.equal(after.outside.registry.fields.find((f) => f.key === 'clone').state, 'agrees');
+  assert.equal(after.outside.registry.toFill.length, 0);
+});
+
+test('the registry does not overwrite MHL: a different clone is shown as a disagreement, not offered as a blank', () => {
+  const row = { rrid: 'AB_1', catalog: 'x1', vendor: 'Abcam', name: 'n', clone: 'SP7', host: 'Rabbit' };
+  const hosts = IHC.HOSTS_LIST;
+  const differs = O.registryDetails(row, { clone: '7B11', host: 'Rabbit', clonality: '', from: { clone: 'entered' } }, { hosts });
+  assert.deepEqual(differs.fields.map((f) => [f.key, f.state]), [['clone', 'differs'], ['host', 'agrees'], ['clonality', 'fill']]);
+  assert.equal(differs.toFill.length, 1);
+  assert.equal(differs.differs[0].own, '7B11');
+  // Spacing, case and punctuation do not make a disagreement.
+  assert.equal(O.registryDetails(row, { clone: 'sp-7' }, { hosts }).fields[0].state, 'agrees');
+  // "Not applicable" is somebody's decision, so it is compared, never treated as an empty field to fill.
+  assert.equal(O.registryDetails(row, { host: 'Not applicable' }, { hosts }).fields.find((f) => f.key === 'host').state, 'differs');
+  // A host the assay form does not offer is not suggested (the registry also lists Llama, Pig and Cattle).
+  assert.ok(!O.registryDetails({ ...row, host: 'Llama' }, {}, { hosts }).fields.some((f) => f.key === 'host'));
+  assert.equal(O.registryDetails(null, {}, { hosts }), null);
+});
+
+test('the HPA summary keeps where in the cell the protein is, and an older file without those columns is still fine', () => {
+  const head = 'Gene\tEnsembl\tGene synonym\tGene description\tUniprot\tEvidence\tAntibody\tReliability (IH)\tReliability (IF)\tAntibody RRID\tRNA tissue specificity\tSubcellular main location\tSubcellular additional location\tProtein class\tDisease involvement';
+  const row = 'MKI67\tENSG00000148773\tKi-67, MIB-1\tMarker of proliferation Ki-67\tP46013\tEvidence at protein level\tHPA000451\tEnhanced\tSupported\tHPA000451 AB_1079186\tGroup enriched\tNucleoplasm\tNuclear bodies\tCancer-related genes\tCancer-related genes';
+  const r = O.hpaReader({ wanted: ['MKI67'] });
+  for (const l of [head, row]) r.line(l);
+  const g = r.result().genes[0];
+  assert.deepEqual([g.subcellular, g.subcellularAlso, g.proteinClass, g.disease], ['Nucleoplasm', 'Nuclear bodies', 'Cancer-related genes', 'Cancer-related genes']);
+  assert.deepEqual(r.result().missing, [], 'every column was found');
+  // The sample file has no "Disease involvement" column; that is not a problem worth telling anyone about.
+  const older = O.hpaReader({ wanted: ['MKI67'] });
+  for (const l of ['Gene\tEnsembl\tGene synonym\tGene description\tUniprot\tEvidence\tAntibody\tReliability (IH)\tRNA tissue specificity', 'MKI67\tENSG00000148773\tKi-67\td\tP46013\te\tHPA000451\tEnhanced\tGroup enriched']) older.line(l);
+  assert.deepEqual(older.result().missing, []);
+  assert.equal(older.result().genes[0].disease, '');
+});
+
+test('the outside data that ships with the catalog is loaded once, marked as the catalog’s, and does not come back when removed', () => {
+  const data = {
+    hpaVersion: '26.0', hpaFile: 'proteinatlas.tsv', hpaRows: 20162,
+    genes: [{ gene: 'MKI67', ensembl: 'ENSG00000148773', synonyms: ['Ki-67'], uniprot: ['P46013'], reliabilityIH: 'Enhanced', subcellular: 'Nucleoplasm' }],
+    registryFile: 'all_ihc_antibodies.csv', registryRows: 1058672,
+    registry: [{ rrid: 'AB_9990102', catalog: '9027S', vendor: 'Cell Signaling Technology', name: 'Ki-67 (sample)', clone: 'D2H10', host: 'Rabbit' }],
+  };
+  const withData = { ...ihcCatalog, outsideData: data };
+  const state = structuredClone(seeded);
+  const clock = { today: () => TODAY, now: () => `${TODAY}T12:00:00` };
+  const core = createCore({ state, priceList, ihcCatalog: withData, clock });
+  const call = (m, p, b = null) => { const r = core.handle(m, p, {}, b); if (r.status !== 200) throw new Error(r.json?.error); return r.json; };
+  const s = call('GET', '/api/ihc/outside');
+  assert.equal(s.hpa.genes, 1);
+  assert.equal(s.registry.rows, 1);
+  assert.equal(s.hpa.summary.by, 'CATALOG');
+  assert.equal(s.hpa.summary.shipped, true);
+  assert.equal(s.hpa.summary.licence, 'CC BY 4.0');
+  assert.equal(s.registry.import.shipped, true);
+  assert.equal(s.hpa.version, '26.0');
+  assert.equal(s.hpa.summary.rows, 20162, 'how many rows the download had is kept, not how many shipped');
+  // Starting again with the same data does not import it twice, and removing it means removing it.
+  call('POST', '/api/ihc/outside/clear', { which: 'hpa' });
+  call('POST', '/api/ihc/outside/clear', { which: 'registry' });
+  const again = createCore({ state, priceList, ihcCatalog: withData, clock });
+  const s2 = again.handle('GET', '/api/ihc/outside', {}, null).json;
+  assert.equal(s2.hpa.genes, 0);
+  assert.equal(s2.registry.rows, 0);
+});
+
+test('data that already has imported outside data is left alone by the data that ships with the catalog', () => {
+  const data = { genes: [{ gene: 'MKI67' }], registry: [{ rrid: 'AB_1', catalog: 'x' }] };
+  const state = structuredClone(seeded);
+  const clock = { today: () => TODAY, now: () => `${TODAY}T12:00:00` };
+  const first = createCore({ state, priceList, ihcCatalog, clock });
+  first.handle('POST', '/api/ihc/outside/hpa', {}, { kind: 'summary', file: 'mine.tsv', genes: [{ gene: 'CD8A' }, { gene: 'PTPRC' }] });
+  const core = createCore({ state, priceList, ihcCatalog: { ...ihcCatalog, outsideData: data }, clock });
+  const s = core.handle('GET', '/api/ihc/outside', {}, null).json;
+  assert.equal(s.hpa.genes, 2, 'what someone imported is not replaced');
+  assert.equal(s.hpa.summary.file, 'mine.tsv');
+  assert.equal(s.registry.rows, 0);
 });

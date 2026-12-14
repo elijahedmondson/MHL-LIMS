@@ -39,6 +39,9 @@ const ihcCatalog = JSON.parse(readFileSync(path.join(lims, 'src', 'SeedData', 'i
 // The antibody price sheets (cost per µL, location), converted by tools/antibody-import; optional.
 const stockFile = path.join(lims, 'src', 'SeedData', 'antibody-stock.json');
 if (existsSync(stockFile)) ihcCatalog.stockFiles = JSON.parse(readFileSync(stockFile, 'utf8')).files;
+// The HPA genes and Antibody Registry rows this catalog matches, built by tools/outside-import; optional.
+const outsideFile = path.join(lims, 'src', 'SeedData', 'outside-sources.json');
+if (existsSync(outsideFile)) ihcCatalog.outsideData = JSON.parse(readFileSync(outsideFile, 'utf8'));
 mkdirSync(BACKUP_DIR, { recursive: true });
 
 function save(state) {
@@ -80,6 +83,7 @@ const STATIC = {
   '/lib/outside.mjs': path.join(here, 'core', 'outside.mjs'),
   '/lib/calendar.mjs': path.join(here, 'core', 'calendar.mjs'),
   '/lib/antibodystock.mjs': path.join(here, 'core', 'antibodystock.mjs'),
+  '/lib/nasimport.mjs': path.join(here, 'core', 'nasimport.mjs'),
 };
 const WEB = path.join(here, 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };

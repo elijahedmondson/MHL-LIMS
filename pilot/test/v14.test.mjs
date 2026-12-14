@@ -277,7 +277,7 @@ test('saved data from version 13 upgrades: PA numbers lose "PA" unless the six d
   const pa4 = structuredClone(pa); pa4.id = 990004; pa4.number = 'PA260008B'; old.requests.push(pa4);  // follows PA260008, which moves
   old.counters = { ...old.counters, 'REQ-HP': { 26: 106 }, 'REQ-PA': { 26: 9 } }; delete old.counters.REQ;
   const { state, call } = fresh(old);
-  assert.equal(state.version, 14);
+  assert.equal(state.version, 15);
   assert.deepEqual([pa.number, pa2.number, pa3.number, pa4.number], ['260008', 'PA260097', 'PA260097A', '260008B']);
   assert.deepEqual(state.counters.REQ, { 26: 106 });
   const note = state.audit.filter((a) => a.action === 'NUMBERS_SHORTENED').at(-1);

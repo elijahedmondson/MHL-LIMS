@@ -64,8 +64,46 @@ CREATE TABLE lims.NasRequest (
     DateWorkStarted     datetime2(0)  NULL,
     DateWorkCompleted   datetime2(0)  NULL,
     DateWorkCancelled   datetime2(0)  NULL,
-    LastSyncedAt        datetime2(0)  NOT NULL CONSTRAINT DF_NasRequest_LastSyncedAt DEFAULT (sysutcdatetime())
+    LastSyncedAt        datetime2(0)  NOT NULL CONSTRAINT DF_NasRequest_LastSyncedAt DEFAULT (sysutcdatetime()),
+    -- From NAS's open-work spreadsheet (Account > Work, Open tab), imported under Billing > NAS budgets; nas_information
+    -- has none of these. See docs/nas-open-work-import.md and pilot/core/nasimport.mjs for the rules.
+    TotalBilledAmount   decimal(12,2) NULL,     -- NAS's Total Billed Amount at the last import
+    BilledAsOf          date          NULL,     -- the day of that import
+    PendingEstimate     decimal(12,2) NULL,     -- a revised estimate NAS has not authorized yet (the authorization stays)
+    InOpenWork          bit           NULL,     -- 0 once an import no longer lists it; NULL if never in an import
+    SupervisorName      nvarchar(200) NULL,
+    InstituteDivision   nvarchar(200) NULL,
+    ProjectName         nvarchar(300) NULL,     -- "Study or Project Name"
+    FinancialAccount    nvarchar(60)  NULL,     -- as the requester typed it
+    AnnualBudget        decimal(12,2) NULL,
+    ApprovalExpires     date          NULL,
+    BillingStart        date          NULL,
+    AuthorizedUsers     nvarchar(500) NULL,
+    NasComments         nvarchar(1000) NULL,
+    NasTags             nvarchar(100) NULL,
+    LastExportImportId  int           NULL       -- lims.NasExportImport (foreign key added below)
 );
+GO
+
+-- Each import of NAS's open-work spreadsheet: who, when, the file, and what it did.
+CREATE TABLE lims.NasExportImport (
+    NasExportImportId   int IDENTITY(1,1) NOT NULL CONSTRAINT PK_NasExportImport PRIMARY KEY,
+    ImportedAt          datetime2(0)  NOT NULL CONSTRAINT DF_NasExportImport_At DEFAULT (sysutcdatetime()),
+    ImportedBy          nvarchar(100) NOT NULL,
+    FileName            nvarchar(200) NOT NULL,
+    SheetName           nvarchar(100) NULL,
+    RowsRead            int           NOT NULL,
+    Updated             int           NOT NULL,
+    Unchanged           int           NOT NULL,
+    Added               int           NOT NULL,
+    NotAuthorizedYet    int           NOT NULL,
+    OtherServiceArea    int           NOT NULL,
+    MissingFromFile     int           NOT NULL,
+    Closed              int           NOT NULL,
+    Problems            int           NOT NULL
+);
+GO
+ALTER TABLE lims.NasRequest ADD CONSTRAINT FK_NasRequest_NasExportImport FOREIGN KEY (LastExportImportId) REFERENCES lims.NasExportImport (NasExportImportId);
 GO
 
 CREATE TABLE lims.Study (

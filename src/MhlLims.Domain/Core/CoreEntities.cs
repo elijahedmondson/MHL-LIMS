@@ -59,6 +59,23 @@ public class NasRequest
     public DateTime? DateWorkCompleted { get; set; }
     public DateTime? DateWorkCancelled { get; set; }
     public DateTime LastSyncedAt { get; set; }
+
+    // From NAS's open-work spreadsheet (pilot version 15; docs/nas-open-work-import.md).
+    public decimal? TotalBilledAmount { get; set; }
+    public DateOnly? BilledAsOf { get; set; }
+    public decimal? PendingEstimate { get; set; }
+    public bool? InOpenWork { get; set; }
+    public string? SupervisorName { get; set; }
+    public string? InstituteDivision { get; set; }
+    public string? ProjectName { get; set; }
+    public string? FinancialAccount { get; set; }
+    public decimal? AnnualBudget { get; set; }
+    public DateOnly? ApprovalExpires { get; set; }
+    public DateOnly? BillingStart { get; set; }
+    public string? AuthorizedUsers { get; set; }
+    public string? NasComments { get; set; }
+    public string? NasTags { get; set; }
+    public int? LastExportImportId { get; set; }
 }
 
 public class Study : IHasModifiedBy

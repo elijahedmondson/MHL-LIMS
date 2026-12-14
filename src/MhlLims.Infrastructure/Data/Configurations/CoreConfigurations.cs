@@ -50,6 +50,16 @@ internal sealed class NasRequestConfiguration : IEntityTypeConfiguration<NasRequ
         b.Property(x => x.TotalEstimatedCost).HasPrecision(12, 2);
         b.Property(x => x.AuthorizedAmount).HasPrecision(12, 2);
         b.Property(x => x.CostpointProjectId).HasMaxLength(30);
+        b.Property(x => x.TotalBilledAmount).HasPrecision(12, 2);
+        b.Property(x => x.PendingEstimate).HasPrecision(12, 2);
+        b.Property(x => x.AnnualBudget).HasPrecision(12, 2);
+        b.Property(x => x.SupervisorName).HasMaxLength(200);
+        b.Property(x => x.InstituteDivision).HasMaxLength(200);
+        b.Property(x => x.ProjectName).HasMaxLength(300);
+        b.Property(x => x.FinancialAccount).HasMaxLength(60);
+        b.Property(x => x.AuthorizedUsers).HasMaxLength(500);
+        b.Property(x => x.NasComments).HasMaxLength(1000);
+        b.Property(x => x.NasTags).HasMaxLength(100);
     }
 }
 

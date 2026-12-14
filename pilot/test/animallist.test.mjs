@@ -34,7 +34,7 @@ test('headings are recognized however the investigator words them, and the heade
   const m = (h) => A.matchHeader(h);
   assert.deepEqual(['Animal ID*', 'Mouse #', 'Ear Tag #', 'ID', 'Treatment Group', 'Gender', 'Sex (M/F)', 'DOB', 'Date of Birth (yyyy-mm-dd)', 'Cage #', 'Comments', 'Weight (g)', 'Animal weight'].map(m),
     ['label', 'label', 'label', 'label', 'groupCode', 'sex', 'sex', 'dob', 'dob', 'cage', 'notes', null, null]);
-  const grid = [['Abernathy lab, necropsy submission'], ['NAS 26-0471', 'Investigator'], [], ['Mouse #', 'Group', 'Gender', 'Weight (g)'], ['4101', 'G1', 'Female', '21.5']];
+  const grid = [['Abernathy lab, necropsy submission'], ['NAS CS900471', 'Investigator'], [], ['Mouse #', 'Group', 'Gender', 'Weight (g)'], ['4101', 'G1', 'Female', '21.5']];
   const h = A.findHeader(grid);
   assert.deepEqual([h.row, h.map, h.unknown], [3, { label: 0, groupCode: 1, sex: 2 }, ['Weight (g)']]);
   assert.equal(A.findHeader([['Group', 'Sex'], ['G1', 'F']]), null, 'no animal ID column, no header');
@@ -92,7 +92,7 @@ test('a customer\'s own workbook is read from the right tab, and the sample with
 
 // ---------- the template ----------
 test('the template is a real workbook: request details on top, the headings, drop-downs, and it reads back', async () => {
-  const sheetsIn = A.templateSheets({ investigator: 'Abernathy, Grace', nasNumber: '26-0471', study: 'ZAP2215', speciesName: 'Mouse', expected: 16, groups: ['G1', 'G2'] });
+  const sheetsIn = A.templateSheets({ investigator: 'Abernathy, Grace', nasNumber: 'CS900471', study: 'ZAP2215', speciesName: 'Mouse', expected: 16, groups: ['G1', 'G2'] });
   const bytes = writeXlsx(sheetsIn);
   assert.deepEqual([...bytes.slice(0, 4)], [0x50, 0x4B, 0x03, 0x04]);
   assert.deepEqual(writeXlsx(sheetsIn), bytes, 'the same input gives the same file');

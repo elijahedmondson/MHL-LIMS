@@ -76,23 +76,28 @@ function meter(f) {
   if (f.authorized == null) return '<p class="muted">No NAS authorization on file.</p>';
   const pct = (v) => Math.min(100, (v / f.authorized) * 100);
   const shared = f.nasRequests > 1;
-  if (shared) {
-    // A NAS request funding several requests: the bar is everything charged to it; this request's share is in the key.
-    const over = f.nasCharged > f.authorized;
+  const billed = f.billedInNas != null;
+  const pendingNote = f.pendingEstimate != null ? `<p class="small warn-text">NAS has a new estimate of ${money(f.pendingEstimate)} that is not authorized yet.</p>` : '';
+  if (shared || billed) {
+    // A NAS request funding several requests, or one whose billed amount has come from NAS: the bar is everything spent
+    // on it (charged in the LIMS, plus what NAS billed beyond the LIMS's billing files); this request's share is in the
+    // key. "Not spent yet" is of the authorization; the NAS budget page's "left" also holds back what estimates expect.
+    const over = f.overAuthorized;
     return `
     <div class="meter">
-      <div class="meter-bar ${over ? 'over' : ''}" role="img" aria-label="Charged ${money(f.nasCharged)} of ${money(f.authorized)} authorized, across ${f.nasRequests} requests">
-        <div class="meter-fill" style="width:${pct(f.nasCharged)}%"></div>
-        <div class="meter-est" style="left:calc(${pct(f.nasEstimated)}% - 1px)" title="Estimates of all ${f.nasRequests} requests ${money(f.nasEstimated)}"></div>
+      <div class="meter-bar ${over ? 'over' : ''}" role="img" aria-label="Spent ${money(f.nasSpent)} of ${money(f.authorized)} authorized${shared ? `, across ${f.nasRequests} requests` : ''}">
+        <div class="meter-fill" style="width:${pct(f.nasSpent)}%"></div>
+        <div class="meter-est" style="left:calc(${pct(f.nasEstimated)}% - 1px)" title="Estimates of ${shared ? `all ${f.nasRequests} requests` : 'the request'} ${money(f.nasEstimated)}"></div>
       </div>
       <div class="meter-key">
         <div><b>${money(f.charged)}</b>charged to this request (estimate ${money(f.estimate)})</div>
-        <div><b>${money(f.nasCharged)}</b>charged across the ${f.nasRequests} requests on the NAS request</div>
-        <div><b style="color:${over ? 'var(--amber)' : 'inherit'}">${money(Math.abs(f.remaining))}</b>${over ? 'over' : 'left of'} ${money(f.authorized)}</div>
+        ${shared ? `<div><b>${money(f.nasCharged)}</b>charged across the ${f.nasRequests} requests on the NAS request</div>` : ''}
+        ${billed ? `<div><b>${money(f.billedInNas)}</b>billed in NAS${f.billedOn ? ` (import of ${fmtDate(f.billedOn)})` : ''}</div>` : ''}
+        <div><b style="color:${over ? 'var(--amber)' : 'inherit'}">${money(over ? -f.remaining : Math.max(0, f.remaining))}</b>${over ? 'over' : 'not spent yet of'} ${money(f.authorized)}</div>
       </div>
-    </div>`;
+    </div>${pendingNote}`;
   }
-  const over = f.charged > f.authorized;
+  const over = f.overAuthorized;
   return `
     <div class="meter">
       <div class="meter-bar ${over ? 'over' : ''}" role="img" aria-label="Charged ${money(f.charged)} of ${money(f.authorized)} authorized">
@@ -102,9 +107,9 @@ function meter(f) {
       <div class="meter-key">
         <div><b>${money(f.charged)}</b>charged so far</div>
         <div><b>${money(f.estimate)}</b>estimate</div>
-        <div><b style="color:${over ? 'var(--amber)' : 'inherit'}">${money(Math.abs(f.remaining))}</b>${over ? 'over' : 'left of'} ${money(f.authorized)}</div>
+        <div><b style="color:${over ? 'var(--amber)' : 'inherit'}">${money(over ? -f.remaining : Math.max(0, f.remaining))}</b>${over ? 'over' : 'not spent yet of'} ${money(f.authorized)}</div>
       </div>
-    </div>`;
+    </div>${pendingNote}`;
 }
 
 function overviewTab(box, d, meta, reload) {
@@ -119,7 +124,7 @@ function overviewTab(box, d, meta, reload) {
       <div>
         <h2>Funding</h2>
         <dl class="dl">
-          <dt>NAS#</dt><dd>${d.nas ? `${esc(d.nas.number)}<span class="src">from NAS</span>` : '<span class="badge warn">Not linked yet</span>'}</dd>
+          <dt>NAS#</dt><dd>${d.nas ? `<a class="idtxt" href="#/billing/nas/${d.nas.id}">${esc(d.nas.number)}</a>${d.nas.nasStatus ? ` <span class="small muted">${esc(d.nas.nasStatus)}</span>` : ''}<span class="src">from NAS</span>` : '<span class="badge warn">Not linked yet</span>'}</dd>
           <dt>Project</dt><dd>${esc(r.project || 'None')}<span class="src">${d.ihcOrder?.fromWebForm && !d.nas ? 'from the old IHC web form' : 'Costpoint'}</span></dd>
           ${d.nas && d.financials.otherRequests.length ? `<dt>Shared with</dt><dd>${d.financials.otherRequests.map((x) => `<a class="idtxt" href="#/request/${x.id}">${esc(x.number)}</a>`).join(', ')} <span class="muted small">also funded by NAS# ${esc(d.nas.number)}</span></dd>` : ''}
           ${d.ihcOrder ? `<dt>IHC request</dt><dd><a class="idtxt" href="#/molecular/request/${d.ihcOrder.id}">${esc(d.ihcOrder.number)}</a> <span class="muted small">${d.ihcOrder.fromWebForm ? 'from the old web form' : 'ordered with this request'} ${fmtDate(d.ihcOrder.orderedOn)}; worksheet and assignment under Molecular</span></dd>` : ''}

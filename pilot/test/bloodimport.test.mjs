@@ -196,7 +196,8 @@ test('an unmatched sample ID suggests MHL numbers close to it on open requests (
 test('the listener\'s port settings are checked and saved with the data', () => {
   assert.deepEqual(readSerialSettings({}), SERIAL_DEFAULTS);
   assert.deepEqual(readSerialSettings({ baudRate: '19200', dataBits: 7, parity: 'even', stopBits: '2', flowControl: 'hardware', signals: false, gapSeconds: 200 }),
-    { baudRate: 19200, dataBits: 7, parity: 'even', stopBits: 2, flowControl: 'hardware', signals: false, gapSeconds: 60 });
+    { baudRate: 19200, dataBits: 7, parity: 'even', stopBits: 2, flowControl: 'hardware', signals: false, gapSeconds: 60, instrument: '' });
+  assert.equal(readSerialSettings({ instrument: 'PICCOLO' }).instrument, 'PICCOLO');
   assert.deepEqual(readSerialSettings({ baudRate: 1234, parity: 'mark', flowControl: 'xon', gapSeconds: 1 }), { ...SERIAL_DEFAULTS, gapSeconds: 3 });
   const t = fresh();
   assert.deepEqual(t.call('GET', '/api/bloodwork').serialListener, SERIAL_DEFAULTS);
@@ -207,4 +208,129 @@ test('the listener\'s port settings are checked and saved with the data', () => 
 test('the standalone bundle has the listener settings, the captures pages and the cleaner', () => {
   const src = bundleModules();
   for (const s of ['Close PuTTY first', 'bufferSize: 65536', 'setSignals', 'windows-1252', 'Analyzer captures', 'renderCapture', 'serialpill', 'beforeunload', 'Did you mean', 'cleanPrintout', 'decodeInstrumentText']) assert.ok(src.includes(s), s);
+});
+
+// ---------- regressions found in review ----------
+test('a long log is read whole on its first import though only 200,000 characters are kept; importing it again finds it already imported', () => {
+  const t = fresh();
+  const many = Array.from({ length: 400 }, (_, i) => printout(String(27000000 + i))).join('\r\n');   // about 290,000 characters
+  assert.ok(many.length > 200_000);
+  const first = t.call('POST', '/api/bloodwork/import', { fileName: 'day.log', text: many, source: 'folder' });
+  assert.equal(first.imported, 400, 'every printout is read');
+  const cap = t.state.bloodwork.captures.find((c) => c.id === first.captureId);
+  assert.deepEqual([cap.cut, cap.status, cap.text.length], [true, 'READ', 200_000]);
+  assert.match(cap.error, /first 200,000 characters/);
+  const n = t.state.bloodwork.captures.length;
+  const again = t.call('POST', '/api/bloodwork/import', { fileName: 'day.log', text: many, source: 'folder' });
+  assert.deepEqual([again.imported, again.duplicates, again.captureId, t.state.bloodwork.captures.length], [0, 400, first.captureId, n], 'no second capture');
+});
+
+test('the listener joins across a stray blank capture, a pause before the sample ID, and a printout sent line by line', () => {
+  const t = fresh();
+  const whole = printout('26000308');
+  const cut = whole.indexOf('BUN');
+  listen(t, whole.slice(0, cut), 'L1');
+  t.wait(5); listen(t, '\r\n\x11', 'L1');   // a stray line end (the listener no longer sends these, but the LIMS steps past them)
+  t.wait(5);
+  const b = listen(t, whole.slice(cut), 'L1');
+  assert.equal(t.state.bloodwork.results.find((x) => x.id === b.results[0].id).analytes.length, 14);
+  // Cut just before "Patient ID": the start alone waits; the rest, starting with the ID, is read with it.
+  const id = whole.indexOf('Patient ID');
+  const head = listen(t, whole.slice(0, id).replace('26000308', '26000309'), 'L2');
+  assert.deepEqual([head.imported, head.waiting], [0, true]);
+  assert.match(head.error, /Only the start of a printout so far/);
+  t.wait(5);
+  const rest = listen(t, whole.slice(id).replace('26000308', '26000309'), 'L2');
+  const r = t.state.bloodwork.results.find((x) => x.id === rest.results[0].id);
+  assert.deepEqual([rest.joinedTo, r.instrument, r.testedOn, r.analytes.length], [head.captureId, 'VS2', '2026-11-05', 14]);
+  // Header, then the date, then the ID and results: three parts, one printout.
+  const lines = whole.replace('26000308', '26000310').split('\r\n');
+  const p1 = listen(t, `${lines.slice(0, 3).join('\r\n')}\r\n`, 'L3'); t.wait(4);
+  const p2 = listen(t, `${lines.slice(3, 5).join('\r\n')}\r\n`, 'L3'); t.wait(4);
+  const p3 = listen(t, lines.slice(5).join('\r\n'), 'L3');
+  assert.deepEqual([p1.waiting, p2.joinedTo, p3.joinedTo, p3.imported], [true, p1.captureId, p2.captureId, 1]);
+  assert.equal(t.state.bloodwork.results.find((x) => x.id === p3.results[0].id).sampleId, '26000310');
+});
+
+test('two headerless printouts close together are not merged: both have results for the same analytes', () => {
+  const t = fresh();
+  const headless = (phl) => printout(phl).replace(/^.*VETSCAN VS2.*\r\n/m, '').replace('Patient ID:', 'Patient:').replace(/Printed by VS2.*$/m, '');
+  const a = listen(t, headless('26000311'), 'L9');
+  t.wait(40);
+  const b = listen(t, headless('26000312').replace('ALT      41', 'ALT      44'), 'L9');
+  assert.equal(b.joinedTo, null);
+  assert.equal(b.imported, 1);
+  assert.ok(t.state.bloodwork.results.some((x) => x.id === a.results[0].id), 'the first one stays');
+});
+
+test('reading again never brings back a rejected result, and the analyzer chosen is kept (work it out clears it)', () => {
+  const t = fresh();
+  const res = t.call('POST', '/api/bloodwork/import', { fileName: 'p', text: printout('26000313'), source: 'paste' });
+  t.call('POST', `/api/bloodwork/results/${res.results[0].id}/reject`, { reason: 'QC failed, rerun' });
+  const again = t.call('POST', `/api/bloodwork/captures/${res.captureId}/read`, {});
+  assert.deepEqual([again.imported, again.duplicates], [0, 1]);
+  // A printout that names its analyzer is taken at its word; a choice only fills in for one that does not.
+  const pic = readFileSync(path.join(here, '..', 'samples', 'instruments', 'Piccolo-session-2026-11-05.txt'), 'utf8');
+  const p = t.call('POST', '/api/bloodwork/import', { fileName: 'pic', text: pic, source: 'paste', instrument: 'VS2' });
+  assert.ok(p.results.every((x) => t.state.bloodwork.results.find((y) => y.id === x.id).instrument === 'PICCOLO'));
+  const headless = printout('26000314').replace(/^.*VETSCAN VS2.*\r\n/m, '').replace(/Printed by VS2.*$/m, '');
+  const h = t.call('POST', '/api/bloodwork/import', { fileName: 'h', text: headless, source: 'paste', instrument: 'PICCOLO' });
+  assert.equal(t.state.bloodwork.results.find((x) => x.id === h.results[0].id).instrument, 'PICCOLO');
+  const h2 = t.call('POST', `/api/bloodwork/captures/${h.captureId}/read`, { instrument: '' });
+  assert.equal(t.state.bloodwork.results.find((x) => x.id === h2.results[0].id).instrument, 'ABAXIS');
+  assert.equal(t.state.bloodwork.captures.find((c) => c.id === h.captureId).instrument, '');
+});
+
+test('past 300 captures whole read chains go together, so no part is left behind', () => {
+  const t = fresh();
+  const whole = printout('26000315');
+  const cut = whole.indexOf('BUN');
+  const a = listen(t, whole.slice(0, cut), 'J'); t.wait(5);
+  const b = listen(t, whole.slice(cut), 'J');
+  assert.equal(b.joinedTo, a.captureId);
+  for (let i = 0; i < 305; i++) t.call('POST', '/api/bloodwork/import', { fileName: `p${i}`, text: `nothing ${i}`, source: 'paste' });
+  for (let i = 0; i < 305; i++) t.call('POST', '/api/bloodwork/import', { fileName: `r${i}`, text: printout(String(28000000 + i)), source: 'paste' });
+  const ids = new Set(t.state.bloodwork.captures.map((c) => c.id));
+  assert.ok(t.state.bloodwork.captures.length <= 610);
+  assert.equal(ids.has(a.captureId), ids.has(b.captureId), 'the two parts stay or go together');
+  for (const c of t.state.bloodwork.captures.filter((x) => x.joinedInto)) assert.ok(ids.has(c.joinedInto), 'no part points at a removed capture');
+  // The saved size is what counts: control characters take six characters each.
+  const kept = t.state.bloodwork.captures.reduce((n, c) => n + JSON.stringify(c.text).length, 0);
+  assert.ok(kept <= 600_000 + 210_000, `kept ${kept}`);
+});
+
+test('the cleaner reads parameters that look like text, keeps µ after a command, reads underlining both ways, and is fast', () => {
+  const read = (text) => BW.parseAbaxis(text);
+  const base = 'VETSCAN VS2\r\nPatient ID: 26000316\r\nALB 3.1 g/dL 2.5-4.8\r\nTBA 12 µmol/L 0-35\r\n';
+  const cases = {
+    'ESC ! "0"': base.replace('Patient', '\x1b!0Patient'),
+    'ESC ! 0x80': base.replace('Patient', '\x1b!€Patient'),
+    'ESC - "1" (underline on)': base.replace('ALB', '\x1b-1ALB'),
+    'ESC ( B': base.replace('Patient', '\x1b(BPatient'),
+    'GS V "B" 0 (cut)': `${base}\x1dVB\x00`,
+    'ESC E then µ': base.replace('µmol', '\x1bEµmol'),
+    'underline _<BS>x': base.replace('Patient', [...'Patient'].map((c) => `_\b${c}`).join('')),
+    'underline x<BS>_': base.replace('Patient', [...'Patient'].map((c) => `${c}\b_`).join('')),
+    'ESC * bit image': base.replace('Patient', '\x1b*\x00\x03\x00\x41\x42\x43Patient'),
+    'ESC E 1 (POS bold with a binary flag)': base.replace('Patient', '\x1bE\x01Patient'),
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    const p = read(text);
+    assert.deepEqual([p.sampleId, p.analytes.map((a) => a.code).join(','), p.analytes.find((a) => a.code === 'TBA')?.unit], ['26000316', 'ALB,TBA', 'µmol/L'], name);
+  }
+  assert.equal(BW.cleanPrintout('\x1bE105 mg/dL'), '105 mg/dL', 'bold (ESC/P) followed by digits keeps them');
+  assert.equal(BW.showControls('a\rb\rc'), 'a<CR>\nb<CR>\nc', 'CR-only line ends are shown one per line');
+  const started = Date.now();
+  BW.cleanPrintout('A\b'.repeat(100_000));
+  assert.ok(Date.now() - started < 300, 'one pass, not a loop per backspace');
+});
+
+test('the list shows a suggestion only when one MHL number is closest; an unreadable folder file is noted once', () => {
+  const cands = [{ phl: '26000321' }, { phl: '26000322' }, { phl: '26000312' }];
+  assert.equal(BW.bestNearId('26000320', cands), null, 'one digit off fits several animals');
+  assert.equal(BW.bestNearId('26000921', [...cands, { phl: '26000912' }]).phl, '26000912', 'a swap beats a single different digit');
+  const t = fresh();
+  const before = t.state.audit.filter((a) => a.action === 'BLOODWORK_NOT_READ').length;
+  for (let i = 0; i < 3; i++) t.call('POST', '/api/bloodwork/import', { fileName: 'odd.txt', text: 'Not a printout\r\n', source: 'folder' });
+  assert.equal(t.state.audit.filter((a) => a.action === 'BLOODWORK_NOT_READ').length, before + 1);
 });

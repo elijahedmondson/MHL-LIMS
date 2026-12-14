@@ -1,0 +1,8 @@
+RRID,Name,Vendor,CatalogNumber,TargetSpecies,CloneID,Applications,Description,HostSpecies,NamedTargetSpecies,IHCTestedSpecies,IHCFormat,IHCSpeciesByFormat,ProductType,SourceURL,FieldProvenance,EnrichmentStatus,EnrichmentNotes
+ab:9990101,Anti-CD8 antibody (sample record),Abcam,ab101500,,SAMPLE-1,IHC,This monoclonal targets CD8,Rabbit,Human | Mouse,,,,,,,Input text only,
+ab:9990101,Anti-CD8 antibody (sample record) 100 uL,Abcam,ab101500,,SAMPLE-1,IHC,This monoclonal targets CD8,Rabbit,Human | Mouse,,,,,,,Input text only,
+ab:9990102,Ki-67 rabbit mAb (sample record),Cell Signaling Technology,9027S,,,IHC,This monoclonal targets Ki-67,Rabbit,Human,,,,,,,Input text only,
+ab:9990103,CD8a monoclonal antibody (sample record),Thermo Fisher Scientific,14-0195-82,,SAMPLE-3,IHC,This monoclonal targets CD8a,Rat,Mouse,,,,,,,Input text only,
+ab:9990104,Biotin rat anti-mouse CD45R/B220 (sample record),BD Biosciences,553086,,SAMPLE-4,IHC,This monoclonal targets CD45R,Rat,Mouse,,,,,,,Input text only,
+ab:9990105,Goat anti-rabbit IgG HRP (sample record),Vector Laboratories,ab101500,,,IHC,A detection reagent,Goat,,,,,Secondary antibody or reagent,,,Input text only,
+ab:9990106,Anti-sample-target antibody (sample record),Proteintech,15421-1-AP,,,IHC,This polyclonal targets a sample target,Llama,Mouse,,,,,,,Input text only,

@@ -60,7 +60,7 @@ test('search finds requests by every identifier', () => {
 test('intake creates a request, MHL numbers and a study from an approved NAS request', () => {
   const { ok, err, state } = setup();
   const nas = ok('POST', '/api/nas', { requesterLast: 'Tester', requesterFirst: 'Ana', authorized: 3000, type: 'NECRO-FULL', n: 5, species: 'MOUSE', description: 'Test' }).nas;
-  assert.match(nas.number, /^26-\d{4}$/);
+  assert.match(nas.number, /^CS9\d{5}$/);
   const before = state.subjects.length;
   const res = ok('POST', '/api/requests', {
     nasId: nas.id, type: 'NECRO-FULL', n: 5, species: 'MOUSE', priority: 'S',

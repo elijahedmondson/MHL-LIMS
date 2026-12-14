@@ -219,7 +219,11 @@ async function unzip(bytes) {
   }
   return async (name) => { const f = files[name]; if (!f) return null; return td(f.method === 8 ? await inflateRaw(f.data) : f.data); };
 }
-const xmlText = (s) => s.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+// Character references (&#13; for a carriage return, as some writers use) are decoded too, before &amp; so that
+// "&amp;#13;" stays the text "&#13;".
+const charRef = (n) => (n > 0 && n <= 0x10FFFF ? String.fromCodePoint(n) : '');
+const xmlText = (s) => s.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+  .replace(/&#(\d+);/g, (_, d) => charRef(Number(d))).replace(/&#x([0-9a-f]+);/gi, (_, h) => charRef(parseInt(h, 16))).replace(/&amp;/g, '&');
 const colIndex = (ref) => { let n = 0; for (const ch of ref.replace(/\d+$/, '')) n = n * 26 + (ch.charCodeAt(0) - 64); return n - 1; };
 
 export async function xlsxToGrid(bytes) {

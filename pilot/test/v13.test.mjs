@@ -197,7 +197,7 @@ test('saved data from version 12 upgrades: HP and the letter are dropped unless 
   const taken = hp.find((r) => r.number === 'HP260101');
   const typed = structuredClone(taken); typed.id = 999001; typed.number = '260101'; old.requests.push(typed);
   const { state, call } = fresh(old);
-  assert.equal(state.version, 14);
+  assert.equal(state.version, 15);
   assert.ok(state.protocols.necropsy.every((p) => p.collections && p.collections.cbc === false));
   assert.ok(hp.filter((r) => r !== taken).every((r) => /^26\d{4}$/.test(r.number)));
   assert.equal(taken.number, 'HP260101', 'version 14 leaves it too: 260101 is still taken');

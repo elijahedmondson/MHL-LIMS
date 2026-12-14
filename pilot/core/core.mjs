@@ -22,6 +22,7 @@ import * as ANIMALS from './animallist.mjs';
 import * as OUT from './outside.mjs';
 import * as CALX from './calendar.mjs';
 import * as STOCK from './antibodystock.mjs';
+import * as NASX from './nasimport.mjs';
 import { DEFAULT_PER_SLIDE_UL } from './dilution.mjs';
 import { describe, sig, fisherExact } from './stats.mjs';
 import { AREAS, AREA_ORDER, TERMINAL_AREAS, REQUEST_TYPES, SPECIES, DICTIONARIES, NECROPSY_EXTRAS, PERFUSION_CODES, PATHOLOGISTS } from './defs.mjs';
@@ -38,11 +39,11 @@ export function addDays(iso, days) {
 
 export function emptyState(today) {
   return {
-    version: 14,
+    version: 15,
     createdOn: today,
     settings: { initials: '', pricingFrom: '2026-01-01', instrumentFolders: { chemistry: '', hematology: '' } },
     counters: {},
-    nas: [], requests: [], subjects: [], events: [], studies: [], necropsies: {},
+    nas: [], nasImports: [], requests: [], subjects: [], events: [], studies: [], necropsies: {},
     charges: [], reviews: [], batches: [], audit: [],
     assays: [], ihcRequests: [],
     pathology: {}, pathAssign: {},
@@ -66,6 +67,16 @@ export const newOutside = () => ({ hpa: { version: '', summary: null, tissue: nu
 // P:\Static holds years of scans, so the AT2 starts reading from the day the LIMS is set up (change it under Scanners).
 const newWsi = (today = '') => ({ scanners: WSIX.SCANNERS.map((s) => ({ ...s, status: 'Available', folder: s.id === 'AT2' ? 'P:\\Static' : '', serials: [], notes: '',
   fileNames: s.id === 'AT2' ? 'number' : 'slide', since: s.id === 'AT2' ? today : '' })), images: [], runs: [] });
+
+// Data saved before version 15: NAS budgets can be brought up to date from NAS's open-work spreadsheet. Nothing saved
+// changes: a NAS request that has never been in an import has no NAS status or billed amount, and its budget is counted
+// exactly as before; the imports start with an empty log.
+export function upgradeToV15(state) {
+  if (state.version >= 15) return false;
+  state.nasImports ||= [];
+  state.version = 15;
+  return true;
+}
 
 // Data saved before version 14: request numbers are six digits for every lab, so the PA lab's lose "PA" too
 // (PA260008 becomes 260008), unless the six digits are already taken (then the number is left as it was); the labs
@@ -335,7 +346,7 @@ const round2 = (x) => Math.round(x * 100) / 100;
 
 // The serial port settings the bloodwork listener opens a port with. Web Serial offers no XON/XOFF flow control, so a
 // PuTTY session set to XON/XOFF is matched with "none" (the analyzer rarely pauses a printout that way).
-export const SERIAL_DEFAULTS = { baudRate: 9600, dataBits: 8, parity: 'none', stopBits: 1, flowControl: 'none', signals: true, gapSeconds: 10 };
+export const SERIAL_DEFAULTS = { baudRate: 9600, dataBits: 8, parity: 'none', stopBits: 1, flowControl: 'none', signals: true, gapSeconds: 10, instrument: '' };
 export const SERIAL_SPEEDS = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200];
 export function readSerialSettings(b = {}) {
   const pick = (v, list, d) => (list.includes(v) ? v : d);
@@ -344,6 +355,7 @@ export function readSerialSettings(b = {}) {
     baudRate: pick(Number(b.baudRate), SERIAL_SPEEDS, SERIAL_DEFAULTS.baudRate), dataBits: pick(Number(b.dataBits), [7, 8], 8), parity: pick(b.parity, ['none', 'even', 'odd'], 'none'),
     stopBits: pick(Number(b.stopBits), [1, 2], 1), flowControl: pick(b.flowControl, ['none', 'hardware'], 'none'), signals: b.signals !== false,
     gapSeconds: Number.isFinite(gap) ? Math.max(3, Math.min(60, gap)) : SERIAL_DEFAULTS.gapSeconds,
+    instrument: pick(b.instrument, ['VS2', 'PICCOLO'], ''),   // the analyzer on this port, for printouts that do not say
   };
 }
 
@@ -379,6 +391,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   if (upgradeToV12(state, () => clock.now())) commit();
   if (upgradeToV13(state, () => clock.now())) commit();
   if (upgradeToV14(state, () => clock.now())) commit();
+  if (upgradeToV15(state)) commit();
 
   function audit(action, entity, entityId, detail = '', who = null) {
     state.audit.push({ id: nextId(), at: clock.now(), by: who || by(), action, entity, entityId, detail });
@@ -415,18 +428,23 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   const chargesOf = (r) => state.charges.filter((c) => c.requestId === r.id);
   // A NAS request can fund several LIMS requests (say a pilot and then the main study); they share its authorization.
   const requestsOfNas = (nas) => state.requests.filter((r) => r.nasId === nas.id).sort((a, b) => a.id - b.id);
-  function nasUsage(nas, { except = null } = {}) {
+  // What each request has taken of the authorization is its estimate, or what has been charged to it if that is more;
+  // once NAS's billed amount has been imported, what NAS has billed counts too (see NASX.nasBudget). overrides: the
+  // authorized and billed amounts an import would set, to show what is left after it.
+  function nasUsage(nas, { except = null, overrides = null } = {}) {
     const reqs = requestsOfNas(nas).filter((r) => r.id !== except);
     const ids = new Set(reqs.map((r) => r.id));
     const live = state.charges.filter((c) => ids.has(c.requestId) && c.status !== 'VOID');
     const chargedOn = (r) => R.sumMoney(live.filter((c) => c.requestId === r.id).map((c) => c.amount));
-    const estimated = R.sumMoney(reqs.map((r) => r.estimateTotal));
-    const charged = R.sumMoney(live.map((c) => c.amount));
-    // What each request has taken of the authorization: its estimate, or what has been charged to it if that is more.
-    const committed = R.sumMoney(reqs.map((r) => Math.max(r.estimateTotal, chargedOn(r))));
+    const releasedOn = (r) => R.sumMoney(live.filter((c) => c.requestId === r.id && c.status === 'RELEASED').map((c) => c.amount));
+    const authorized = overrides ? overrides.authorized : nas.authorized;
+    const billed = overrides ? overrides.billed : nas.billed ?? null;
+    const b = NASX.nasBudget(authorized, billed, reqs.map((r) => ({ estimate: r.estimateTotal, charged: chargedOn(r), released: releasedOn(r) })));
     return {
       requests: reqs.map((r) => ({ id: r.id, number: r.number, status: r.status, type: r.type, estimateTotal: r.estimateTotal, charged: chargedOn(r), estimatePhase: r.estimatePhase || '' })),
-      estimated, charged, committed, remaining: round2(nas.authorized - committed),
+      estimated: b.estimated, charged: b.charged, released: b.released, billed: b.billed, billedOn: overrides ? clock.today() : nas.billedOn || null, outside: b.outside, spent: b.spent,
+      // Over by the authorization the import would set (taken from NAS's whole-dollar estimate) when checking an import.
+      committed: b.committed, remaining: b.remaining, over: NASX.isOver(b.remaining, overrides ? { ...nas, authorized, syncedOn: nas.syncedOn || 'import' } : nas),
     };
   }
   const nasView = (n) => ({ ...n, usage: nasUsage(n) });
@@ -498,8 +516,13 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const authorized = nas?.authorized ?? null;
     const u = nas ? nasUsage(nas) : null;
     const nasCharged = u ? u.charged : charged;
-    return { authorized, estimate: r.estimateTotal, charged, released, remaining: authorized == null ? null : round2(authorized - nasCharged),
-      nasCharged, nasEstimated: u ? u.estimated : r.estimateTotal, nasRequests: u ? u.requests.length : 1,
+    // Spent on the NAS request: what its requests have been charged, or, once NAS's billed amount is imported, that
+    // (or what the LIMS has released, if more) and what the LIMS has not released yet.
+    const nasSpent = u ? u.spent : charged;
+    const remaining = authorized == null ? null : round2(authorized - nasSpent);
+    return { authorized, estimate: r.estimateTotal, charged, released, remaining, overAuthorized: remaining != null && NASX.isOver(remaining, nas),
+      nasCharged, nasSpent, billedInNas: u ? u.billed : null, billedOn: u ? u.billedOn : null, nasStatus: nas?.nasStatus || null, pendingEstimate: nas?.pendingEstimate ?? null,
+      nasEstimated: u ? u.estimated : r.estimateTotal, nasRequests: u ? u.requests.length : 1,
       otherRequests: u ? u.requests.filter((x) => x.id !== r.id).map((x) => ({ id: x.id, number: x.number })) : [] };
   }
 
@@ -508,8 +531,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function billingSummary(r) {
     const f = financials(r);
     const nas = nasOf(r);
-    const level = f.authorized != null && f.nasCharged > f.authorized ? 'OVER_AUTHORIZED' : f.estimate && f.charged > f.estimate ? 'OVER_ESTIMATE' : 'OK';
+    const level = f.overAuthorized ? 'OVER_AUTHORIZED' : f.estimate && f.charged > f.estimate ? 'OVER_ESTIMATE' : 'OK';
     return { charged: f.charged, released: f.released, estimate: f.estimate, authorized: f.authorized, nasNumber: nas?.number || null, nasRequests: f.nasRequests, nasCharged: f.nasCharged,
+      nasSpent: f.nasSpent, billedInNas: f.billedInNas,
       pctOfEstimate: f.estimate ? Math.round((f.charged / f.estimate) * 1000) / 10 : null, state: level };
   }
 
@@ -573,7 +597,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       const order = r.webRequestId ? state.ihcRequests.find((w) => w.id === r.webRequestId) : null;
       let matched = null;
       if (r.number.startsWith(t) || (tReq !== t && r.number.startsWith(tReq))) matched = `Request ${r.number}${r.followOf ? ` (follow-on to ${rootOf(r).number})` : ''}`;
-      else if (nas && nas.number.toUpperCase() === t) matched = `NAS# ${nas.number}`;
+      // A NAS number however it is typed (CS-012345, cs012345), but only if what was typed has its letters: "260412"
+      // is a request number, not the old pilot NAS number 26-0412.
+      else if (nas && (nas.number.toUpperCase() === t || (/[A-Z]/.test(t) && NASX.nasKey(nas.number) === NASX.nasKey(t)))) matched = `NAS# ${nas.number}`;
       else if (study && study.zap.toUpperCase() === t) matched = `ZAP# ${study.zap}`;
       else if (order && order.number.replace('-', '').startsWith(t.replace('-', ''))) matched = `IHC request ${order.number}`;
       else {
@@ -703,13 +729,110 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function listNas({ query }) {
     const all = query.all === '1';
     const list = state.nas.filter((n) => all || !n.closed).map(nasView);
-    list.sort((a, b) => Number(a.closed) - Number(b.closed) || Number(a.usage.requests.length > 0) - Number(b.usage.requests.length > 0) || a.submitted.localeCompare(b.submitted));
-    return { nas: list, closed: state.nas.filter((n) => n.closed).length };
+    list.sort((a, b) => Number(a.closed) - Number(b.closed) || Number(a.usage.requests.length > 0) - Number(b.usage.requests.length > 0) || String(a.submitted || '').localeCompare(String(b.submitted || '')));
+    return { nas: list, closed: state.nas.filter((n) => n.closed).length, lastImport: (state.nasImports || []).at(-1) || null };
   }
 
   function getNas({ params }) {
     const nas = state.nas.find((n) => n.id === Number(params[0])) || (() => { throw new HttpError(404, 'NAS request not found.'); })();
-    return { nas: nasView(nas) };
+    return { nas: nasView(nas), history: state.audit.filter((a) => a.entity === 'nas' && a.entityId === nas.id).slice(-40).reverse(),
+      estimate: nas.estimateId ? { id: nas.estimateId, label: nas.estimateLabel || '' } : null };
+  }
+
+  // ---------- NAS open work (the spreadsheet NAS exports) ----------
+  // The browser reads the file into sheets of text cells and sends them; the core reads them again here (the same
+  // reader, core/nasimport.mjs), so what is applied never depends on what the page worked out.
+  function sheetsFromBody(body) {
+    const sheets = Array.isArray(body.sheets) ? body.sheets.slice(0, 20) : null;
+    if (!sheets || !sheets.length) fail('Choose the spreadsheet NAS exported (Your open work).');
+    return sheets.map((sh) => ({
+      name: text(sh?.name, 100), hidden: !!sh?.hidden, date1904: !!sh?.date1904,
+      grid: (Array.isArray(sh?.grid) ? sh.grid.slice(0, NASX.MAX_ROWS + 30) : []).map((row) => (Array.isArray(row) ? row.slice(0, 60).map((c) => (c == null ? '' : String(c).slice(0, 4000))) : [])),
+    }));
+  }
+  function nasImportPlan(body) {
+    const read = NASX.readNasExport(sheetsFromBody(body), { today: clock.today() });
+    if (!read.ok) fail(read.error);
+    const plan = NASX.planNasImport(read, state.nas, { today: clock.today(), budgetOf: (nas, next) => nasUsage(nas, { overrides: { authorized: next.authorized, billed: next.billed } }) });
+    return { read, plan };
+  }
+  const importSummary = (read, plan) => ({ sheetName: read.sheetName, headerRow: read.headerRow, columns: read.columns, rows: read.rows.length, other: read.other.length });
+  // Closing is offered for NAS requests that are open in the LIMS and either missing from the export or shown by NAS
+  // as finished or cancelled.
+  const closable = (plan) => new Set([...plan.missing.map((m) => m.nasId), ...[...plan.updates, ...plan.unchanged].filter((u) => u.kind === 'ENDED' && !u.closed).map((u) => u.nasId)]);
+
+  function checkNasImport({ body }) {
+    const { read, plan } = nasImportPlan(body);
+    return { file: importSummary(read, plan), plan, closable: [...closable(plan)], lastImport: (state.nasImports || []).at(-1) || null };
+  }
+
+  // Applies the export: every NAS request the LIMS has is brought up to date; the authorized ones it does not have are
+  // added (all of them, or those listed in body.add); those listed in body.close are closed.
+  function applyNasImport({ body }) {
+    const fileName = text(body.fileName, 200) || 'NAS open work';
+    const { read, plan } = nasImportPlan(body);
+    const today = clock.today();
+    const addKeys = body.add === 'all' ? null : new Set((Array.isArray(body.add) ? body.add : []).map(NASX.nasKey));
+    const toAdd = plan.add.filter((a) => !addKeys || addKeys.has(a.key));
+    const okClose = closable(plan);
+    const closeIds = [...new Set((Array.isArray(body.close) ? body.close : []).map(Number))];
+    for (const id of closeIds) if (!okClose.has(id)) fail(`NAS request ${state.nas.find((n) => n.id === id)?.number || id} cannot be closed by this import: it is in the export as open work, or already closed.`);
+    if (!plan.updates.length && !plan.unchanged.length && !toAdd.length && !closeIds.length) fail('Nothing in this file matches or adds a NAS request.');
+    const importId = nextId();
+    const record = { id: importId, at: clock.now(), by: by(), fileName, sheetName: read.sheetName, rows: read.rows.length, updated: 0, unchanged: plan.unchanged.length,
+      added: 0, waiting: plan.waiting.length, other: read.other.length, missing: plan.missing.length, closed: 0, problems: plan.problems.length };
+    const stamp = (nas, row) => {
+      const next = NASX.budgetFrom(row, nas);
+      Object.assign(nas, { nasStatus: next.nasStatus, nasEstimate: next.nasEstimate, billed: next.billed, pendingEstimate: next.pendingEstimate, nasInfo: NASX.infoOf(row),
+        syncedOn: today, importId, inOpenWork: true });
+      if (next.authorized != null) nas.authorized = round2(next.authorized);
+      if (row.billed != null) nas.billedOn = today;
+    };
+    const say = (v) => (v == null || v === '' ? 'none' : typeof v === 'number' ? `$${v.toFixed(2)}` : v);
+    for (const u of plan.updates) {
+      const nas = state.nas.find((n) => n.id === u.nasId);
+      stamp(nas, u.row);
+      if (!u.changes.length) continue;
+      record.updated++;
+      const budget = u.changes.filter((c) => c.kind === 'budget').map((c) => `${c.label} ${say(c.from)} to ${say(c.to)}`);
+      const info = u.changes.filter((c) => c.kind === 'info').map((c) => c.label[0].toLowerCase() + c.label.slice(1));
+      audit('NAS_UPDATED', 'nas', nas.id, `NAS# ${nas.number} from ${fileName}: ${[...budget, info.length ? `also ${info.join(', ')}` : ''].filter(Boolean).join('; ')}`);
+    }
+    for (const u of plan.unchanged) stamp(state.nas.find((n) => n.id === u.nasId), u.row);
+    for (const a of toAdd) {
+      const r = a.row;
+      const nas = {
+        id: nextId(), number: r.id,
+        // NAS's requester (the person who submitted it); a row with none takes its supervisor.
+        requester: r.requester.last ? { last: text(r.requester.last, 100), first: text(r.requester.first, 100), inst: text(r.institute, 200) }
+          : { last: text(r.supervisor.last, 100) || '(not given)', first: text(r.supervisor.first, 100), inst: text(r.institute, 200) },
+        project: text(a.project, 30), authorized: round2(r.estimate), submitted: r.submitted || today, description: text(r.projectName, 1000),
+        type: '', n: null, species: '', scope: null, requestId: null, closed: false, source: 'NAS', addedByImport: importId,
+      };
+      stamp(nas, r);
+      state.nas.push(nas);
+      record.added++;
+      audit('NAS_ADDED', 'nas', nas.id, `${nas.number} from NAS open work (${fileName}): ${r.status}, ${say(nas.authorized)} authorized${r.billed ? `, ${say(r.billed)} billed in NAS` : ''}`);
+    }
+    // Open NAS requests the export no longer lists: marked, so the NAS budgets page can show them (only those that were
+    // in an earlier export; one made in the LIMS was never in NAS's open work).
+    for (const m of plan.missing) { const nas = state.nas.find((n) => n.id === m.nasId); if (nas.syncedOn) nas.inOpenWork = false; }
+    for (const id of closeIds) {
+      const nas = state.nas.find((n) => n.id === id);
+      const ended = [...plan.updates, ...plan.unchanged].find((u) => u.nasId === id && u.kind === 'ENDED');
+      Object.assign(nas, { closed: true, closedBy: by(), closedOn: today, closedReason: ended ? `NAS status ${ended.status}` : `Not in NAS open work (${fileName})` });
+      record.closed++;
+      audit('NAS_CLOSED', 'nas', nas.id, `NAS# ${nas.number}: ${nas.closedReason}, ${requestsOfNas(nas).length} requests made from it`);
+    }
+    state.nasImports.push(record);
+    if (state.nasImports.length > 200) state.nasImports.splice(0, state.nasImports.length - 200);
+    audit('NAS_IMPORT', 'system', 0, `${fileName}: ${record.rows} NAS requests read; ${record.updated} updated, ${record.added} added, ${record.waiting} not authorized yet, ${record.closed} closed${record.missing ? `, ${record.missing} open in the LIMS but not in the file` : ''}`);
+    commit();
+    return { import: record, plan: { ...plan, add: toAdd } };
+  }
+
+  function listNasImports() {
+    return { imports: [...(state.nasImports || [])].reverse() };
   }
 
   function closeNas({ params, body }) {
@@ -719,6 +842,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (!close && !nas.closed) fail(`NAS# ${nas.number} is open.`);
     nas.closed = close;
     nas.closedBy = close ? by() : null; nas.closedOn = close ? clock.today() : null;
+    if (!close) delete nas.closedReason;
     audit(close ? 'NAS_CLOSED' : 'NAS_REOPENED', 'nas', nas.id, `NAS# ${nas.number}${close ? `, ${requestsOfNas(nas).length} requests made from it` : ''}`);
     commit();
     return { ok: true };
@@ -735,10 +859,11 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (!Number.isInteger(n) || n < 1 || n > 500) fail('The number of MHL numbers must be a whole number from 1 to 500.');
     const species = text(body.species, 20) || 'MOUSE';
     if (!SPECIES[species]) fail('Unknown species.');
-    const yy = clock.today().slice(2, 4);
     let number = text(body.number, 30);
-    if (!number) number = `${yy}-${String(allocate('NAS', yy, 1) + 400).padStart(4, '0')}`;
-    if (state.nas.some((x) => x.number.toUpperCase() === number.toUpperCase())) fail(`NAS# ${number} already exists.`);
+    // Pilot NAS numbers look like NAS's (CS and six digits) but start CS9, which NAS will not reach for many years.
+    // (CS99...: the sample export uses CS900..., the test data's numbers and a few of its own.)
+    while (!number) { const k = `CS99${String(allocate('NAS', 'CS99', 1)).padStart(4, '0')}`; if (!state.nas.some((x) => NASX.nasKey(x.number) === k)) number = k; }
+    if (state.nas.some((x) => NASX.nasKey(x.number) === NASX.nasKey(number))) fail(`NAS# ${number} already exists.`);
     const scope = Array.isArray(body.scope) ? body.scope.map(([s, c, u]) => [text(s, 20), text(c, 10), Number(u)]) : null;
     const nas = {
       id: nextId(), number, requester: { last, first: text(body.requesterFirst, 100), inst: text(body.inst, 200) },
@@ -1187,12 +1312,24 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return [...byTrans].filter(([, nums]) => nums.size > 1).map(([k, nums]) => `${[...nums].sort().join(' and ')} both appear as ${k} in the extract (the lab letter and the last five characters). Release one of them in another period, or tell C&SS which is which.`);
   }
 
+  // Requests whose project number is not in the Costpoint form the extract's center number is cut from (25X0012345.01
+  // gives X0012345.0): NAS requests imported from NAS's open work may carry NCI-F's dotted project IDs, or none.
+  function projectWarnings(lines) {
+    const out = [];
+    for (const rid of new Set(lines.map((c) => c.requestId))) {
+      const r = state.requests.find((x) => x.id === rid);
+      if (!r.project) out.push(`${r.number} has no project number, so its center number in the extract is blank.`);
+      else if (!/^\d{2}[A-Z]\d{7}\.\d{2}$/i.test(r.project)) out.push(`${r.number}'s project number ${r.project} is not in the Costpoint form (25X0012345.01), so its center number in the extract would be “${R.centerNo(r.project)}”. Ask C&SS how this project should appear before releasing.`);
+    }
+    return out;
+  }
+
   function billingPreview({ query }) {
     const lines = eligible(text(query.lab, 4), query.start, query.end);
     const records = R.rpt080Records(extractLines(lines), query.end);
     return {
       lines: lines.map(chargeView).map((c) => ({ ...c, requestNumber: state.requests.find((r) => r.id === c.requestId).number })),
-      total: R.sumMoney(lines.map((c) => c.amount)), records, file: R.rpt080Write(records), warnings: transIdWarnings(records, lines),
+      total: R.sumMoney(lines.map((c) => c.amount)), records, file: R.rpt080Write(records), warnings: [...transIdWarnings(records, lines), ...projectWarnings(lines)],
     };
   }
 
@@ -2333,7 +2470,13 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   const hpaGeneOf = (a) => (OUT.hasGene(a) ? hpaGenes()[OUT.geneKey(a.target)] || null : null);
   const targetSuggestions = (a) => (a.target ? [] : OUT.targetCandidates(a, hpaLoaded() ? hpaGenes() : null, hpaLoaded() ? synonymIndex() : null));
   const rridSuggestions = (a) => (a.rrid ? [] : OUT.rridCandidates(a, registryIdx(), hpaGenes()));
-  const importMeta = (m) => (m ? { file: m.file, version: m.version || '', rows: m.rows, count: m.count, importedAt: m.importedAt, by: m.by, capped: !!m.capped, missing: m.missing || [] } : null);
+  // The registry row behind an RRID the assay already has, for the clone and host the IHC catalog never had columns for.
+  let rridCache = { of: null, map: null };
+  const rridMap = () => (rridCache.of === state.outside.registry.rows ? rridCache.map
+    : (rridCache = { of: state.outside.registry.rows, map: new Map(state.outside.registry.rows.map((r) => [r.rrid, r])) }).map);
+  const registryRowOf = (a) => (OUT.hasRrid(a) ? rridMap().get(a.rrid) || null : null);
+  const registryOf = (a) => OUT.registryDetails(registryRowOf(a), IHC.antibodyInfo(a), { hosts: IHC.HOSTS_LIST });
+  const importMeta = (m) => (m ? { file: m.file, version: m.version || '', rows: m.rows, count: m.count, importedAt: m.importedAt, by: m.by, capped: !!m.capped, missing: m.missing || [], shipped: !!m.shipped, licence: m.licence || '' } : null);
 
   function outsideOf(a) {
     const g = hpaGeneOf(a);
@@ -2344,6 +2487,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       hpa: g || tissue ? { gene: g, tissue, version: state.outside.hpa.summary?.version ?? state.outside.hpa.version, tissueVersion: state.outside.hpa.tissue?.version || '', licence: OUT.HPA_LICENCE,
         notHuman: !a.speciesTags.some((t) => t === 'Human' || t === 'Human xenograft' || t === 'Humanized mouse') } : null,
       hpaLoaded: hpaLoaded(), hpaTissueLoaded: !!state.outside.hpa.tissue, registryLoaded: !!state.outside.registry.import,
+      registry: registryOf(a),
       targetSuggestions: targetSuggestions(a), rridSuggestions: rridSuggestions(a),
       targetNotInHpa: OUT.hasGene(a) && hpaLoaded() && !g,
       uniprotFromHpa: !a.uniprot && g?.uniprot?.length ? g.uniprot.join(', ') : '',
@@ -2412,7 +2556,10 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       hpa: { version: h.version, summary: importMeta(h.summary), tissue: importMeta(h.tissue), genes: Object.keys(h.genes).length, tissueGenes: Object.keys(h.tissueByGene).length, licence: OUT.HPA_LICENCE },
       registry: { import: importMeta(state.outside.registry.import), rows: state.outside.registry.rows.length },
       coverage: { active: live.length, single: single.length, withTarget: single.filter((a) => OUT.hasGene(a)).length, targetNA: single.filter((a) => a.target === 'N/A').length,
-        withRrid: single.filter(OUT.hasRrid).length, rridNA: single.filter((a) => a.rrid === 'N/A').length, withRefs: live.filter((a) => (a.refs || []).length).length },
+        withRrid: single.filter(OUT.hasRrid).length, rridNA: single.filter((a) => a.rrid === 'N/A').length, withRefs: live.filter((a) => (a.refs || []).length).length,
+        // The clone and host the registry could still fill in, and the ones where it disagrees with this catalog.
+        registryFills: single.reduce((n, a) => n + (registryOf(a)?.toFill.length ? 1 : 0), 0),
+        registryDiffers: single.reduce((n, a) => n + (registryOf(a)?.differs.length ? 1 : 0), 0) },
       wants: OUT.importWants(state.assays, h.genes),
       review: review.sort((x, y) => x.name.localeCompare(y.name, 'en', { sensitivity: 'base' }) || x.id - y.id),
       storedKb: Math.round(JSON.stringify(state.outside).length / 1024),
@@ -2429,7 +2576,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (n > OUTSIDE_BUDGET) fail(`That would make the imported outside data ${Math.round(n / 1000).toLocaleString('en-US')} thousand characters, more than the pilot can keep (${(OUTSIDE_BUDGET / 1000).toLocaleString('en-US')} thousand). Remove the other import first, or import fewer genes.`);
   };
   const strList = (v, n, max) => (Array.isArray(v) ? v.slice(0, n).map((x) => cleanText(x, max)).filter(Boolean) : []);
-  function importHpa({ body }) {
+  // `opts` is only ever given by the start-up load of the data that ships with the pilot (below); a request cannot set
+  // it, so imported data is always marked with where it really came from.
+  function importHpa({ body }, opts = {}) {
     const kind = body.kind;
     if (kind !== 'summary' && kind !== 'tissue') fail('Choose proteinatlas.tsv or normal_tissue.tsv from the HPA downloads.');
     const list = kind === 'summary' ? body.genes : body.tissue;
@@ -2440,7 +2589,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const sym = (v) => { const g = cleanText(v, 30); if (!/^[A-Za-z0-9][A-Za-z0-9\-.@]{0,29}$/.test(g)) fail(`"${g}" is not a gene symbol; is this an HPA file?`); return g; };
     const ensg = (v) => { const e = cleanText(v, 20); return /^ENSG\d{11}$/.test(e) ? e : ''; };
     const version = cleanText(body.version, 20);
-    const meta = { file: cleanText(body.file, 120) || 'HPA file', version, rows: Math.max(0, Number(body.rows) || 0), count: list.length, importedAt: clock.now(), by: by(), capped: !!body.capped, missing: strList(body.missing, 20, 40) };
+    const meta = { file: cleanText(body.file, 120) || 'HPA file', version, rows: Math.max(0, Number(body.rows) || 0), count: list.length, importedAt: clock.now(), by: opts.by || by(), capped: !!body.capped, missing: strList(body.missing, 20, 40), shipped: !!opts.shipped, licence: opts.shipped ? OUT.HPA_LICENCE : '' };
     const h = state.outside.hpa;
     if (kind === 'summary' || !h.version) h.version = version;
     if (kind === 'summary') {
@@ -2453,6 +2602,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
           reliabilityIH: cleanText(g.reliabilityIH, 30), reliabilityIF: cleanText(g.reliabilityIF, 30),
           antibodies: (Array.isArray(g.antibodies) ? g.antibodies.slice(0, 12) : []).filter(isObj).map((x) => ({ id: cleanText(x.id, 12), rrid: /^AB_\d{1,10}$/.test(x?.rrid || '') ? x.rrid : '' })).filter((x) => /^[A-Za-z]{2,5}\d{4,7}$/.test(x.id)),
           tissueSpecificity: cleanText(g.tissueSpecificity, 60), tissueNtpm: cleanText(g.tissueNtpm, 200),
+          subcellular: cleanText(g.subcellular, 120), subcellularAlso: cleanText(g.subcellularAlso, 120),
+          proteinClass: cleanText(g.proteinClass, 160), disease: cleanText(g.disease, 120),
         };
       }
       h.genes = genes; h.summary = meta;
@@ -2466,12 +2617,12 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       h.tissueByGene = byGene; h.tissue = meta;
     }
     checkBudget();
-    audit('OUTSIDE_IMPORTED', 'outside', null, `Human Protein Atlas ${kind === 'summary' ? 'gene summary' : 'normal tissue IHC'}${h.version ? ` v${h.version}` : ''} from ${meta.file}: ${list.length} genes kept of ${meta.rows} rows`);
+    audit('OUTSIDE_IMPORTED', 'outside', null, `Human Protein Atlas ${kind === 'summary' ? 'gene summary' : 'normal tissue IHC'}${h.version ? ` v${h.version}` : ''} from ${meta.file}: ${list.length} genes kept of ${meta.rows} rows`, opts.by || null);
     commit();
     return { kind, kept: list.length };
   }
 
-  function importRegistry({ body }) {
+  function importRegistry({ body }, opts = {}) {
     const list = body.kept;
     if (!Array.isArray(list)) fail('Nothing was read from the file.');
     if (list.length > 3000) fail('More than 3,000 rows were kept; that is not what the catalog needs.');
@@ -2479,11 +2630,12 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const rows = list.map((r) => {
       const rrid = OUT.readRrid(cleanText(r?.rrid, 40));
       if (rrid.error || !rrid.value || rrid.value === 'N/A') fail(`"${cleanText(r?.rrid, 40)}" is not an antibody RRID; is this the Antibody Registry download?`);
-      return { rrid: rrid.value, catalog: cleanText(r.catalog, 40), vendor: cleanText(r.vendor, 80), name: cleanText(r.name, 120), target: cleanText(r.target, 60), clone: cleanText(r.clone, 40) };
+      return { rrid: rrid.value, catalog: cleanText(r.catalog, 40), vendor: cleanText(r.vendor, 80), name: cleanText(r.name, 120), target: cleanText(r.target, 60), clone: cleanText(r.clone, 40),
+        host: cleanText(r.host, 30), reacts: cleanText(r.reacts, 60), productType: cleanText(r.productType, 40) };
     }).filter((r) => r.catalog);
-    state.outside.registry = { rows, import: { file: cleanText(body.file, 120) || 'registry file', rows: Math.max(0, Number(body.rows) || 0), count: rows.length, importedAt: clock.now(), by: by(), capped: !!body.capped, missing: [] } };
+    state.outside.registry = { rows, import: { file: cleanText(body.file, 120) || 'registry file', rows: Math.max(0, Number(body.rows) || 0), count: rows.length, importedAt: clock.now(), by: opts.by || by(), capped: !!body.capped, missing: [], shipped: !!opts.shipped, licence: opts.shipped ? 'CC0' : '' } };
     checkBudget();
-    audit('OUTSIDE_IMPORTED', 'outside', null, `Antibody Registry from ${state.outside.registry.import.file}: ${rows.length} rows kept of ${state.outside.registry.import.rows}`);
+    audit('OUTSIDE_IMPORTED', 'outside', null, `Antibody Registry from ${state.outside.registry.import.file}: ${rows.length} rows kept of ${state.outside.registry.import.rows}`, opts.by || null);
     commit();
     return { kept: rows.length };
   }
@@ -2789,7 +2941,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       if (r.estimateTotal !== was) audit('REQUEST_ESTIMATE_CHANGED', 'request', r.id, `${r.number}: estimate $${was.toFixed(2)} → $${r.estimateTotal.toFixed(2)} after a stain change on ${w.number}`);
       Object.assign(result, { estimateBefore: was, estimateAfter: r.estimateTotal });
       const nas = nasOf(r);
-      if (nas) { const u = nasUsage(nas); if (u.remaining < 0) result.warning = `The requests on NAS# ${nas.number} are now estimated at $${u.committed.toFixed(2)}, more than the $${nas.authorized.toFixed(2)} authorized.`; }
+      if (nas) { const u = nasUsage(nas); if (u.over) result.warning = `The requests on NAS# ${nas.number}${u.outside ? ', with what NAS billed before them,' : ''} now come to $${u.committed.toFixed(2)}, more than the $${nas.authorized.toFixed(2)} authorized.`; }
     }
     audit('IHC_STAINS_CHANGED', 'ihc', w.id, `${parts.join('; ')}${reason ? `. Reason: ${reason}` : ''}`);
     commit();
@@ -3265,66 +3417,79 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (typeof body.text !== 'string') fail('Choose a file to import.');
     const source = ['serial', 'paste', 'file', 'folder'].includes(body.source) ? body.source : 'file';
     const instrument = ['VS2', 'PICCOLO'].includes(body.instrument) ? body.instrument : '';
-    // The same unreadable file read again from the instrument folder (it stays there) uses the capture it made before.
-    const again = source !== 'serial' ? capturesRead().find((c) => c.status === 'NOT_READ' && c.source === source && c.fileName === fileName && c.length === body.text.length && c.text === body.text.slice(0, CAPTURE_MAX)) : null;
-    if (again) { if (instrument) again.instrument = instrument; const out = readCapture(again, { instrument, again: true }); pruneCaptures(); commit(); return out; }
+    // The same file or text again (a PuTTY log imported twice, or an instrument-folder file left there because it could
+    // not be read, or not all of it) uses the capture it made before: its results are found already imported.
+    const same = source !== 'serial' ? capturesRead().find((c) => c.status !== 'JOINED' && !c.textDropped && c.source === source && c.fileName === fileName
+      && c.length === body.text.length && c.text === body.text.slice(0, CAPTURE_MAX)) : null;
+    if (same) {
+      if (instrument) same.instrument = instrument;
+      const out = readCapture(same, { instrument: instrument || same.instrument, fullText: body.text, replace: false, quiet: same.status === 'NOT_READ' });
+      pruneCaptures(); commit(); return out;
+    }
     const cap = saveCapture({ source, fileName, raw: body.text, session: text(body.session, 60), instrument });
-    // A capture from the listener that starts part way through a printout (the analyzer paused for longer than the
-    // listener waits) is read together with the one before it from the same listening session, if that came in the
-    // last two minutes and nobody has touched its results yet; they are replaced by the whole printout's.
-    if (source === 'serial' && cap.session && BW.startsMidPrintout(body.text)) {
-      const prev = capturesRead().filter((c) => c.id !== cap.id && c.session === cap.session && !c.joinedInto).at(-1);
+    // A capture from the listener that continues a printout (the analyzer paused for longer than the listener waits) is
+    // read together with the one before it from the same listening session: when it starts part way through a printout,
+    // or the one before was only a printout's start. Only if that came in the last two minutes, nobody has touched its
+    // results, and the two do not both have a result for the same analyte (then they are two printouts).
+    if (source === 'serial' && cap.session) {
+      const prev = capturesRead().filter((c) => c.id !== cap.id && c.session === cap.session && !c.joinedInto && BW.cleanPrintout(c.text).trim()).at(-1);
       if (prev && !prev.textDropped && msBetween(prev.at, cap.at) <= JOIN_WINDOW_MS && resultsOfCaptures(chainOf(prev)).every(untouched)) {
-        cap.joinedTo = prev.id; prev.joinedInto = cap.id; prev.statusBeforeJoin = prev.status; prev.status = 'JOINED';
+        const before = chainOf(prev).map((c) => c.text).join('\n');
+        const continues = BW.startsMidPrintout(body.text) || (BW.printoutHeadOnly(BW.trailingPart(before)) && !BW.startsWithHeader(body.text));
+        const had = BW.analyteCodes(BW.trailingPart(before));
+        const overlap = [...BW.analyteCodes(BW.leadingPart(body.text))].some((code) => had.has(code));
+        if (continues && !overlap) { cap.joinedTo = prev.id; prev.joinedInto = cap.id; prev.status = 'JOINED'; }
       }
     }
-    const out = readCapture(cap, { instrument });
+    const out = readCapture(cap, { instrument, fullText: body.text });
     pruneCaptures();
     commit();
     return out;
   }
 
   // Reads a capture (with any it was joined to): its results replace the untouched ones of its earlier reads.
-  function readCapture(cap, { instrument = '', again = false } = {}) {
+  // fullText: the whole text as it arrived, on its first read (only the first 200,000 characters are kept). replace:
+  // whether results of earlier reads that nobody has touched are replaced (reading again) or found already imported (the
+  // same file again). Results of earlier reads that are kept, rejected ones too, are never imported a second time.
+  function readCapture(cap, { instrument = '', again = false, fullText = null, replace = true, quiet = false } = {}) {
     const chain = chainOf(cap);
     if (chain.some((c) => c.textDropped)) fail('Part of this capture was removed to save space, so it cannot be read again.');
-    const all = chain.map((c) => c.text).join('\n');
+    const all = [...chain.slice(0, -1).map((c) => c.text), fullText ?? cap.text].join('\n');
     let parsed = BW.splitPrintouts(all.slice(0, 1_000_000)).map(BW.parseAbaxis);
-    // A printout without its header line (a capture that started mid-print) does not say which analyzer it came from;
-    // the rest of the text, or the choice on the import page, decides.
+    // A printout without its header line (a capture that started mid-print) does not say which analyzer it came from:
+    // the analyzer chosen on the page decides, else the rest of the text. One that says is taken at its word.
+    const chosen = ['VS2', 'PICCOLO'].includes(instrument) ? instrument : '';
     const stated = parsed.find((p) => p.instrumentStated)?.instrument;
-    parsed.forEach((p) => { if (['VS2', 'PICCOLO'].includes(instrument)) p.instrument = instrument; else if (!p.instrumentStated) p.instrument = stated || 'ABAXIS'; });
+    parsed.forEach((p) => { if (!p.instrumentStated) p.instrument = chosen || stated || 'ABAXIS'; });
     parsed = parsed.filter((p) => p.analytes.length);
     if (!parsed.length) {
-      // Not read: kept (with what it holds) so a person can look at it; a join that read nothing is undone.
-      if (cap.joinedTo) {
-        const prev = capturesRead().find((c) => c.id === cap.joinedTo);
-        if (prev) { prev.joinedInto = null; prev.status = prev.statusBeforeJoin || 'READ'; delete prev.statusBeforeJoin; }
-        cap.joinedTo = null;
-      }
+      // Not read: kept (with what it holds) so a person can look at it. A printout's start waits for the rest.
       const stats = BW.captureStats(cap.text);
+      const waiting = !!cap.session && BW.printoutHeadOnly(BW.trailingPart(all));
       cap.status = cap.runIds.length ? cap.status : 'NOT_READ';
       cap.error = stats.garbled ? 'Mostly unreadable characters: check that the speed, data bits, parity and stop bits match the analyzer.'
-        : !cap.text.trim() ? 'Nothing but blank lines or invisible characters arrived.'
-          : 'No results were found in it. It should be a VetScan VS2 or Piccolo printout; open the capture to see what the analyzer sent.';
-      audit('BLOODWORK_NOT_READ', 'bloodwork', cap.id, `${cap.fileName}: ${cap.error}`);
-      return { imported: 0, matched: 0, unmatched: 0, duplicates: 0, truncated: false, results: [], replaced: 0, captureId: cap.id, joinedTo: null, error: cap.error };
+        : waiting ? 'Only the start of a printout so far; the rest is read with it when it arrives.'
+          : !BW.cleanPrintout(all).trim() ? 'Nothing but blank lines or invisible characters arrived.'
+            : 'No results were found in it. It should be a VetScan VS2 or Piccolo printout; open the capture to see what the analyzer sent.';
+      if (!quiet) audit('BLOODWORK_NOT_READ', 'bloodwork', cap.id, `${cap.fileName}: ${cap.error}`);
+      return { imported: 0, matched: 0, unmatched: 0, duplicates: 0, truncated: false, results: [], replaced: 0, captureId: cap.id, joinedTo: cap.joinedTo || null, error: cap.error, waiting };
     }
-    const replaced = resultsOfCaptures(chain).filter(untouched);
+    const replaced = replace ? resultsOfCaptures(chain).filter(untouched) : [];
     const gone = new Set(replaced.map((r) => r.id));
     BWS().results = BWS().results.filter((r) => !gone.has(r.id));
-    const out = storeParsed(parsed, { fileName: cap.fileName, source: cap.source, truncated: chain.some((c) => c.cut) || all.length > 1_000_000, captureId: cap.id,
+    const known = resultsOfCaptures(chain).filter((r) => !gone.has(r.id));
+    const out = storeParsed(parsed, { fileName: cap.fileName, source: cap.source, truncated: all.length > 1_000_000 || (fullText == null && chain.some((c) => c.cut)), captureId: cap.id, known,
       note: [again ? 'read again' : '', cap.joinedTo ? `joined to capture ${cap.joinedTo}` : '', replaced.length ? `${replaced.length} earlier result${replaced.length === 1 ? '' : 's'} replaced` : ''].filter(Boolean).join(', ') });
     cap.runIds.push(out.runId);
     cap.status = out.truncated ? 'PARTIAL' : 'READ';
-    cap.error = '';
+    cap.error = cap.cut ? `Only the first 200,000 characters of it are kept${fullText == null ? '' : ' (all of it was read this time)'}, so reading it again reads those; import the original file for the rest.` : '';
     cap.imported = out.imported; cap.duplicates = out.duplicates;
     return { ...out, replaced: replaced.length, captureId: cap.id, joinedTo: cap.joinedTo || null };
   }
 
   // Results of parsed printouts or sheets, matched to MHL numbers; one already imported (same analyzer, animal or sample
   // ID, date, time and values) is skipped.
-  function storeParsed(parsed, { fileName, source, layout = '', truncated = false, captureId = null, note = '' }) {
+  function storeParsed(parsed, { fileName, source, layout = '', truncated = false, captureId = null, note = '', known = [] }) {
     const run = { id: nextId(), fileName, kind: parsed[0].kind, instrument: parsed[0].instrument, layout, importedAt: clock.now(), importedBy: by(), source, count: 0, captureId };
     if (parsed.length > 500) truncated = true;
     const out = { imported: 0, matched: 0, unmatched: 0, duplicates: 0, truncated, results: [] };
@@ -3334,8 +3499,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       const sampleId = text(p.sampleId, 40);
       const testedOn = isDate(p.testedOn) ? p.testedOn : clock.today();
       const sameInstrument = (x) => x.instrument === p.instrument || p.instrument === 'ABAXIS' || x.instrument === 'ABAXIS';
-      const dup = BWS().results.find((x) => x.status !== 'REJECTED' && x.kind === p.kind && sameInstrument(x) && x.testedOn === testedOn
-        && x.testedAt === (p.testedAt || '') && (subject ? x.subjectId === subject.id : x.sampleId === sampleId) && valuesKey(x.analytes) === valuesKey(p.analytes));
+      const same = (x) => x.kind === p.kind && sameInstrument(x) && x.testedOn === testedOn && x.testedAt === (p.testedAt || '')
+        && (subject ? x.subjectId === subject.id : x.sampleId === sampleId) && valuesKey(x.analytes) === valuesKey(p.analytes);
+      const dup = BWS().results.find((x) => x.status !== 'REJECTED' && same(x)) || known.find(same);
       if (dup) { out.duplicates++; continue; }
       const r = {
         id: nextId(), runId: run.id, kind: p.kind, instrument: p.instrument, panel: text(p.panel, 80), sampleId, subjectId: subject?.id ?? null,
@@ -3358,7 +3524,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
 
   // ---------- analyzer captures ----------
   const CAPTURE_MAX = 200_000;        // characters kept of one capture
-  const CAPTURE_BUDGET = 1_000_000;   // of all captures together (the standalone keeps everything in the browser)
+  const CAPTURE_BUDGET = 600_000;     // of all captures together, as saved (the standalone keeps everything in the browser)
   const CAPTURE_KEEP = 300;           // capture records kept
   const JOIN_WINDOW_MS = 120_000;
   const capturesRead = () => BWS().captures || [];   // for reading: a GET changes nothing
@@ -3383,15 +3549,27 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   // the count; ones not read are kept until a person removes them.
   function pruneCaptures() {
     const list = BWS().captures || [];
-    const done = (c) => c.status === 'READ' || (c.status === 'JOINED' && list.find((x) => x.id === c.joinedInto)?.textDropped);
-    let total = list.reduce((n, c) => n + c.text.length, 0);
+    const size = (c) => JSON.stringify(c.text).length;   // control characters take six characters each when saved
+    const read = (c) => (c.status === 'READ' || c.status === 'PARTIAL') && !c.joinedInto;   // a read chain, by its last part
+    const newest = list.at(-1);
+    let total = list.reduce((n, c) => n + size(c), 0);
     for (const c of list) {
       if (total <= CAPTURE_BUDGET) break;
-      if (!c.textDropped && c.status === 'READ' && c !== list.at(-1)) {
-        for (const x of chainOf(c)) { total -= x.text.length; x.text = ''; x.textDropped = true; }
-      }
+      if (read(c) && !c.textDropped && c !== newest) for (const x of chainOf(c)) { total -= size(x) - 2; x.text = ''; x.textDropped = true; }
     }
-    while (list.length > CAPTURE_KEEP) { const i = list.findIndex(done); if (i < 0) break; list.splice(i, 1); }
+    // Past the count, whole read chains go, oldest first.
+    while (list.length > CAPTURE_KEEP) {
+      const head = list.find((c) => read(c) && c !== newest);
+      if (!head) break;
+      const ids = new Set(chainOf(head).map((x) => x.id));
+      for (let i = list.length - 1; i >= 0; i--) if (ids.has(list[i].id)) list.splice(i, 1);
+    }
+  }
+  // The last capture of a chain (one whose later part is missing, say after pruning, counts as the last).
+  function headOf(c) {
+    let x = c; const seen = new Set();
+    while (x.joinedInto && !seen.has(x.id)) { seen.add(x.id); const next = capturesRead().find((y) => y.id === x.joinedInto); if (!next) break; x = next; }
+    return x;
   }
   const captureSummary = (c) => ({ id: c.id, at: c.at, by: c.by, source: c.source, fileName: c.fileName, length: c.length, cut: c.cut, textDropped: c.textDropped,
     status: c.status, error: c.error, imported: c.imported, duplicates: c.duplicates, joinedTo: c.joinedTo, joinedInto: c.joinedInto, instrument: c.instrument });
@@ -3401,20 +3579,23 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function captureDetail({ params }) {
     const c = getCapture(params[0]);
     const chain = chainOf(c);
-    return { capture: captureSummary(c), text: c.text.slice(0, 60_000), visible: BW.showControls(c.text.slice(0, 60_000)), readable: BW.cleanPrintout(c.text).slice(0, 60_000),
-      stats: BW.captureStats(c.text), chain: chain.map(captureSummary), results: resultsOfCaptures(c.joinedInto ? chainOf(getCapture(c.joinedInto)) : chain).map(resultSummary) };
+    const head = headOf(c);
+    return { capture: { ...captureSummary(c), joinedInto: head === c ? null : c.joinedInto }, text: c.text.slice(0, 60_000), visible: BW.showControls(c.text.slice(0, 60_000)), readable: BW.cleanPrintout(c.text).slice(0, 60_000),
+      stats: BW.captureStats(c.text), chain: chain.map(captureSummary), results: resultsOfCaptures(chainOf(head)).map(resultSummary) };
   }
   function readCaptureAgain({ params, body }) {
     const c = getCapture(params[0]);
-    if (c.joinedInto) fail(`This capture was read together with capture ${c.joinedInto}, which came in after it; read that one again.`);
-    const out = readCapture(c, { instrument: ['VS2', 'PICCOLO'].includes(body.instrument) ? body.instrument : c.instrument, again: true });
+    if (headOf(c) !== c) fail(`This capture was read together with capture ${headOf(c).id}, which came in after it; read that one again.`);
+    // The analyzer chosen ("work it out" clears it) is kept with the capture.
+    c.instrument = ['VS2', 'PICCOLO'].includes(body.instrument) ? body.instrument : '';
+    const out = readCapture(c, { instrument: c.instrument, again: true });
     pruneCaptures();
     commit();
     return out;
   }
   function removeCapture({ params }) {
     const c = getCapture(params[0]);
-    if (c.joinedInto) fail(`This capture is part of capture ${c.joinedInto}; remove that one.`);
+    if (headOf(c) !== c) fail(`This capture is part of capture ${headOf(c).id}; remove that one.`);
     const ids = new Set(chainOf(c).map((x) => x.id));
     BWS().captures = capturesRead().filter((x) => !ids.has(x.id));
     audit('CAPTURE_REMOVED', 'bloodwork', c.id, `${c.fileName}${ids.size > 1 ? ` (with ${ids.size - 1} joined to it)` : ''}; its results stay`);
@@ -3428,15 +3609,16 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   }
 
   // MHL numbers on open requests close to a sample ID that matched none (requests with Bloodwork first).
-  function nearMhlNumbers(sampleId) {
+  function nearCandidates() {
     const open = new Map(state.requests.filter((r) => r.status === 'Open').map((r) => [r.id, r]));
     const byPhl = new Map();
     for (const s of state.subjects) if (open.has(s.requestId)) { if (!byPhl.has(s.phl)) byPhl.set(s.phl, []); byPhl.get(s.phl).push(s); }
     const list = [...byPhl.values()].map((rows) => pickRow(rows, { area: 'BLOOD' }))
       .map((s) => ({ subjectId: s.id, phl: s.phl, label: s.label, requestNumber: open.get(s.requestId).number, blood: open.get(s.requestId).areas.includes('BLOOD') }))
       .sort((a, b) => Number(b.blood) - Number(a.blood) || a.phl.localeCompare(b.phl));
-    return BW.nearIds(sampleId, list);
+    return list;
   }
+  const nearMhlNumbers = (sampleId) => BW.nearIds(sampleId, nearCandidates());
 
   function cytologySummary(c) {
     const subject = state.subjects.find((s) => s.id === c.subjectId);
@@ -3450,7 +3632,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const sum = (rows) => rows.map(resultSummary);
     return {
       toReview: sum(all.filter((r) => r.status === 'TO_REVIEW')).sort((a, b) => (a.phl || '').localeCompare(b.phl || '') || a.kind.localeCompare(b.kind)),
-      unmatched: sum(all.filter((r) => r.status === 'UNMATCHED')).map((r) => ({ ...r, suggestion: nearMhlNumbers(r.sampleId)[0] || null })),
+      unmatched: (() => { const cands = nearCandidates(); return sum(all.filter((r) => r.status === 'UNMATCHED')).map((r) => ({ ...r, suggestion: BW.bestNearId(r.sampleId, cands) })); })(),
       recent: sum(all.filter((r) => r.status === 'RELEASED' || r.status === 'REJECTED').slice(-40).reverse()),
       runs: BWS().runs.slice(-15).reverse(),
       cytology: BWS().cytology.map(cytologySummary).sort((a, b) => (a.status === 'DRAFT' ? 0 : 1) - (b.status === 'DRAFT' ? 0 : 1) || b.collectedOn.localeCompare(a.collectedOn)),
@@ -3474,7 +3656,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       study: study ? { id: study.id, zap: study.zap } : null,
       others: subject ? BWS().results.filter((x) => x.subjectId === subject.id && x.id !== r.id).map(resultSummary) : [],
       suggestions: r.status === 'UNMATCHED' ? nearMhlNumbers(r.sampleId) : [],
-      captureId: BWS().runs.find((x) => x.id === r.runId)?.captureId || null,
+      captureId: (() => { const id = BWS().runs.find((x) => x.id === r.runId)?.captureId; return id && capturesRead().some((c) => c.id === id) ? id : null; })(),
       charge: r.chargeId ? chargeView(state.charges.find((c) => c.id === r.chargeId)) : null,
     };
   }
@@ -4916,6 +5098,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['POST', /^\/api\/charges\/(\d+)\/void$/, voidCharge],
     ['POST', /^\/api\/charges\/(\d+)\/adjust$/, adjustCharge],
     ['GET', /^\/api\/nas$/, listNas],
+    ['POST', /^\/api\/nas\/import\/check$/, checkNasImport],
+    ['POST', /^\/api\/nas\/import$/, applyNasImport],
+    ['GET', /^\/api\/nas\/imports$/, listNasImports],
     ['POST', /^\/api\/nas$/, addNas],
     ['GET', /^\/api\/price-list$/, getPriceList],
     ['GET', /^\/api\/billing\/queue$/, billingQueue],
@@ -5102,6 +5287,30 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     for (const f of ihcCatalog.stockFiles) importStockFile(f.name, f.rows, 'CATALOG', `${clock.today()}T00:00:00`);
     state.audit.push({ id: nextId(), at: `${clock.today()}T00:00:00`, by: 'CATALOG', action: 'ANTIBODY_STOCK_IMPORTED', entity: 'library', entityId: 0,
       detail: `Antibody price sheets loaded with the catalog: ${ihcCatalog.stockFiles.map((f) => f.name).join(', ')}` });
+    commit();
+  }
+
+  // The outside data that ships with the pilot (src/SeedData/outside-sources.json, built by tools/outside-import from
+  // the HPA download and the Antibody Registry export): the genes and registry rows this catalog matches, so the
+  // Molecular tab has them without anyone importing a file of hundreds of megabytes first. Staff can still import a
+  // newer HPA release or a fresh registry export over the top, and clearing the data does not bring this back.
+  const shipped = ihcCatalog?.outsideData;
+  if (shipped && state.outside && !state.outside.shippedLoaded && !state.outside.hpa.summary && !state.outside.registry.import) {
+    const at = `${clock.today()}T00:00:00`;
+    const mark = (m) => { if (m) { m.importedAt = at; m.by = 'CATALOG'; } };
+    state.outside.shippedLoaded = true;
+    if (Array.isArray(shipped.genes) && shipped.genes.length) {
+      importHpa({ body: { kind: 'summary', genes: shipped.genes, file: shipped.hpaFile || 'proteinatlas.tsv', version: shipped.hpaVersion || '', rows: shipped.hpaRows || 0 } }, { shipped: true, by: 'CATALOG' });
+      mark(state.outside.hpa.summary);
+    }
+    if (Array.isArray(shipped.tissue) && shipped.tissue.length) {
+      importHpa({ body: { kind: 'tissue', tissue: shipped.tissue, file: shipped.tissueFile || 'normal_tissue.tsv', version: shipped.hpaVersion || '', rows: shipped.tissueRows || 0 } }, { shipped: true, by: 'CATALOG' });
+      mark(state.outside.hpa.tissue);
+    }
+    if (Array.isArray(shipped.registry) && shipped.registry.length) {
+      importRegistry({ body: { kept: shipped.registry, file: shipped.registryFile || 'Antibody Registry export', rows: shipped.registryRows || 0 } }, { shipped: true, by: 'CATALOG' });
+      mark(state.outside.registry.import);
+    }
     commit();
   }
 

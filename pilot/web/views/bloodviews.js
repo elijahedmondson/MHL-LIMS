@@ -2,7 +2,7 @@
 // analyzer's serial port directly), reviewing and releasing them, cytology, reference ranges, and the printable report.
 import { $, $$, api, esc, fmtDate, fmtDateTime, getMeta, act, pageTop, options, navigate, toast, download } from '../ui.js';
 import { readSheet, sniff } from '../lib/sheets.mjs';
-import { decodeInstrumentText, showControls } from '../lib/bloodwork.mjs';
+import { decodeInstrumentText, showControls, cleanPrintout } from '../lib/bloodwork.mjs';
 
 const KIND = { HEMATOLOGY: 'Hematology', CHEMISTRY: 'Chemistry' };
 const STATUS = { TO_REVIEW: ['warn', 'To review'], UNMATCHED: ['warn', 'Unmatched'], RELEASED: ['complete', 'Released'], REJECTED: ['muted', 'Rejected'] };
@@ -62,40 +62,19 @@ const SOURCE = { serial: 'Listener', paste: 'Pasted', file: 'File', folder: 'Ins
 
 function importTab(box, home) {
   const server = !window.MHL_LOCAL;
-  const canSerial = 'serial' in navigator;
-  const st = serial?.settings || home.serialListener;
-  const on = !!serial;
   box.innerHTML = `
     <div class="split even">
       <div class="panel">
         <h2>Import files</h2>
         <p class="small">Choose the PuTTY logs from the VS2 or Piccolo (.txt or .log) and the Hemavet DMS export (.xls, .xlsx or .csv). You can choose several at once. The files are read on this computer; a file imported twice is skipped. Printout text is kept under <a href="#/bloodwork/captures">Analyzer captures</a> as it arrived, so one that cannot be read is not lost.</p>
-        <div class="field"><label for="inst">Chemistry analyzer</label><select id="inst">${options([['', 'Work it out from the printout'], ['VS2', 'VetScan VS2'], ['PICCOLO', 'Piccolo Xpress']], serial?.instrument || '')}</select></div>
+        <div class="field"><label for="inst">Chemistry analyzer</label><select id="inst">${options([['', 'Work it out from the printout'], ['VS2', 'VetScan VS2'], ['PICCOLO', 'Piccolo Xpress']], '')}</select></div>
         <div class="field"><label for="layout">Hemavet sheet layout</label><select id="layout">${options([['', 'Work it out from the sheet'], ['original', 'Original layout (Zaphod: Read files)'], ['extended', 'Newer layout with RDW-SD, PDW and PCT (Zaphod: Read new file format)']], '')}</select></div>
         <input type="file" id="bf" multiple accept=".txt,.log,.xls,.xlsx,.csv,.tsv,.htm,.html" aria-label="Instrument files">
         <div id="bres" class="section" aria-live="polite"></div>
         <p class="small muted">Sample files to try are in the pilot's <code>samples/instruments</code> folder.</p>
       </div>
       <div>
-        <div class="panel">
-          <h2>Listen to an analyzer</h2>
-          ${canSerial ? `<p class="small">Instead of PuTTY: connect the VS2 or Piccolo serial cable to this computer, set the port as PuTTY has it (PuTTY: Connection &gt; Serial), choose the port, and print or resend results on the analyzer. Each printout is read when the analyzer stops sending.</p>
-            <p class="small"><strong>Close PuTTY first.</strong> Windows lets one program at a time use a serial port, so this page and PuTTY cannot listen together. To compare them, capture a printout with PuTTY, close PuTTY, then resend the same result with this page listening.</p>
-            <form class="form" id="sform" style="grid-template-columns:1fr 1fr 1fr" onsubmit="return false">
-              <div class="field"><label for="baud">Speed (baud)</label><select id="baud" ${on ? 'disabled' : ''}>${options(SPEEDS.map(String), String(st.baudRate))}</select></div>
-              <div class="field"><label for="dbits">Data bits</label><select id="dbits" ${on ? 'disabled' : ''}>${options(['8', '7'], String(st.dataBits))}</select></div>
-              <div class="field"><label for="parity">Parity</label><select id="parity" ${on ? 'disabled' : ''}>${options([['none', 'None'], ['even', 'Even'], ['odd', 'Odd']], st.parity)}</select></div>
-              <div class="field"><label for="sbits">Stop bits</label><select id="sbits" ${on ? 'disabled' : ''}>${options(['1', '2'], String(st.stopBits))}</select></div>
-              <div class="field"><label for="flow">Flow control</label><select id="flow" ${on ? 'disabled' : ''}>${options([['none', 'None (also for PuTTY\'s XON/XOFF)'], ['hardware', 'Hardware (RTS/CTS)']], st.flowControl)}</select></div>
-              <div class="field"><label for="gap">Quiet time before a printout is read (seconds)</label><input id="gap" type="number" min="3" max="60" value="${st.gapSeconds}" ${on ? 'disabled' : ''}></div>
-              <div class="field full"><label><input type="checkbox" id="sig" ${st.signals ? 'checked' : ''} ${on ? 'disabled' : ''}> Turn on DTR and RTS (many analyzers send only when these are on, as PuTTY sets them)</label></div>
-            </form>
-            <div class="actions"><button class="btn" type="button" id="listen">${on ? 'Stop listening' : 'Choose port and listen'}</button></div>
-            <p class="small ${serial?.state === 'lost' ? 'fitnote' : 'muted'}" id="sstat" aria-live="polite">${esc(serialStatusText(serial))}</p>
-            <pre class="code" id="slog" style="max-height:160px;overflow:auto" ${serial?.lastText ? '' : 'hidden'}>${esc(serial?.lastText ? showControls(serial.lastText) : '')}</pre>
-            <p class="small muted">Listening goes on while you use other pages of the pilot, but stops if this browser tab is closed or reloaded. A form feed or end-of-text from the analyzer sends the printout at once. If a printout arrives in two parts (the analyzer paused for longer than the quiet time), the second part is read together with the first.</p>`
-          : '<p class="small">This browser cannot talk to serial ports. Open the pilot in Microsoft Edge or Google Chrome to listen to an analyzer directly, or keep capturing with PuTTY and import the log.</p>'}
-        </div>
+        <div class="panel" id="listenpanel"></div>
         <div class="panel section">
           <h2>Paste a printout</h2>
           <p class="small">Paste what PuTTY captured for one or more VS2 or Piccolo printouts.</p>
@@ -144,18 +123,51 @@ function importTab(box, home) {
     if (!res.files.length) out.innerHTML = '<p class="small muted">No new files in the folders.</p>';
     return res;
   }));
-  $('#inst').addEventListener('change', () => { if (serial) serial.instrument = $('#inst').value; });
-  $('#listen')?.addEventListener('click', async (e) => {
+  drawListener(home);
+}
+
+// The "Listen to an analyzer" panel: drawn again on its own when listening starts or stops, so the rest of the import
+// page (the analyzer and layout chosen, the paste box, the import report) is left as it is.
+function listenerHtml(home) {
+  if (!('serial' in navigator)) return '<h2>Listen to an analyzer</h2><p class="small">This browser cannot talk to serial ports. Open the pilot in Microsoft Edge or Google Chrome to listen to an analyzer directly, or keep capturing with PuTTY and import the log.</p>';
+  const st = serial?.settings || home.serialListener;
+  const on = !!serial;
+  const dis = on ? 'disabled' : '';
+  return `
+          <h2>Listen to an analyzer</h2>
+          <p class="small">Instead of PuTTY: connect the VS2 or Piccolo serial cable to this computer, set the port as PuTTY has it (PuTTY: Connection &gt; Serial), choose the port, and print or resend results on the analyzer. Each printout is read when the analyzer stops sending.</p>
+          <p class="small"><strong>Close PuTTY first.</strong> Windows lets one program at a time use a serial port, so this page and PuTTY cannot listen together. To compare them, capture a printout with PuTTY, close PuTTY, then resend the same result with this page listening.</p>
+          <form class="form" id="sform" style="grid-template-columns:1fr 1fr 1fr" onsubmit="return false">
+            <div class="field"><label for="baud">Speed (baud)</label><select id="baud" ${dis}>${options(SPEEDS.map(String), String(st.baudRate))}</select></div>
+            <div class="field"><label for="dbits">Data bits</label><select id="dbits" ${dis}>${options(['8', '7'], String(st.dataBits))}</select></div>
+            <div class="field"><label for="parity">Parity</label><select id="parity" ${dis}>${options([['none', 'None'], ['even', 'Even'], ['odd', 'Odd']], st.parity)}</select></div>
+            <div class="field"><label for="sbits">Stop bits</label><select id="sbits" ${dis}>${options(['1', '2'], String(st.stopBits))}</select></div>
+            <div class="field"><label for="flow">Flow control</label><select id="flow" ${dis}>${options([['none', 'None (also for PuTTY\'s XON/XOFF)'], ['hardware', 'Hardware (RTS/CTS)']], st.flowControl)}</select></div>
+            <div class="field"><label for="gap">Quiet time before a printout is read (seconds)</label><input id="gap" type="number" min="3" max="60" value="${st.gapSeconds}" ${dis}></div>
+            <div class="field"><label for="linst">Analyzer on this port</label><select id="linst" ${dis}>${options([['', 'Work it out from the printout'], ['VS2', 'VetScan VS2'], ['PICCOLO', 'Piccolo Xpress']], st.instrument || '')}</select></div>
+            <div class="field full"><label><input type="checkbox" id="sig" ${st.signals ? 'checked' : ''} ${dis}> Turn on DTR and RTS (many analyzers send only when these are on, as PuTTY has them; untick to turn them off)</label></div>
+          </form>
+          <div class="actions"><button class="btn" type="button" id="listen">${on ? 'Stop listening' : 'Choose port and listen'}</button></div>
+          <p class="small ${serial?.state === 'lost' ? 'fitnote' : 'muted'}" id="sstat" aria-live="polite">${esc(serialStatusText(serial))}</p>
+          <pre class="code" id="slog" style="max-height:160px;overflow:auto" ${serial?.lastText ? '' : 'hidden'}>${esc(serial?.lastText ? showControls(serial.lastText) : '')}</pre>
+          <p class="small muted">Listening goes on while you use other pages of the pilot, but stops if this browser tab is closed or reloaded. A form feed or end-of-text from the analyzer sends the printout at once. If a printout arrives in two parts (the analyzer paused for longer than the quiet time), the second part is read together with the first.</p>`;
+}
+function drawListener(home) {
+  const panel = document.querySelector('#listenpanel');
+  if (!panel) return;
+  panel.innerHTML = listenerHtml(home);
+  document.querySelector('#listen')?.addEventListener('click', async (e) => {
     e.currentTarget.disabled = true;
     try {
       if (serial) { await stopSerial(); toast('Stopped listening'); } else {
         const settings = { baudRate: Number($('#baud').value), dataBits: Number($('#dbits').value), parity: $('#parity').value, stopBits: Number($('#sbits').value),
-          flowControl: $('#flow').value, signals: $('#sig').checked, gapSeconds: Number($('#gap').value) };
+          flowControl: $('#flow').value, signals: $('#sig').checked, gapSeconds: Number($('#gap').value), instrument: $('#linst').value };
         const saved = (await api('PUT', '/api/settings', { serialListener: settings })).settings.serialListener;
-        await startSerial(saved, $('#inst').value);
+        home.serialListener = saved;   // what is drawn next time, whether or not a port opens
+        await startSerial(saved);
       }
     } catch (err) { if (err.name !== 'NotFoundError') toast(err.message, 'error'); }   // NotFoundError: no port was chosen
-    importTab(box, home);
+    drawListener(home);
   });
 }
 
@@ -168,7 +180,8 @@ const hhmm = (d) => (d ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-
 
 function serialStatusText(sv) {
   if (!sv) return 'Not listening.';
-  if (sv.state === 'lost') return `Not listening: the analyzer's port was disconnected at ${hhmm(sv.lostAt)}. Listening starts again by itself when the cable or adapter is back (keep this tab open), or press Stop listening.`;
+  if (sv.state === 'reopening') return 'Opening the analyzer\'s port again…';
+  if (sv.state === 'lost') return `Not listening: the analyzer's port was disconnected at ${hhmm(sv.lostAt)}. Listening starts again by itself when the cable or adapter is back (keep this tab open), or press Stop listening.${sv.note ? ` ${sv.note}` : ''}`;
   const now = sv.buf ? `Receiving: ${sv.buf.length} characters so far, read ${sv.settings.gapSeconds} seconds after the analyzer stops.`
     : `Listening since ${hhmm(sv.since)}${sv.imported ? `; ${sv.imported} result${sv.imported === 1 ? '' : 's'} imported` : ''}${sv.last ? `; last data at ${hhmm(sv.last)}` : '; nothing received yet'}.`;
   const errs = sv.errors ? ` ${sv.errors} data error${sv.errors === 1 ? '' : 's'} (last: ${sv.lastError}). If this keeps happening, check that the speed, data bits, parity and stop bits match the analyzer.` : '';
@@ -183,8 +196,9 @@ function showSerial() {
   let pill = document.querySelector('#serialpill');
   if (!serial) { pill?.remove(); return; }
   if (!pill) { pill = Object.assign(document.createElement('a'), { id: 'serialpill', href: '#/bloodwork/import' }); document.body.appendChild(pill); }
-  pill.className = serial.state === 'lost' ? 'lost' : serial.buf ? 'busy' : '';
-  pill.textContent = serial.state === 'lost' ? 'Analyzer port lost' : serial.buf ? 'Receiving from analyzer…' : 'Listening to analyzer';
+  const lost = serial.state === 'lost' || serial.state === 'reopening';
+  pill.className = lost ? 'lost' : serial.buf ? 'busy' : '';
+  pill.textContent = lost ? 'Analyzer port lost' : serial.buf ? 'Receiving from analyzer…' : 'Listening to analyzer';
   pill.title = serialStatusText(serial);
 }
 
@@ -196,14 +210,15 @@ async function openPort(port, st) {
     if (e.name === 'NetworkError') throw new Error('Windows would not open that port: another program is probably using it. Close PuTTY (or anything else connected to the analyzer) and try again.');
     throw e;
   }
-  if (st.signals && port.setSignals) { try { await port.setSignals({ dataTerminalReady: true, requestToSend: true }); } catch { /* the adapter does not support it */ } }
+  // The browser turns DTR and RTS on when it opens a port; set them as asked (some analyzers need them off).
+  if (port.setSignals) { try { await port.setSignals({ dataTerminalReady: !!st.signals, requestToSend: !!st.signals }); } catch { /* the adapter does not support it */ } }
 }
 
-async function startSerial(settings, instrument) {
+async function startSerial(settings) {
   const port = await navigator.serial.requestPort();
   await openPort(port, settings);
-  serial = { port, info: port.getInfo ? port.getInfo() : {}, settings, instrument, session: `listen-${Date.now()}`, reader: null, buf: '', timer: null,
-    state: 'listening', since: new Date(), last: null, lostAt: null, errors: 0, lastError: '', imported: 0, lastText: '' };
+  serial = { port, info: port.getInfo ? port.getInfo() : {}, settings, instrument: settings.instrument || '', session: `listen-${Date.now()}`, reader: null, buf: '', timer: null,
+    state: 'listening', since: new Date(), last: null, lostAt: null, errors: 0, lastError: '', imported: 0, lastText: '', queue: Promise.resolve(), retry: null };
   watchPorts();
   readLoop(serial);
   showSerial();
@@ -231,44 +246,79 @@ function readLoop(sv) {
         showSerial();
       } finally { try { sv.reader.releaseLock(); } catch { /* already released */ } }
     }
-    // The port is gone (unplugged, or the computer slept): read what arrived, and say so.
+    // The port is gone (unplugged, the computer slept, or the stream ended): read what arrived, say so, and try again.
     if (serial === sv && sv.state === 'listening') {
       sv.state = 'lost'; sv.lostAt = new Date();
       try { await sv.port.close(); } catch { /* already closed */ }
       await flushSerial(sv);
       toast('The analyzer\'s port was disconnected. The pilot listens again when it is back.', 'error');
       showSerial();
+      sv.retry = setInterval(() => reopen(sv, null), 10_000);
     }
   })();
 }
 
-// Sends what arrived to the LIMS, which keeps it as a capture and reads it. If the LIMS cannot be reached, the text is
-// kept and sent with the next printout.
-async function flushSerial(sv) {
+// Opens the port again after it was lost: the same port, or (when the USB adapter came back as a new port) the one
+// granted port with the same USB IDs. With two alike (say a VS2 and a Piccolo on identical adapters) it does not guess.
+async function reopen(sv, candidate) {
+  if (serial !== sv || sv.state !== 'lost') return;
+  let port = candidate;
+  if (port && port !== sv.port) {
+    const info = port.getInfo ? port.getInfo() : {};
+    if (!(info.usbVendorId && info.usbVendorId === sv.info.usbVendorId && info.usbProductId === sv.info.usbProductId)) return;
+    const alike = (await navigator.serial.getPorts()).filter((p) => { const i = p.getInfo ? p.getInfo() : {}; return i.usbVendorId === sv.info.usbVendorId && i.usbProductId === sv.info.usbProductId; });
+    if (alike.length > 1) { sv.note = 'More than one adapter like it is connected, so it is not opened by itself: press Stop listening, then listen again and choose the port.'; showSerial(); return; }
+  }
+  port ||= sv.port;
+  sv.state = 'reopening';
+  try {
+    await openPort(port, sv.settings);
+    clearInterval(sv.retry); sv.retry = null;
+    Object.assign(sv, { port, state: 'listening', lostAt: null, note: '' });
+    readLoop(sv);
+    toast('The analyzer\'s port is back: listening again.');
+  } catch { sv.state = 'lost'; }
+  showSerial();
+}
+
+// Sends what arrived to the LIMS, which keeps it as a capture and reads it, one after another (so a printout's second
+// part never overtakes its first). Blank text (a stray line end) is not sent. If the LIMS cannot be reached, the text
+// is kept and sent with the next printout, or, once listening has stopped, put in the Paste box.
+function flushSerial(sv) {
   clearTimeout(sv.timer); sv.timer = null;
   const text = sv.buf; sv.buf = '';
-  if (!text) return;
+  if (!text || !cleanPrintout(text).trim()) { showSerial(); return sv.queue; }
   sv.lastText = text.slice(-1500);
-  try {
-    const res = await api('POST', '/api/bloodwork/import', { fileName: `Analyzer capture ${new Date().toLocaleString()}`, text, source: 'serial', session: sv.session, instrument: sv.instrument || '' });
-    if (res.error && !res.imported && !res.duplicates) toast(`Analyzer capture kept but not read: ${res.error}`, 'error');
-    else {
-      sv.imported += Math.max(0, res.imported - (res.replaced || 0));   // a printout read again with its second part counts once
-      toast(`From the analyzer: ${res.imported} result${res.imported === 1 ? '' : 's'} imported${res.unmatched ? `, ${res.unmatched} unmatched` : ''}${res.duplicates ? `, ${res.duplicates} already imported` : ''}${res.joinedTo ? ', read together with the part before it' : ''}`);
+  sv.queue = sv.queue.then(async () => {
+    try {
+      const res = await api('POST', '/api/bloodwork/import', { fileName: `Analyzer capture ${new Date().toLocaleString()}`, text, source: 'serial', session: sv.session, instrument: sv.instrument || '' });
+      if (res.waiting) toast('The start of a printout arrived; it is read when the rest comes.');
+      else if (res.error && !res.imported && !res.duplicates) toast(`Analyzer capture kept but not read: ${res.error}`, 'error');
+      else {
+        sv.imported += Math.max(0, res.imported - (res.replaced || 0));   // a printout read again with its second part counts once
+        toast(`From the analyzer: ${res.imported} result${res.imported === 1 ? '' : 's'} imported${res.unmatched ? `, ${res.unmatched} unmatched` : ''}${res.duplicates ? `, ${res.duplicates} already imported` : ''}${res.joinedTo ? ', read together with the part before it' : ''}${res.truncated ? '. Only part of it could be read: it is under Analyzer captures' : ''}`, res.truncated ? 'error' : 'ok');
+      }
+      getMeta(true).catch(() => {});
+    } catch (e) {
+      if (serial === sv && sv.state !== 'stopped') {
+        sv.buf = text + sv.buf;
+        toast(`The analyzer capture could not be saved (${e.message}). It is kept and sent again with the next printout.`, 'error');
+      } else {
+        const box = document.querySelector('#paste');
+        if (box) box.value = `${box.value}${box.value ? '\n' : ''}${cleanPrintout(text)}`;
+        toast(`The last analyzer capture could not be saved (${e.message}). ${box ? 'It is in the Paste a printout box: import it from there.' : 'Open Bloodwork > Import results; it could not be kept.'}`, 'error');
+      }
     }
-    getMeta(true).catch(() => {});
-  } catch (e) {
-    sv.buf = text + sv.buf;
-    toast(`The analyzer capture could not be saved (${e.message}). It is kept and sent again with the next printout.`, 'error');
-  }
-  showSerial();
+    showSerial();
+  });
+  return sv.queue;
 }
 
 async function stopSerial() {
   const sv = serial;
   if (!sv) return;
   sv.state = 'stopped';
-  clearTimeout(sv.timer);
+  clearTimeout(sv.timer); clearInterval(sv.retry);
   try { await sv.reader?.cancel(); } catch { /* already closed */ }
   try { await sv.port.close(); } catch { /* already closed */ }
   await flushSerial(sv);   // what arrived before Stop is read, not lost
@@ -282,20 +332,7 @@ let watching = false;
 function watchPorts() {
   if (watching || !navigator.serial) return;
   watching = true;
-  navigator.serial.addEventListener('connect', async (e) => {
-    const sv = serial;
-    if (!sv || sv.state !== 'lost') return;
-    const port = e.target; const info = port.getInfo ? port.getInfo() : {};
-    const same = port === sv.port || (info.usbVendorId && info.usbVendorId === sv.info.usbVendorId && info.usbProductId === sv.info.usbProductId);
-    if (!same) return;
-    try {
-      await openPort(port, sv.settings);
-      Object.assign(sv, { port, state: 'listening', lostAt: null });
-      readLoop(sv);
-      toast('The analyzer\'s port is back: listening again.');
-    } catch (err) { sv.lastError = err.message; }
-    showSerial();
-  });
+  navigator.serial.addEventListener('connect', (e) => { if (serial?.state === 'lost') reopen(serial, e.target); });
   window.addEventListener('beforeunload', (e) => { if (serial) { e.preventDefault(); e.returnValue = ''; } });
 }
 

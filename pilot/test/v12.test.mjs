@@ -35,7 +35,7 @@ const resolve = async (n) => { try { return reader(String(n).split(/[\\/]/).pop(
 
 test('the seed imports image data with no review: every image is on its MHL number or Not matched, and none is charged by import', () => {
   const { state, call } = fresh();
-  assert.equal(state.version, 14);
+  assert.equal(state.version, 15);
   assert.deepEqual([...new Set(state.wsi.images.map((x) => x.status))].sort(), ['MATCHED', 'UNMATCHED']);
   assert.ok(state.wsi.images.every((x) => !('qc' in x)));
   const home = call('GET', '/api/wsi');
@@ -119,7 +119,7 @@ test('saved data from version 11 upgrades: reviewed and waiting images become MA
   e.status = 'PASSED'; e.subjectId = 999999;   // its MHL number is gone from the data
   const lost = old.wsi.images.find((x) => !x.subjectId); lost.status = 'UNMATCHED';
   const { state, call } = fresh(old);
-  assert.equal(state.version, 14);
+  assert.equal(state.version, 15);
   assert.deepEqual([a.status, b.status, c.status, e.status, lost.status], ['MATCHED', 'REMOVED', 'MATCHED', 'UNMATCHED', 'UNMATCHED']);
   assert.equal(e.subjectId, null);
   assert.ok([a, b, c].every((x) => !('qc' in x)) && c.removed === null);

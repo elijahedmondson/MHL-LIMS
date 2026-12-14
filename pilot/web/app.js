@@ -6,6 +6,7 @@ import { renderIntake, renderCreatedPage } from './views/intake.js';
 import { renderWorklist, renderNecropsy } from './views/necropsy.js';
 import { renderStudy } from './views/studies.js';
 import { renderBilling } from './views/billing.js';
+import { renderNasPage } from './views/nasviews.js';
 import { renderLabels } from './views/labels.js';
 import { renderSettings, askInitials } from './views/settings.js';
 import { renderIhcHome, renderIhcRequest } from './views/ihcviews.js';
@@ -41,11 +42,12 @@ async function route() {
     // IHC requests are no longer reviewed here (the web form is gone); an old link opens the IHC request under Molecular.
     if (parts[0] === 'new' && parts[1] === 'ihc') { location.replace(`#/molecular/request/${Number(parts[2])}`); return undefined; }
     if (parts[0] === 'new' && parts[1] === 'created') { setTab('new'); return await renderCreatedPage(app, Number(parts[2]), { another: params.get('nas') != null }); }
-    if (parts[0] === 'new') { setTab('new'); return await renderIntake(app, { followOn: params.get('followon') }); }
+    if (parts[0] === 'new') { setTab('new'); return await renderIntake(app, { followOn: params.get('followon'), nasId: params.get('nas') }); }
     if (parts[0] === 'studyreport') { setTab(parts[2] === 'pathology' ? 'pathology' : 'necropsy'); return await renderStudyReport(app, Number(parts[1]), parts[2] === 'pathology' ? 'pathology' : 'necropsy'); }
     if (parts[0] === 'necropsy' && parts[1]) { setTab('necropsy'); return await renderNecropsy(app, Number(parts[1])); }
     if (parts[0] === 'necropsy') { setTab('necropsy'); return await renderWorklist(app); }
     if (parts[0] === 'study') { setTab(params.get('view') === 'pathology' ? 'pathology' : 'necropsy'); return await renderStudy(app, Number(parts[1]), params.get('view') || 'absolute'); }
+    if (parts[0] === 'billing' && parts[1] === 'nas' && parts[2]) { setTab('billing'); return await renderNasPage(app, Number(parts[2])); }
     if (parts[0] === 'billing') { setTab('billing'); return await renderBilling(app, parts[1] || 'queue'); }
     if (parts[0] === 'pathology' && parts[1] === 'groups') { setTab('pathology'); return await renderPathGroups(app, Number(parts[2])); }
     if (parts[0] === 'pathology' && parts[1]) { setTab('pathology'); return await renderPathCase(app, Number(parts[1])); }

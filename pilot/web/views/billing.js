@@ -1,5 +1,7 @@
-// Billing: QC queue, releasing a billing batch with its extract file, batch history, and the price list.
+// Billing: QC queue, releasing a billing batch with its extract file, batch history, NAS budgets (with the import of
+// NAS's open-work spreadsheet), and the price list.
 import { $, $$, api, esc, money, fmtDate, fmtDateTime, getMeta, getPriceList, sectionName, act, pageTop, download } from '../ui.js';
+import { renderNasBudgets } from './nasviews.js';
 
 export async function renderBilling(app, sub) {
   const meta = await getMeta();
@@ -7,11 +9,14 @@ export async function renderBilling(app, sub) {
     <h1>Billing</h1>
     <nav class="subtabs" aria-label="Billing sections">
       <a href="#/billing" ${sub === 'queue' ? 'aria-current="page"' : ''}>QC and release</a>
+      <a href="#/billing/nas" ${sub === 'nas' ? 'aria-current="page"' : ''}>NAS budgets</a>
       <a href="#/billing/prices" ${sub === 'prices' ? 'aria-current="page"' : ''}>Price list</a>
     </nav>
     <div id="tab"></div>`;
   const box = $('#tab');
-  if (sub === 'prices') await prices(box, meta); else await queue(box, meta, () => renderBilling(app, sub));
+  if (sub === 'prices') await prices(box, meta);
+  else if (sub === 'nas') await renderNasBudgets(box, meta, () => renderBilling(app, sub));
+  else await queue(box, meta, () => renderBilling(app, sub));
   pageTop(app);
 }
 

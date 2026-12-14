@@ -46,12 +46,13 @@ const isNA = (v) => NOT_APPLICABLE.test(String(v || '').trim());
 
 // ---------- identifiers ----------
 
-// An antibody RRID: "AB_2722", "RRID:AB_2722", or a registry or resolver address that ends in one.
+// An antibody RRID: "AB_2722", "RRID:AB_2722", "ab:2722" (the form the registry's own export uses), or a registry or
+// resolver address that ends in one.
 export function readRrid(raw) {
   const s = String(raw ?? '').trim();
   if (!s) return { value: '' };
   if (isNA(s)) return { value: 'N/A' };
-  const plain = s.match(/^(?:RRID\s*:\s*)?AB_(\d{1,10})$/i);
+  const plain = s.match(/^(?:RRID\s*:\s*)?AB[_:](\d{1,10})$/i);
   if (plain) return { value: `AB_${plain[1]}` };
   if (/^https?:\/\//i.test(s) && hostAllowed(s, sourceByKey('registry').domains)) {
     const m = s.match(/(?:RRID:)?AB_(\d{1,10})\/?(?:[?#].*)?$/i);
@@ -276,7 +277,7 @@ export function rridCandidates(a, registry = [], genes = null) {
   if (hpaId && genes) {
     for (const g of Object.values(genes)) {
       const ab = (g.antibodies || []).find((x) => x.id === hpaId && x.rrid);
-      if (ab) out.push({ rrid: ab.rrid, level: 'exact', why: `HPA antibody ${hpaId} (${g.gene})`, catalog: hpaId, vendor: 'Atlas Antibodies', name: `${g.gene} antibody ${hpaId}`, clone: '' });
+      if (ab) out.push({ rrid: ab.rrid, level: 'exact', why: `HPA antibody ${hpaId} (${g.gene})`, catalog: hpaId, vendor: 'Atlas Antibodies', name: `${g.gene} antibody ${hpaId}`, clone: '', host: '', reacts: '', productType: '', notPrimary: false });
     }
   }
   const idx = Array.isArray(registry) ? registryIndex(registry) : registry;
@@ -288,7 +289,8 @@ export function rridCandidates(a, registry = [], genes = null) {
       if (!level) return;
       const r = item.r;
       out.push({ rrid: r.rrid, level, why: level === 'exact' ? 'same catalog number and vendor' : level === 'catalog only' ? `same catalog number; the registry gives the vendor as ${r.vendor || 'unknown'}` : `catalog number ${r.catalog}, a size or format of ${raw}`,
-        catalog: r.catalog, vendor: r.vendor, name: r.name || '', clone: r.clone || '' });
+        catalog: r.catalog, vendor: r.vendor, name: r.name || '', clone: r.clone || '', host: r.host || '', reacts: r.reacts || '',
+        productType: r.productType || '', notPrimary: !!r.productType && NOT_A_PRIMARY.test(r.productType) });
     };
     for (const item of idx.byKey.get(key) || []) consider(item, false);
     for (const item of idx.byPrefix.get(raw) || []) consider(item, true);
@@ -297,6 +299,40 @@ export function rridCandidates(a, registry = [], genes = null) {
   const rank = { exact: 0, variant: 1, 'catalog only': 2 };
   const seen = new Set();
   return out.sort((x, y) => rank[x.level] - rank[y.level]).filter((c) => (seen.has(c.rrid) ? false : seen.add(c.rrid))).slice(0, 5);
+}
+
+// ---------- what the registry knows about an antibody MHL already uses ----------
+
+// Once an assay has an RRID, the registry row behind it carries facts the IHC catalog has no column for: the clone,
+// the host species and the species the product is sold for. MHL's own fields stay the record, so each one is offered
+// only where MHL has not filled it in; where MHL's value and the registry's differ, the difference is shown and
+// nothing is offered. `own` is what the assay holds (and what was read from the antibody's name), from
+// ihc.antibodyInfo: { clone, host, clonality, from: { clone: 'entered' | 'text', ... } }.
+const same = (a, b) => String(a || '').trim().toLowerCase().replace(/[\s\-_.]+/g, '') === String(b || '').trim().toLowerCase().replace(/[\s\-_.]+/g, '');
+export function registryDetails(row, own = {}, { hosts = [] } = {}) {
+  if (!row) return null;
+  const from = own.from || {};
+  const fields = [];
+  const add = (key, label, value, ownValue) => {
+    if (!value) return;
+    // A value read from the antibody's name is a guess, so the registry may confirm it or disagree with it; a value
+    // somebody entered is never contradicted by a suggestion, only compared.
+    const state = !ownValue ? 'fill' : same(ownValue, value) ? 'agrees' : 'differs';
+    fields.push({ key, label, value, own: ownValue || '', ownFrom: from[key] || '', state });
+  };
+  add('clone', 'Antibody clone', row.clone, own.clone);
+  // The host is a drop-down on the assay form, so only a host it offers can be filled in (the registry also lists
+  // Pig, Llama and others the form has no entry for). "Not applicable" is somebody's decision, so it counts as a
+  // value: the registry's host is then shown beside it as a disagreement rather than offered to fill a blank.
+  const hostValue = row.host ? (hosts.length ? hosts.find((h) => same(h, row.host)) || '' : row.host) : '';
+  add('host', 'Antibody host', hostValue, own.host);
+  // A registry clone ID means the product is a monoclonal; without one the registry says nothing either way.
+  if (row.clone) add('clonality', 'Clonality', 'Monoclonal', own.clonality);
+  return {
+    rrid: row.rrid, catalog: row.catalog || '', vendor: row.vendor || '', name: row.name || '', reacts: row.reacts || '',
+    productType: row.productType || '', notPrimary: !!row.productType && NOT_A_PRIMARY.test(row.productType),
+    fields, toFill: fields.filter((f) => f.state === 'fill'), differs: fields.filter((f) => f.state === 'differs'),
+  };
 }
 
 // ---------- links ----------
@@ -458,12 +494,17 @@ export function csvSplitter(onRow, delimiter = ',') {
 }
 
 const headerKey = (h) => String(h || '').replace(/^﻿/, '').trim().replace(/^"|"$/g, '').toLowerCase().replace(/[\s_\-#.]+/g, '');
+// Each field's aliases are tried in the order they are listed, so the best name wins wherever it sits in the file.
+// (The registry's export has both "TargetSpecies", which is all but empty, and "NamedTargetSpecies", which is the one
+// to read; "TargetSpecies" comes first in the file.)
 function findColumns(header, spec) {
   const keys = header.map(headerKey);
   const col = {};
   for (const [field, aliases] of Object.entries(spec)) {
-    const i = keys.findIndex((k) => aliases.includes(k));
-    if (i >= 0) col[field] = i;
+    for (const alias of aliases) {
+      const i = keys.indexOf(alias);
+      if (i >= 0) { col[field] = i; break; }
+    }
   }
   return col;
 }
@@ -475,7 +516,13 @@ const HPA_SUMMARY = {
   uniprot: ['uniprot'], evidence: ['evidence', 'hpaevidence', 'proteinevidence'], antibody: ['antibody', 'antibodies'],
   reliabilityIH: ['reliability(ih)', 'ihreliability', 'reliability(tissue)'], reliabilityIF: ['reliability(if)', 'ifreliability'],
   rrid: ['antibodyrrid', 'antibodyrrids'], tissueSpecificity: ['rnatissuespecificity'], tissueNtpm: ['rnatissuespecificntpm', 'rnatissuespecifictpm'],
+  // Where in the cell the protein is: the staining pattern to expect down the microscope (nuclear, membranous,
+  // cytoplasmic), what kind of protein it is, and the diseases it is linked to.
+  subcellular: ['subcellularmainlocation', 'subcellularlocation'], subcellularAlso: ['subcellularadditionallocation'],
+  proteinClass: ['proteinclass'], disease: ['diseaseinvolvement'],
 };
+// Columns the reader uses when they are there; an older or smaller HPA file without them is still a good file.
+const HPA_OPTIONAL = new Set(['subcellular', 'subcellularAlso', 'proteinClass', 'disease', 'tissueNtpm', 'reliabilityIF', 'rrid']);
 const HPA_TISSUE = { ensembl: ['gene'], gene: ['genename'], tissue: ['tissue', 'ihctissuename'], cellType: ['celltype'], level: ['level'], reliability: ['reliability'] };
 const LEVELS = ['High', 'Medium', 'Low'];
 const clip = (s, n) => { const t = String(s ?? '').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
@@ -522,6 +569,8 @@ export function hpaReader({ wanted = [], wantedTissue = null, wantedAntibodies =
           uniprot: cell(cells, 'uniprot').split(/[\s,;]+/).filter((x) => UNIPROT.test(x)).slice(0, 3), evidence: clip(cell(cells, 'evidence'), 60),
           reliabilityIH: clip(cell(cells, 'reliabilityIH'), 30), reliabilityIF: clip(cell(cells, 'reliabilityIF'), 30), antibodies,
           tissueSpecificity: clip(cell(cells, 'tissueSpecificity'), 60), tissueNtpm: clip(cell(cells, 'tissueNtpm'), 200),
+          subcellular: clip(cell(cells, 'subcellular'), 120), subcellularAlso: clip(cell(cells, 'subcellularAlso'), 120),
+          proteinClass: clip(cell(cells, 'proteinClass'), 160), disease: clip(cell(cells, 'disease'), 120),
         });
       } else {
         const gene = cell(cells, 'gene');
@@ -539,7 +588,7 @@ export function hpaReader({ wanted = [], wantedTissue = null, wantedAntibodies =
     },
     result() {
       if (!kind) throw new Error('The file is empty.');
-      const missing = Object.keys(kind === 'summary' ? HPA_SUMMARY : HPA_TISSUE).filter((k) => col[k] == null);
+      const missing = Object.keys(kind === 'summary' ? HPA_SUMMARY : HPA_TISSUE).filter((k) => col[k] == null && !(kind === 'summary' && HPA_OPTIONAL.has(k)));
       if (kind === 'summary') return { kind, rows, capped, missing, genes: [...genes.values()] };
       const order = (l) => LEVELS.indexOf(l);
       return { kind, rows, capped, missing, tissue: [...tissue.values()].map((t) => ({ ...t, rows: t.rows.sort((x, y) => order(x.level) - order(y.level)).slice(0, maxTissueRows) })) };
@@ -549,21 +598,29 @@ export function hpaReader({ wanted = [], wantedTissue = null, wantedAntibodies =
 
 // ---------- the Antibody Registry download ----------
 
+// Column names seen in the registry's own exports (December 2026: RRID, Name, Vendor, CatalogNumber, CloneID,
+// HostSpecies, NamedTargetSpecies, ProductType, Applications) and the older names its documentation gives.
 const REGISTRY = {
   rrid: ['rrid', 'abid', 'antibodyid', 'abidentifier'], citation: ['propercitation', 'citation'], catalog: ['catalognum', 'catalognumber', 'catnum', 'catalog', 'catno', 'catalognumbers'],
   vendor: ['vendor', 'vendorname', 'company', 'manufacturer', 'supplier'], name: ['abname', 'antibodyname', 'name', 'productname'],
-  target: ['abtarget', 'targetantigen', 'target', 'antigen'], clone: ['cloneid', 'clone'],
+  target: ['abtarget', 'targetantigen', 'antigen', 'target'], clone: ['cloneid', 'clone'],
+  host: ['hostspecies', 'host', 'sourceorganism'], reacts: ['namedtargetspecies', 'targetspecies', 'reactivity', 'speciesreactivity'],
+  productType: ['producttype'], applications: ['applications', 'application'],
 };
-const toRrid = (v) => { const s = String(v || '').trim(); const m = s.match(/AB_(\d{1,10})/i); return m ? `AB_${m[1]}` : /^\d{1,10}$/.test(s) ? `AB_${s}` : ''; };
+// "ab:350359" is how the registry's export writes it; "AB_350359" is how it is cited; a bare number appears in older files.
+const toRrid = (v) => { const s = String(v || '').trim(); const m = s.match(/AB[_:](\d{1,10})/i); return m ? `AB_${m[1]}` : /^\d{1,10}$/.test(s) ? `AB_${s}` : ''; };
+// A product that is not a primary antibody. The registry gives it in ProductType; matching one of these on catalog
+// number alone is usually the detection reagent beside the antibody, so the assay page says which it is.
+export const NOT_A_PRIMARY = /secondary|isotype control|kit|pack|cocktail|visualization/i;
 
 // Keeps the registry rows whose catalog number matches a catalog antibody's: the same number, a size or format of it
-// ("14-0195" -> "14-0195-82"), or a letter suffix ("9027" -> "9027S"). The download has millions of rows; the few hundred
-// that match are kept (3,000 at most).
+// ("14-0195" -> "14-0195-82"), or a letter suffix ("9027" -> "9027S"). The download has a million rows or more; the few
+// hundred that match are kept (3,000 at most), with the same product listed once however often the file repeats it.
 export function registryReader({ catalogs = [], maxRows = 3000 } = {}) {
   const keys = new Set(); const raws = new Set();
   for (const c of catalogs) { const r = catalogRaw(c); if (r) { raws.add(r); keys.add(r.replace(/-/g, '')); } }
-  let col = null; let rows = 0; let capped = false;
-  const kept = [];
+  let col = null; let rows = 0; let capped = false; let duplicates = 0;
+  const kept = []; const seen = new Set();
   const matches = (rr) => {
     const rk = rr.replace(/-/g, '');
     if (keys.has(rk)) return true;
@@ -591,12 +648,17 @@ export function registryReader({ catalogs = [], maxRows = 3000 } = {}) {
       if (!rr || !matches(rr)) return;
       const rrid = toRrid(get('rrid')) || toRrid(get('citation'));
       if (!rrid) return;
+      // The export lists the same product more than once (different sizes, re-listed records).
+      const key = `${rrid}|${rr.replace(/-/g, '')}`;
+      if (seen.has(key)) { duplicates++; return; }
       if (kept.length >= maxRows) { capped = true; return; }
-      kept.push({ rrid, catalog: clip(catalog, 40), vendor: clip(get('vendor'), 80), name: clip(get('name'), 120), target: clip(get('target'), 60), clone: clip(get('clone'), 40) });
+      seen.add(key);
+      kept.push({ rrid, catalog: clip(catalog, 40), vendor: clip(get('vendor'), 80), name: clip(get('name'), 120), target: clip(get('target'), 60), clone: clip(get('clone'), 40),
+        host: clip(get('host'), 30), reacts: clip(get('reacts'), 60), productType: clip(get('productType'), 40) });
     },
     result() {
       if (!col) throw new Error('The file is empty.');
-      return { rows, capped, kept };
+      return { rows, capped, duplicates, kept };
     },
   };
 }

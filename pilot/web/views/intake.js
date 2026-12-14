@@ -9,6 +9,7 @@ import { writeXlsx, XLSX_TYPE } from '../lib/xlsxwrite.mjs';
 import { readSheets } from '../lib/sheets.mjs';
 import { codingBadges } from './assays.js';
 import { multiplexBuilder } from './multiplex.js';
+import { guessType, guessSpecies, statusKind } from '../lib/nasimport.mjs';
 
 const STEPS = ['Choose NAS request', 'Request details', 'Stains, IHC and RNAscope', 'Estimate', 'Create and label'];
 let wiz = null;
@@ -17,7 +18,11 @@ let showClosed = false;
 // A new wizard for a NAS request (n is the NAS request with its usage, from /api/nas). fo: a follow-on being made (the
 // plan from /api/requests/:id/follow-on, with the MHL numbers ticked so far).
 function startWizard(n, meta, fo = null) {
-  const def = meta.requestTypes[n.type];
+  // A NAS request imported from NAS's open work does not say the kind of request, the species or how many MHL numbers:
+  // start from a guess made from its project name (or histology on one mouse) and say so on step 2.
+  const about = [n.nasInfo?.projectName, n.description].filter(Boolean).join(' ');
+  const typeCode = meta.requestTypes[n.type] ? n.type : guessType(about) || 'HISTO';
+  const def = meta.requestTypes[typeCode];
   const firstOk = (list) => (list.find((p) => p.approved && !p.obsolete) || list[0])?.id || '';
   // From an estimate in phases, start from the first phase no request has used yet.
   const usedPhases = new Set(n.usage.requests.map((r) => r.estimatePhase).filter(Boolean));
@@ -28,15 +33,16 @@ function startWizard(n, meta, fo = null) {
   const ph = (n.estimatePhases || []).find((p) => p.name === phase) || null;
   // From an estimate: its number of animals for the phase sets the MHL numbers, and the stains it priced with "Add IHC and
   // stains" fill in step 3 (they then replace that IHC order's lines rather than being counted twice).
-  wiz = { step: 1, nas: n, type: n.type, n: ph?.n || n.n, species: n.species, priority: 'R', fixative: n.fixative || '10%NBF', areas: [...def.areas], lines: null, fromScope: false, phase,
-    study: { mode: n.type === 'NECRO-FULL' && !n.usage.requests.length ? 'new' : 'none', studyId: '', zap: '', title: '', acuc: '', necropsyProtocolId: firstOk(meta.protocols.necropsy), trimProtocolId: firstOk(meta.protocols.trim) },
+  wiz = { step: 1, nas: n, type: typeCode, n: ph?.n || n.n || 1, species: meta.species[n.species] ? n.species : guessSpecies(about) || 'MOUSE', priority: 'R',
+    nasGuess: !meta.requestTypes[n.type] || !n.n || !meta.species[n.species], fixative: n.fixative || '10%NBF', areas: [...def.areas], lines: null, fromScope: false, phase,
+    study: { mode: typeCode === 'NECRO-FULL' && !n.usage.requests.length ? 'new' : 'none', studyId: '', zap: '', title: '', acuc: '', necropsyProtocolId: firstOk(meta.protocols.necropsy), trimProtocolId: firstOk(meta.protocols.trim) },
     ihc: null, ihcLines: [], ihcKey: '', ihcSource: null, nAuto: true };   // nAuto: the MHL numbers follow the phase until typed
   if (fo) {
     // The follow-on keeps its first request's MHL numbers, species, fixative and study; only the work is new.
     Object.assign(wiz, { followOf: fo.plan, pick: [...fo.pick], n: fo.pick.length, nAuto: false, species: fo.plan.base.species, fixative: fo.plan.base.fixative || '10%NBF',
       tissueDisp: fo.plan.base.tissueDisp || '', study: { ...wiz.study, mode: 'none' } });
     // An animal is necropsied once: from a necropsy NAS request, a follow-on starts as IHC and stains (change it on step 2).
-    if (n.type === 'NECRO-FULL') { wiz.type = 'MOLEC'; wiz.areas = [...meta.requestTypes.MOLEC.areas]; }
+    if (typeCode === 'NECRO-FULL') { wiz.type = 'MOLEC'; wiz.areas = [...meta.requestTypes.MOLEC.areas]; }
   }
   fillFromEstimate(orderChoices()[0] || null);
 }
@@ -96,7 +102,7 @@ function impliedN(phaseName = wiz.phase) {
   if (phases.length > 1 && phases.every((p) => p.n > 0)) return phases.reduce((k, p) => k + p.n, 0);
   return phases.length === 1 && phases[0].n ? phases[0].n : wiz.nas.n;
 }
-const startN = () => impliedN() || wiz.nas.n;
+const startN = () => impliedN() || wiz.nas.n || 1;   // a NAS request from NAS's open work has no number of its own
 
 // What the stains on step 3 cost, for the estimate step.
 async function computeIhcLines() {
@@ -106,8 +112,18 @@ async function computeIhcLines() {
   return res;
 }
 
-export async function renderIntake(app, { followOn = null } = {}) {
+export async function renderIntake(app, { followOn = null, nasId = null } = {}) {
   const meta = await getMeta();
+  // "Start a request from it" on a NAS request's page (Billing > NAS budgets).
+  if (nasId && !followOn) {
+    history.replaceState(null, '', '#/new');
+    const { nas: n } = await api('GET', `/api/nas/${Number(nasId)}`);
+    if (n.closed) throw new Error(`NAS# ${n.number} is closed. Reopen it first.`);
+    // A request already being made (from another NAS request, or a follow-on) is kept unless the person says otherwise.
+    const busy = wiz && (wiz.step > 0 || wiz.followOf) && wiz.nas?.id !== n.id;
+    const discard = !busy || window.confirm(`A ${wiz.followOf ? 'follow-on ' : ''}request${wiz.nas ? ` from NAS# ${wiz.nas.number}` : ''} is being made. Leave it and start one from NAS# ${n.number}?`);
+    if (discard && (wiz?.nas?.id !== n.id) && okToStart(n, meta)) startWizard(n, meta);
+  }
   // "Make follow-on request" on a request page: start one (unless that follow-on is already in progress here).
   if (followOn) {
     history.replaceState(null, '', '#/new');
@@ -135,20 +151,42 @@ export async function renderIntake(app, { followOn = null } = {}) {
   return undefined;
 }
 
+// Starting from a NAS request whose estimate NAS has not authorized, or whose approval has expired, is allowed (work
+// sometimes starts while a revised estimate is reviewed) but asked about first.
+function okToStart(n, meta) {
+  const why = [];
+  if (n.nasStatus && statusKind(n.nasStatus) !== 'AUTHORIZED') why.push(`NAS shows it as “${n.nasStatus}”`);
+  if (n.pendingEstimate != null) why.push(`its new estimate of ${money(n.pendingEstimate)} is not authorized yet`);
+  if (n.nasInfo?.expires && n.nasInfo.expires < meta.today) why.push(`its NAS approval expired on ${fmtDate(n.nasInfo.expires)}`);
+  return !why.length || window.confirm(`NAS# ${n.number}: ${why.join('; ')}. Start a request from it anyway?`);
+}
+// What NAS says about a NAS request, on its card: its status if not authorized, what NAS has billed, a new estimate
+// waiting, an approval expiring.
+function nasFacts(n, meta) {
+  const bits = [];
+  if (n.nasStatus && statusKind(n.nasStatus) !== 'AUTHORIZED') bits.push(`<span class="badge warn">${esc(n.nasStatus)}</span>`);
+  if (n.pendingEstimate != null) bits.push(`<span class="badge warn">New estimate ${money(n.pendingEstimate)} not authorized yet</span>`);
+  const exp = n.nasInfo?.expires;
+  if (exp) bits.push(exp < meta.today ? `<span class="badge warn">Approval expired ${fmtDate(exp)}</span>` : `<span class="small muted">Approval to ${fmtDate(exp)}</span>`);
+  if (n.inOpenWork === false) bits.push('<span class="badge warn">Not in the last NAS export</span>');
+  return bits.length ? `<div style="margin-top:4px">${bits.join(' ')}</div>` : '';
+}
+
 async function stepNas(app, box, meta) {
   const { nas, closed } = await api('GET', `/api/nas${showClosed ? '?all=1' : ''}`);
   const types = Object.entries(meta.requestTypes).map(([k, v]) => [k, v.name]);
   const used = (n) => n.usage.requests;
   const following = !!wiz?.followOf;
   // NAS requests not used yet come first; those that already fund a request are folded away until wanted.
+  const findText = (n) => [n.number, n.requester.last, n.requester.first, n.project, n.description, n.nasInfo?.supervisor].join(' ').toLowerCase();
   const card = (n) => `
-      <div class="qitem${n.closed ? ' dim' : ''}">
-        <div><div class="nas">${esc(n.number)}</div><div class="muted small">Approved ${fmtDate(n.submitted)}</div>${n.estimateId ? `<div class="small"><a href="#/estimates/${n.estimateId}">Estimate ${esc(n.estimateLabel)}</a></div>` : ''}</div>
-        <div><strong>${esc(n.requester.last)}${n.requester.first ? `, ${esc(n.requester.first)}` : ''}</strong><div class="desc">${esc(n.description)}</div>
+      <div class="qitem${n.closed ? ' dim' : ''}" data-q="${esc(findText(n))}">
+        <div><div class="nas"><a href="#/billing/nas/${n.id}" title="NAS budget">${esc(n.number)}</a></div><div class="muted small">${n.syncedOn ? 'Submitted' : 'Approved'} ${fmtDate(n.nasInfo?.submitted || n.submitted)}</div>${n.estimateId ? `<div class="small"><a href="#/estimates/${n.estimateId}">Estimate ${esc(n.estimateLabel)}</a></div>` : ''}</div>
+        <div><strong>${esc(n.requester.last)}${n.requester.first ? `, ${esc(n.requester.first)}` : ''}</strong><div class="desc">${esc(n.description)}</div>${nasFacts(n, meta)}
           ${used(n).length ? `<div class="small" style="margin-top:4px">${used(n).length === 1 ? 'Request' : `${used(n).length} requests`} made from it: ${used(n).map((r) => `<a class="idtxt" href="#/request/${r.id}">${esc(r.number)}</a>${r.estimatePhase ? ` <span class="muted">(${esc(r.estimatePhase)})</span>` : ''}`).join(', ')}
-            <span class="muted">· ${money(n.usage.estimated)} estimated, ${money(n.usage.remaining)} not yet estimated</span></div>` : ''}
+            <span class="muted">· ${money(n.usage.estimated)} estimated, ${money(n.usage.remaining)} left${n.usage.outside > 0 ? ' after NAS billing outside the LIMS' : ''}</span></div>` : ''}
           ${n.closed ? `<div class="small muted">Closed ${fmtDate(n.closedOn)} by ${esc(n.closedBy || '')}</div>` : ''}</div>
-        <div class="amt">${money(n.authorized)}<div class="muted small" style="font-family:var(--body)">authorized</div></div>
+        <div class="amt">${money(n.authorized)}<div class="muted small" style="font-family:var(--body)">authorized${n.billed != null ? `<br>${money(n.billed)} billed in NAS` : ''}</div></div>
         <div class="rowbtns" style="flex-direction:column;align-items:stretch">${n.closed ? `<button class="btn small quiet" type="button" data-reopen="${n.id}">Reopen</button>`
           : `<button class="btn" type="button" data-nas="${n.id}">${following ? 'Pay for the follow-on from this' : used(n).length ? 'Start another request' : 'Start request'}</button>${used(n).length ? `<button class="btn small quiet" type="button" data-close="${n.id}" title="No more requests will be made from this NAS request">Close NAS request</button>` : ''}`}</div>
       </div>`;
@@ -164,7 +202,8 @@ async function stepNas(app, box, meta) {
       <button class="btn small quiet" type="button" id="nofollow">Not a follow-on</button></div>
       ${own ? `<h2 class="section">NAS request of ${esc(fo.base.number)}</h2><div class="queue">${card(own)}</div>` : ''}` : ''}
     <h2${fo ? ' class="section"' : ''}>${own ? 'Other approved NAS requests' : 'Approved NAS requests'}</h2>
-    <p class="muted" style="max-width:900px">Approved NAS requests for MHL. In production these arrive from NAS automatically; in the pilot you can add one yourself. A NAS request can fund more than one request, for example a pilot and then the main study: it stays here until you close it, and each new request is checked against what is left of its authorization.</p>
+    <p class="muted" style="max-width:900px">Approved NAS requests for MHL. They come from NAS's open-work spreadsheet, imported under <a href="#/billing/nas">Billing › NAS budgets</a>; in the pilot you can also add one yourself. A NAS request can fund more than one request, for example a pilot and then the main study: it stays here until you close it, and each new request is checked against what is left of its authorization.</p>
+    ${nas.length > 6 ? `<p><input class="inp" id="nasq" type="search" placeholder="Find NAS#, requester or project" style="max-width:320px" aria-label="Find a NAS request"></p>` : ''}
     ${fresh.length ? `<div class="queue">${fresh.map(card).join('')}</div>` : '<p class="empty">Every open NAS request already funds a request. Start another request from one below, or add a NAS request.</p>'}
     ${inUse.length ? `<details class="section" ${fresh.length ? '' : 'open'}><summary><strong>NAS requests that already fund a request (${inUse.length})</strong> <span class="small muted">start another request from one, or close it</span></summary>
       <div class="queue section">${inUse.map(card).join('')}</div></details>` : ''}
@@ -189,10 +228,17 @@ async function stepNas(app, box, meta) {
     </details>`;
   $$('[data-nas]', box).forEach((b) => b.addEventListener('click', () => {
     const follow = wiz?.followOf ? { plan: wiz.followOf, pick: wiz.pick || [] } : null;
-    startWizard(nas.find((x) => x.id === Number(b.dataset.nas)), meta, follow);
+    const chosen = nas.find((x) => x.id === Number(b.dataset.nas));
+    if (!okToStart(chosen, meta)) return;
+    startWizard(chosen, meta, follow);
     renderIntake(app);
   }));
   $('#nofollow')?.addEventListener('click', () => { wiz = null; renderIntake(app); });
+  $('#nasq')?.addEventListener('input', (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    $$('.qitem[data-q]', box).forEach((el) => { el.hidden = !!q && !el.dataset.q.includes(q); });
+    if (q) $$('details', box).forEach((d) => { if (d.querySelector('.qitem[data-q]')) d.open = true; });
+  });
   $$('[data-close]', box).forEach((b) => b.addEventListener('click', () => {
     const n = nas.find((x) => x.id === Number(b.dataset.close));
     if (!window.confirm(`Close NAS# ${n.number}? No more requests can be started from it until it is reopened. Its ${used(n).length} request${used(n).length === 1 ? '' : 's'} carry on as before.`)) return;
@@ -215,6 +261,7 @@ async function stepDetails(app, box, meta) {
   const { studies } = await api('GET', '/api/studies');
   const allAreas = meta.areas.filter((a) => a.code !== 'ENTRY' && a.code !== 'QC-PA');
   box.innerHTML = `
+    ${wiz.nasGuess ? `<p class="note info" style="max-width:900px">NAS# ${esc(wiz.nas.number)} came from NAS's open work, which does not say the kind of request, the species or how many MHL numbers. They are filled in below${wiz.nas.nasInfo?.projectName || wiz.nas.description ? ` from its project name (“${esc(wiz.nas.nasInfo?.projectName || wiz.nas.description)}”)` : ''} as a first guess: check each one.</p>` : ''}
     <form class="form" id="details">
       <div class="field"><span class="lbl">Investigator</span><div class="ro">${esc(wiz.nas.requester.last)}${wiz.nas.requester.first ? `, ${esc(wiz.nas.requester.first)}` : ''}<span class="src">from NAS</span></div></div>
       <div class="field"><span class="lbl">NAS# and project</span><div class="ro">${esc(wiz.nas.number)}, ${esc(wiz.nas.project || 'no project')}<span class="src">from NAS</span></div></div>
@@ -721,16 +768,16 @@ async function stepEstimate(app, box, meta) {
         </div>
         <div>
           <h2>Against the NAS authorization</h2>
-          ${others.length ? `<p class="small">NAS# ${esc(wiz.nas.number)} authorized ${money(wiz.nas.authorized)}; ${others.map((r) => `${esc(r.number)} is estimated at ${money(r.estimateTotal)}`).join(', ')}, which leaves <strong>${money(room)}</strong> for this request.</p>` : ''}
+          ${others.length || wiz.nas.usage.outside > 0 ? `<p class="small">NAS# ${esc(wiz.nas.number)} authorized ${money(wiz.nas.authorized)}; ${[...others.map((r) => `${esc(r.number)} is estimated at ${money(r.estimateTotal)}${r.charged > r.estimateTotal ? ` (charged ${money(r.charged)})` : ''}`), ...(wiz.nas.usage.outside > 0 ? [`NAS has billed ${money(wiz.nas.usage.outside)} beyond the LIMS's billing files`] : [])].join(', ')}, which leaves <strong>${money(room)}</strong> for this request.</p>` : ''}
           <div class="meter">
             <div class="meter-bar ${sum.estimateExceeds ? 'over' : ''}"><div class="meter-fill" style="width:${room > 0 ? Math.min(100, (sum.total / room) * 100) : 100}%"></div></div>
             <div class="meter-key">
               <div><b>${money(sum.total)}</b>this estimate</div>
-              <div><b>${money(room)}</b>${others.length ? 'left on the NAS request' : 'authorized'}</div>
+              <div><b>${money(room)}</b>${others.length || wiz.nas.usage.outside > 0 ? 'left on the NAS request' : 'authorized'}</div>
               <div><b style="color:${sum.estimateExceeds ? 'var(--amber)' : 'inherit'}">${money(Math.abs(room - sum.total))}</b>${sum.estimateExceeds ? 'over' : 'headroom'}</div>
             </div>
           </div>
-          ${sum.estimateExceeds ? `<p class="note">The estimate is more than ${others.length ? 'is left of what NAS authorized after the other requests on this NAS request' : 'NAS authorized'}. Ask the investigator to revise the NAS request, or reduce the planned work.</p>` : ''}
+          ${sum.estimateExceeds ? `<p class="note">The estimate is more than ${others.length || wiz.nas.usage.outside > 0 ? `is left of what NAS authorized after ${others.length ? 'the other requests on this NAS request' : ''}${others.length && wiz.nas.usage.outside > 0 ? ' and ' : ''}${wiz.nas.usage.outside > 0 ? 'what NAS billed beyond the LIMS' : ''}` : 'NAS authorized'}. Ask the investigator to revise the NAS request, or reduce the planned work.</p>` : ''}
           <h3 class="section">By section</h3>
           <table class="t"><tbody>${sum.sections.map((s) => `<tr><td>${esc(sectionName(meta, s.section))}</td><td class="n">${money(s.amount)}</td></tr>`).join('')}</tbody></table>
         </div>
@@ -933,6 +980,7 @@ export async function renderCreatedPage(app, requestId, { another = false } = {}
       const { nas } = await api('GET', '/api/nas');
       const n = nas.find((x) => x.id === d.nas.id);
       if (!n) throw new Error(`NAS# ${d.nas.number} is closed.`);
+      if (!okToStart(n, meta)) return;
       startWizard(n, meta);
       navigateNew(app);
     }));

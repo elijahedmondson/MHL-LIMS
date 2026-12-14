@@ -31,7 +31,7 @@ async function copyText(text) {
 export function assayOutsideHtml(a, o) {
   const notRecorded = '<span class="muted">Not recorded</span>';
   const suggest = (field, list) => list.map((c) => `<button class="chip" type="button" data-use="${field}" data-value="${esc(c.symbol || c.rrid)}" title="${esc(c.why)}">Use ${esc(c.symbol || c.rrid)}</button>
-    <span class="small muted">${esc(c.why)}${c.vendor && field === 'rrid' && !/^HPA antibody/.test(c.why) ? `: ${esc(c.vendor)} ${esc(c.catalog)}${c.clone ? `, clone ${esc(c.clone)}` : ''}${c.name ? ` (${esc(c.name)})` : ''}` : ''}</span>`).join('<br>');
+    <span class="small muted">${esc(c.why)}${c.vendor && field === 'rrid' && !/^HPA antibody/.test(c.why) ? `: ${esc(c.vendor)} ${esc(c.catalog)}${c.clone ? `, clone ${esc(c.clone)}` : ''}${c.host ? `, ${esc(c.host)}` : ''}${c.name ? ` (${esc(c.name)})` : ''}` : ''}${c.notPrimary ? ` — <strong>the registry calls this ${esc(c.productType)}</strong>, not a primary antibody` : ''}</span>`).join('<br>');
   const ids = o.single ? `
     <dl class="dl wide">
       <dt>Target gene</dt><dd>${o.target ? `<strong>${esc(o.target)}</strong>${o.target === 'N/A' ? ' <span class="small muted">(a tag or reagent: no gene)</span>' : ''}` : notRecorded}
@@ -39,7 +39,8 @@ export function assayOutsideHtml(a, o) {
         ${o.targetSuggestions.length ? `<div class="small" style="margin-top:4px">${suggest('target', o.targetSuggestions)}</div>` : ''}</dd>
       <dt>UniProt</dt><dd>${o.uniprot ? esc(o.uniprot) : notRecorded}${o.uniprotFromHpa ? `<div class="small" style="margin-top:4px"><button class="chip" type="button" data-use="uniprot" data-value="${esc(o.uniprotFromHpa)}">Use ${esc(o.uniprotFromHpa)}</button> <span class="muted">from the HPA (human protein)</span></div>` : ''}</dd>
       <dt>RRID</dt><dd>${o.rrid ? (o.rrid === 'N/A' ? 'N/A <span class="small muted">(no RRID exists)</span>' : `${ext(`https://www.antibodyregistry.org/${o.rrid}`, `RRID:${o.rrid}`)} <span class="small muted">cite as “${esc(a.manufacturer || 'Vendor')} Cat# ${esc(String(a.catalog || '').replace(/\s*\([^)]*\)/g, '').trim())}, RRID:${esc(o.rrid)}”</span>`) : notRecorded}
-        ${o.rridSuggestions.length ? `<div class="small" style="margin-top:4px">${suggest('rrid', o.rridSuggestions)}</div>` : !o.rrid && !o.registryLoaded ? '<br><span class="small muted">Import the Antibody Registry list (Outside sources) to have RRIDs suggested, or look it up with the link opposite.</span>' : ''}</dd>
+        ${o.rridSuggestions.length ? `<div class="small" style="margin-top:4px">${suggest('rrid', o.rridSuggestions)}</div>` : !o.rrid && !o.registryLoaded ? '<br><span class="small muted">Import the Antibody Registry list (Outside sources) to have RRIDs suggested, or look it up with the link opposite.</span>'
+          : !o.rrid && o.single ? '<br><span class="small muted">No row in the imported registry data has this catalog number. The data covers only part of the registry, so this product may still have an RRID: search for it with the link opposite.</span>' : ''}</dd>
     </dl>
     <div class="actions" style="margin-top:10px"><button class="btn quiet small" type="button" id="ids-edit">Edit identifiers</button></div>
     <form class="form" id="ids-form" hidden style="margin-top:12px">
@@ -52,6 +53,29 @@ export function assayOutsideHtml(a, o) {
 
   const h = o.hpa;
   const g = h?.gene; const tis = h?.tissue;
+
+  // What the registry holds about the product this assay has settled on. The IHC database never had clone or host
+  // columns, so for many antibodies this is the first authoritative record of either.
+  const r = o.registry;
+  const stateText = { fill: '', agrees: '<span class="badge complete">agrees</span>', differs: '<span class="badge warn">differs</span>' };
+  const fromText = { entered: 'entered here', text: 'read from the antibody’s name' };
+  const registryPanel = r ? `
+    <div class="panel section">
+      <h3>Antibody Registry: ${esc(r.rrid)}</h3>
+      ${r.notPrimary ? `<p class="note" style="margin-top:0">The registry lists this product as <strong>${esc(r.productType)}</strong>, not a primary antibody. Check that the RRID on this protocol is the primary antibody and not the detection reagent beside it.</p>` : ''}
+      <p class="small" style="margin-top:0">${esc([r.vendor, r.catalog].filter(Boolean).join(' '))}${r.name ? ` — ${esc(r.name)}` : ''}${r.reacts ? `<br><span class="muted">Sold for ${esc(r.reacts)}</span>` : ''}</p>
+      ${r.fields.length ? `<table class="t"><thead><tr><th>Field</th><th>The registry</th><th>This assay</th><th></th></tr></thead><tbody>
+        ${r.fields.map((f) => `<tr>
+          <td class="small">${esc(f.label)}</td>
+          <td class="small"><strong>${esc(f.value)}</strong></td>
+          <td class="small">${f.own ? `${esc(f.own)}${f.ownFrom ? `<br><span class="muted">${esc(fromText[f.ownFrom] || f.ownFrom)}</span>` : ''}` : '<span class="muted">Not recorded</span>'}</td>
+          <td class="n">${f.state === 'fill' || f.state === 'differs' ? `<button class="chip" type="button" data-field="${esc(f.key)}" data-fieldvalue="${esc(f.value)}">${f.state === 'fill' ? 'Use' : 'Use the registry’s'}</button>` : stateText[f.state]}</td>
+        </tr>`).join('')}</tbody></table>
+        ${r.differs.length ? '<p class="small muted">Where the two differ, the registry describes the product the vendor sells and this assay describes what MHL runs. Change the assay only if the registry is right.</p>' : ''}`
+        : '<p class="small muted">The registry record adds no clone or host for this product.</p>'}
+      <p class="small muted" style="margin-bottom:0">RRIDs and the registry's core fields are CC0 (${ext('https://www.antibodyregistry.org/', 'antibodyregistry.org')}).</p>
+    </div>` : '';
+
   const hpa = h ? `
     <div class="panel section">
       <h3>Human Protein Atlas: ${esc(g?.gene || tis?.gene || '')}</h3>
@@ -61,6 +85,9 @@ export function assayOutsideHtml(a, o) {
         <dt>IHC reliability</dt><dd>${relText(g.reliabilityIH)}</dd>
         ${g.reliabilityIF ? `<dt>IF reliability</dt><dd>${relText(g.reliabilityIF)}</dd>` : ''}
         ${g.evidence ? `<dt>Protein evidence</dt><dd>${esc(g.evidence)}</dd>` : ''}
+        ${g.subcellular ? `<dt>Where in the cell</dt><dd>${esc(g.subcellular)}${g.subcellularAlso ? `<br><span class="small muted">also ${esc(g.subcellularAlso)}</span>` : ''}<br><span class="small muted">The staining pattern to expect; the HPA found it by immunofluorescence in cell lines.</span></dd>` : ''}
+        ${g.proteinClass ? `<dt>Protein class</dt><dd class="small">${esc(g.proteinClass)}</dd>` : ''}
+        ${g.disease ? `<dt>Disease involvement</dt><dd class="small">${esc(g.disease)}</dd>` : ''}
         ${g.tissueSpecificity ? `<dt>RNA in tissues</dt><dd>${esc(g.tissueSpecificity)}${g.tissueNtpm ? `<br><span class="small muted">${esc(g.tissueNtpm)}</span>` : ''}</dd>` : ''}
         ${g.antibodies?.length ? `<dt>HPA antibodies</dt><dd class="small">${g.antibodies.map((x) => `${esc(x.id)}${x.rrid ? ` (${ext(`https://www.antibodyregistry.org/${x.rrid}`, `RRID:${x.rrid}`)})` : ''}`).join(', ')}</dd>` : ''}` : ''}
         <dt>Normal tissue IHC</dt><dd class="small">${tis?.rows?.length ? ['High', 'Medium', 'Low'].map((lv) => { const r = tis.rows.filter((x) => x.level === lv); return r.length ? `<strong>${lv}:</strong> ${r.map((x) => esc(`${x.tissue} (${x.cell})`)).join('; ')}` : ''; }).filter(Boolean).join('<br>')
@@ -90,6 +117,7 @@ export function assayOutsideHtml(a, o) {
       <div>
         <h3>Identifiers</h3>
         ${ids}
+        ${registryPanel}
         ${hpa}
       </div>
       <div>
@@ -111,6 +139,11 @@ export function assayOutsideHtml(a, o) {
 export function wireAssayOutside(root, a, reload) {
   const put = (body, msg) => act(null, async () => { await api('PUT', `/api/ihc/assays/${a.id}/identifiers`, body); await reload(); }, msg);
   $$('[data-use]', root).forEach((b) => b.addEventListener('click', () => put({ [b.dataset.use]: b.dataset.value }, `${b.dataset.use === 'target' ? 'Target gene' : b.dataset.use === 'rrid' ? 'RRID' : 'UniProt'} saved`)));
+  // Taking the clone, host or clonality the registry gives for this product: an ordinary edit of the assay, so it is
+  // in the assay's history like any other.
+  $$('[data-fieldvalue]', root).forEach((b) => b.addEventListener('click', () => {
+    act(b, async () => { await api('PATCH', `/api/ihc/assays/${a.id}`, { [b.dataset.field]: b.dataset.fieldvalue }); await reload(); }, 'Saved from the registry');
+  }));
   $('#ids-edit', root)?.addEventListener('click', () => { $('#ids-form', root).hidden = false; $('#ids-edit', root).hidden = true; $('#i-target', root).focus(); });
   $('#ids-cancel', root)?.addEventListener('click', () => { $('#ids-form', root).hidden = true; $('#ids-edit', root).hidden = false; });
   $('#ids-form', root)?.addEventListener('submit', (e) => {
@@ -143,7 +176,8 @@ export async function renderOutside(app) {
   const [meta, s] = await Promise.all([getMeta(), api('GET', '/api/ihc/outside')]);
   const c = s.coverage;
   const pct = (n) => (c.single ? Math.round((100 * n) / c.single) : 0);
-  const imp = (m, what) => (m ? `<p class="small">${esc(what)} <strong>${esc(m.file)}</strong>${m.version ? ` (version ${esc(m.version)})` : ''}, ${fmtDateTime(m.importedAt)} by ${esc(m.by)}: ${m.rows.toLocaleString('en-US')} rows read, ${m.count.toLocaleString('en-US')} kept.${m.capped ? ' <strong>More matched than the pilot keeps; the rest were left out.</strong>' : ''}${m.missing?.length ? `<br><span class="muted">Columns not in the file: ${esc(m.missing.join(', '))}.</span>` : ''}</p>` : '');
+  const imp = (m, what) => (m ? `<p class="small">${esc(what)} <strong>${esc(m.file)}</strong>${m.version ? ` (version ${esc(m.version)})` : ''}, ${m.shipped ? 'loaded with the catalog' : `${fmtDateTime(m.importedAt)} by ${esc(m.by)}`}: ${m.rows.toLocaleString('en-US')} rows read, ${m.count.toLocaleString('en-US')} kept.${m.capped ? ' <strong>More matched than the pilot keeps; the rest were left out.</strong>' : ''}${m.missing?.length ? `<br><span class="muted">Columns not in the file: ${esc(m.missing.join(', '))}.</span>` : ''}</p>` : '');
+  const shippedNote = (m) => (m?.shipped ? `<p class="small note" style="margin-top:0">This came with the pilot: the rows of the download that this catalog matches, filtered by <code>tools/outside-import</code>${m.licence ? ` and used under ${esc(m.licence)}` : ''}. Importing a newer download below replaces it.</p>` : '');
   const rows = s.review.filter((r) => (view.show === 'target' ? r.targetSuggestion : view.show === 'rrid' ? r.rridSuggestion : true));
   const shown = rows.slice(0, view.limit === 'all' ? rows.length : view.limit);
   app.innerHTML = `
@@ -158,11 +192,12 @@ export async function renderOutside(app) {
 
     <h2 class="section">How much of the catalog is linked</h2>
     <p>${c.single} of the ${c.active} active protocols use a single antibody. Of those, <strong>${c.withTarget}</strong> (${pct(c.withTarget)}%) have a target gene${c.targetNA ? ` and ${c.targetNA} are marked N/A (tags and reagents)` : ''}, and <strong>${c.withRrid}</strong> (${pct(c.withRrid)}%) have an RRID${c.rridNA ? ` (${c.rridNA} marked N/A)` : ''}. ${c.withRefs} protocols have saved pages. Imported data takes ${s.storedKb} KB.</p>
+    ${c.registryFills || c.registryDiffers ? `<p class="small">Of the protocols that have an RRID, the registry can fill in a clone or host on <strong>${c.registryFills}</strong>${c.registryDiffers ? ` and disagrees with this catalog on <strong>${c.registryDiffers}</strong>` : ''}. Each one is on its assay page under Outside sources.</p>` : ''}
 
     <div class="split even section">
       <div class="panel">
         <h2>Human Protein Atlas</h2>
-        ${s.hpa.summary || s.hpa.tissue ? `${imp(s.hpa.summary, 'Gene summary from')}${imp(s.hpa.tissue, 'Normal tissue IHC from')}<p class="small">${s.hpa.genes} genes in the summary, ${s.hpa.tissueGenes} with normal tissue staining${s.hpa.version ? `; HPA version ${esc(s.hpa.version)}` : ''}. Licence ${esc(s.hpa.licence)}: the version and licence are shown wherever the data appear.</p>` : '<p class="small">Nothing imported yet.</p>'}
+        ${s.hpa.summary || s.hpa.tissue ? `${shippedNote(s.hpa.summary)}${imp(s.hpa.summary, 'Gene summary from')}${imp(s.hpa.tissue, 'Normal tissue IHC from')}<p class="small">${s.hpa.genes} genes in the summary, ${s.hpa.tissueGenes} with normal tissue staining${s.hpa.version ? `; HPA version ${esc(s.hpa.version)}` : ''}. Licence ${esc(s.hpa.licence)}: the version and licence are shown wherever the data appear.</p>` : '<p class="small">Nothing imported yet.</p>'}
         <ol class="small">
           <li>On ${ext('https://www.proteinatlas.org/about/download', 'proteinatlas.org/about/download')}, download <strong>proteinatlas.tsv.zip</strong> (one row per gene) and <strong>normal_tissue.tsv.zip</strong> (IHC staining by tissue and cell type). Free; no sign-in.</li>
           <li>Type the HPA version (on the HPA home page), then choose the gene summary first and the normal tissue file second. The .zip can be chosen as it is.</li>
@@ -177,12 +212,13 @@ export async function renderOutside(app) {
       </div>
       <div class="panel">
         <h2>Antibody Registry (RRIDs)</h2>
-        ${s.registry.import ? `${imp(s.registry.import, 'Imported')}<p class="small">${s.registry.rows} registry rows match catalog numbers in the catalog.</p>` : '<p class="small">Nothing imported yet.</p>'}
+        ${s.registry.import ? `${shippedNote(s.registry.import)}${imp(s.registry.import, 'Imported')}<p class="small">${s.registry.rows} registry rows match catalog numbers in the catalog.</p>` : '<p class="small">Nothing imported yet.</p>'}
         <ol class="small">
           <li>Sign in (free) at ${ext('https://www.antibodyregistry.org/', 'antibodyregistry.org')} and download the list of antibodies (CSV). It has millions of rows.</li>
           <li>Choose it here. Only rows whose catalog number matches one of the catalog's ${s.wants.catalogs.length} single catalog numbers are kept.</li>
           <li>RRIDs are then suggested on each assay and below, matched on catalog number and vendor. Accept them after a look: catalog numbers are reused.</li>
         </ol>
+        <p class="small muted">An export filtered before it is downloaded (IHC products only, say) covers part of the registry, so an antibody with no suggestion may still have an RRID. The assay page says so and links to a search.</p>
         <div class="field" style="max-width:420px"><label for="reg-file">Registry file</label><input type="file" id="reg-file" accept=".csv,.tsv,.zip,.gz,.txt,text/csv"></div>
         <p class="small muted" id="reg-msg" aria-live="polite"></p>
         ${s.registry.import ? '<button class="btn quiet small" type="button" data-clear="registry">Remove the registry data</button>' : ''}

@@ -89,17 +89,73 @@ export function decodeInstrumentText(bytes) {
 const NAMES = { 0: 'NUL', 1: 'SOH', 2: 'STX', 3: 'ETX', 4: 'EOT', 5: 'ENQ', 6: 'ACK', 7: 'BEL', 8: 'BS', 9: 'TAB', 10: 'LF', 11: 'VT', 12: 'FF', 13: 'CR', 14: 'SO', 15: 'SI',
   16: 'DLE', 17: 'XON', 18: 'DC2', 19: 'XOFF', 20: 'DC4', 21: 'NAK', 22: 'SYN', 23: 'ETB', 24: 'CAN', 25: 'EM', 26: 'SUB', 27: 'ESC', 28: 'FS', 29: 'GS', 30: 'RS', 31: 'US', 127: 'DEL' };
 export function cleanPrintout(text) {
-  let t = String(text || '');
-  t = t.replace(/\x1b\[[0-9;?]*[@-~]/g, '');                         // ANSI (VT100) sequences
-  t = t.replace(/[\x1b\x1c\x1d][\s\S]([\x00-\x08\x0e-\x1f\x80-\xff](?=[\s\S]))?/g, '');   // ESC/FS/GS, its command and a binary parameter
-  while (/[^\n\x08]\x08/.test(t)) t = t.replace(/[^\n\x08]\x08/g, '');   // overstrike: "P<BS>P" prints a bold P
-  t = t.replace(/\r\n?/g, '\n').replace(/[\f\v]/g, '\n');
-  t = t.replace(/[\x00-\x08\x0e-\x1f\x7f\x80-\x9f\ufffd]/g, '').replace(/\u00a0/g, ' ');
-  return t;
+  const t = stripPrinterCommands(String(text || ''));
+  return t.replace(/\r\n?/g, '\n').replace(/[\f\v]/g, '\n')
+    .replace(/[\x00-\x08\x0e-\x1f\x7f\x80-\x9f\ufffd]/g, '').replace(/\u00a0/g, ' ');
+}
+
+// Printer commands and how many parameter characters follow each (ESC/P for dot-matrix printers, ESC/POS for receipt
+// printers, which analyzers drive), so a parameter that happens to be a printable character ("1", "B") is removed too.
+// "E", "G" and "M" mean different things in the two languages: their parameter is removed only when it is 0 or 1 as a
+// byte, so "<ESC>E105" (bold, then 105) keeps its digits.
+const ESC_PARAMS = { '-': 1, '!': 1, W: 1, w: 1, a: 1, d: 1, J: 1, j: 1, 3: 1, A: 1, x: 1, k: 1, t: 1, R: 1, r: 1, U: 1, S: 1, ' ': 1, '{': 1, V: 1, '=': 1, c: 2,
+  $: 2, '\\': 2, p: 3, Q: 1, l: 1, N: 1, C: 1, e: 2, f: 2, '%': 1, '&': 0, '?': 2, '@': 0, 2: 0, 0: 0, 1: 0, 4: 0, 5: 0, F: 0, H: 0, P: 0, g: 0, T: 0, '<': 0, '>': 0 };
+const ESC_BINARY_FLAG = new Set(['E', 'G', 'M']);
+const GS_PARAMS = { '!': 1, B: 1, h: 1, w: 1, H: 1, f: 1, b: 1, L: 2, W: 2, P: 2, '$': 2, '\\': 2, a: 1, r: 1, I: 1 };
+const FS_PARAMS = { p: 2, '!': 1, '-': 1, C: 1, S: 2, W: 1, '&': 0, '.': 0 };
+export function stripPrinterCommands(t) {
+  let out = '';
+  const n = t.length;
+  for (let i = 0; i < n; i++) {
+    const ch = t[i];
+    const c = t.charCodeAt(i);
+    if (c === 0x1b) {
+      const cmd = t[i + 1];
+      if (cmd === undefined) break;
+      if (cmd === '[') {   // ANSI (VT100): ESC [ parameters final-character
+        let j = i + 2;
+        while (j < n && /[0-9;?<=> ]/.test(t[j])) j++;
+        i = j;   // the final character
+        continue;
+      }
+      if (cmd === '(' || cmd === ')') {   // ESC/P "ESC ( x pL pH data", or a VT100 character set "ESC ( B"
+        const pL = t.charCodeAt(i + 3); const pH = t.charCodeAt(i + 4);
+        i += pL < 0x20 && pH < 0x20 ? 4 + pL + 256 * pH : 2;
+        continue;
+      }
+      if (cmd === '*') { const m = t.charCodeAt(i + 2); i += 4 + ((t.charCodeAt(i + 3) || 0) + 256 * (t.charCodeAt(i + 4) || 0)) * (m >= 32 ? 3 : 1); continue; }   // bit image (skipped whole)
+      if (ESC_BINARY_FLAG.has(cmd)) { const p = t.charCodeAt(i + 2); i += p === 0 || p === 1 ? 2 : 1; continue; }
+      i += 1 + (ESC_PARAMS[cmd] || 0);
+      continue;
+    }
+    if (c === 0x1d) {   // GS
+      const cmd = t[i + 1];
+      if (cmd === 'V') { const m = t.charCodeAt(i + 2); i += m === 65 || m === 66 ? 3 : 2; continue; }   // paper cut
+      if (cmd === 'k') {   // barcode: m 0-6 then data ending in NUL; m 65-73 then a length and data
+        const m = t.charCodeAt(i + 2);
+        if (m <= 6) { const end = t.indexOf('\x00', i + 3); i = end < 0 ? n : end; } else i += 3 + (t.charCodeAt(i + 3) || 0);
+        continue;
+      }
+      if (cmd === '(' || cmd === '8') { i += 4 + (t.charCodeAt(i + 3) || 0) + 256 * (t.charCodeAt(i + 4) || 0); continue; }
+      i += 1 + (GS_PARAMS[cmd] || 0);
+      continue;
+    }
+    if (c === 0x1c) { i += 1 + (FS_PARAMS[t[i + 1]] || 0); continue; }   // FS
+    if (c === 0x08) {   // backspace: the next character is struck over the one before ("A<BS>A" bold, "_<BS>A" or "A<BS>_" underlined)
+      const prev = out[out.length - 1]; const next = t[i + 1];
+      if (prev !== undefined && prev !== '\n' && next !== undefined && next !== '\x08') {
+        out = out.slice(0, -1) + (next === '_' ? prev : next);
+        i += 1;
+      }
+      continue;
+    }
+    out += ch;
+  }
+  return out;
 }
 // Invisible characters made visible, for looking at a capture: <ESC>, <NUL> ... (tabs and line ends are kept).
 export function showControls(text) {
-  return String(text || '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, (c) => `<${NAMES[c.charCodeAt(0)]}>`).replace(/\r\n?/g, (m) => (m === '\r\n' ? '<CR>\n' : '<CR>\n'));
+  return String(text || '').replace(/\r\n|\r/g, '<CR>\n').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, (c) => `<${NAMES[c.charCodeAt(0)]}>`);
 }
 // What a capture holds, to tell a settings problem (wrong speed or parity gives mostly unreadable characters) from a
 // format problem (readable text the LIMS does not recognize).
@@ -134,6 +190,26 @@ export function startsMidPrintout(text) {
   const h = lines.findIndex((l) => HEADER.test(l));
   const before = h < 0 ? lines : lines.slice(0, h);
   return before.length > 0 && !before.some((l) => ID_LINE.test(l));
+}
+// The start of a printout and nothing more: an analyzer header but no results yet (the analyzer paused after it). The
+// part that follows is read together with it, even when that part begins with the sample ID.
+export function printoutHeadOnly(text) {
+  const lines = cleanPrintout(text).split('\n').map((l) => l.trim()).filter((l) => l && !PUTTY.test(l));
+  return lines.some((l) => HEADER.test(l)) && !lines.some(analyteLine);
+}
+// Whether the text begins with an analyzer header (a printout of its own).
+export function startsWithHeader(text) {
+  const first = cleanPrintout(text).split('\n').map((l) => l.trim()).find((l) => l && !PUTTY.test(l));
+  return !!first && HEADER.test(first);
+}
+// The part of a text before its first analyzer header (all of it if it has none), and the part from its last header on:
+// where a printout cut in two continues, and where it was cut.
+const usefulLines = (text) => cleanPrintout(text).split('\n').map((l) => l.trim()).filter((l) => l && !PUTTY.test(l));
+export function leadingPart(text) { const l = usefulLines(text); const h = l.findIndex((x) => HEADER.test(x)); return (h < 0 ? l : l.slice(0, h)).join('\n'); }
+export function trailingPart(text) { const l = usefulLines(text); let h = -1; l.forEach((x, i) => { if (HEADER.test(x)) h = i; }); return (h < 0 ? l : l.slice(h)).join('\n'); }
+// The analytes a text has results for: two parts that both have one are two printouts, not one cut in two.
+export function analyteCodes(text) {
+  return new Set(cleanPrintout(text).split('\n').map((l) => l.trim()).filter(analyteLine).map((l) => chemCode(l.split(/\s+/)[0])));
 }
 const analyteLine = (l) => { const tok = l.trim().split(/\s+/)[0]; return !!chemCode(tok) && /\d|~|\*/.test(l.slice(l.indexOf(tok) + tok.length)); };
 
@@ -318,12 +394,20 @@ export function nearIds(sampleId, candidates, limit = 5) {
     for (let i = 0; i < long.length; i++) if (long.slice(0, i) + long.slice(i + 1) === short) return phl.length > id.length ? 'a digit missing' : 'an extra digit';
     return '';
   };
+  // Swapped, missing or extra digits are likelier slips than a different digit, which with numbers in sequence fits
+  // several animals at once; candidates keep their order otherwise (the caller lists requests with bloodwork first).
+  const RANK = { 'the animal ID, not the MHL number': 0, 'two digits swapped': 1, 'a digit missing': 2, 'an extra digit': 2, 'one digit different': 3 };
   const out = [];
-  for (const c of candidates) {
+  candidates.forEach((c, i) => {
     const reason = c.label && c.label.length >= 2 && c.label.toUpperCase().replace(/\s+/g, '') === id ? 'the animal ID, not the MHL number' : why(String(c.phl).toUpperCase());
-    if (reason) out.push({ ...c, reason });
-  }
-  return out.slice(0, limit);
+    if (reason) out.push({ ...c, reason, rank: RANK[reason], order: i });
+  });
+  return out.sort((a, b) => a.rank - b.rank || a.order - b.order).slice(0, limit).map(({ order, ...x }) => x);
+}
+// The one suggestion worth showing in a list: the best, if nothing else is as close.
+export function bestNearId(sampleId, candidates) {
+  const all = nearIds(sampleId, candidates, 50);
+  return all.length && !(all[1] && all[1].rank === all[0].rank) ? all[0] : null;
 }
 export const normalizeSampleId = (s) => String(s || '').toUpperCase().replace(/\s+/g, '').replace(/^(?:PHL|MHL)#?/, '');   // labels may still carry the old PHL prefix
 
