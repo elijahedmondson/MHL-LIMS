@@ -113,18 +113,18 @@ test('STAT surcharge rule', () => {
 });
 
 test('Rpt080 extract', () => {
-  assert.equal(R.transId('HP', 'HP270123'), 'H70123');
+  assert.equal(R.transId('HP', '270123'), 'H70123');
   assert.equal(R.transId('PA', '123'), 'P123');
   assert.equal(R.centerNo('XX1234567890ABC'), '1234567890');
   assert.equal(R.centerNo('12ABC'), 'ABC');
   assert.equal(R.centerNo('12'), '');
   const base = { lab: 'HP', project: '25X0012345.01', investigator: 'Rivera, Jordan', nas: '27-0456' };
   const recs = R.rpt080Records([
-    { ...base, requestNumber: 'HP270123', code: 'HP005003', units: 10 },
-    { ...base, requestNumber: 'HP270123', code: 'HP005003', units: 5 },
-    { ...base, requestNumber: 'HP270123', code: 'HP002001', units: 4 },
-    { lab: 'HP', project: '25X0099999.01', investigator: 'Chen, Wei', nas: null, requestNumber: 'HP270124', code: 'HP001006', units: 3 },
-    { lab: 'HP', project: '25X0099999.01', investigator: 'Chen, Wei', nas: null, requestNumber: 'HP270124', code: 'HP001006', units: -3 },
+    { ...base, requestNumber: '270123', code: 'HP005003', units: 10 },
+    { ...base, requestNumber: '270123', code: 'HP005003', units: 5 },
+    { ...base, requestNumber: '270123', code: 'HP002001', units: 4 },
+    { lab: 'HP', project: '25X0099999.01', investigator: 'Chen, Wei', nas: null, requestNumber: '270124', code: 'HP001006', units: 3 },
+    { lab: 'HP', project: '25X0099999.01', investigator: 'Chen, Wei', nas: null, requestNumber: '270124', code: 'HP001006', units: -3 },
   ], '2027-03-31');
   assert.equal(recs.length, 2);
   assert.deepEqual(recs[0], { transId: 'H70123', transDate: '270331', centerNo: 'X0012345.0', requestor: 'Rivera  Jordan', units: 4, code: 'HP002001', csasNo: 'CS-27-0456' });
@@ -132,13 +132,16 @@ test('Rpt080 extract', () => {
 });
 
 test('identifiers', () => {
-  for (const t of ['27000123A', ' 27000123a ', '123456B']) assert.ok(R.parsePhl(t));
-  for (const t of ['', '2700012A', '27000123', '27000123AA', '2700O123A', '270001231']) assert.equal(R.parsePhl(t), null);
-  assert.deepEqual(R.formatPhlNumbers(41, 3, 'Sequential', '2027-02-01'), ['00000041A', '00000042A', '00000043A']);
-  assert.deepEqual(R.formatPhlNumbers(123, 2, 'YearPrefixed', '2027-02-01'), ['27000123A', '27000124A']);
+  for (const t of ['27000123', ' 27000123 ', '27000123A', ' 27000123a ', '123456B']) assert.ok(R.parsePhl(t));
+  for (const t of ['', '2700012A', '2700012', '27000123AA', '2700O123A', '270001231']) assert.equal(R.parsePhl(t), null);
+  assert.deepEqual(R.formatPhlNumbers(41, 3, 'Sequential', '2027-02-01'), ['00000041', '00000042', '00000043']);
+  assert.deepEqual(R.formatPhlNumbers(123, 2, 'YearPrefixed', '2027-02-01'), ['27000123', '27000124']);
+  assert.deepEqual(R.formatPhlNumbers(123, 1, 'YearPrefixed', '2027-02-01', 'B'), ['27000123B']);
+  assert.throws(() => R.formatPhlNumbers(1, 1, 'YearPrefixed', '2027-02-01', '1'));
   assert.throws(() => R.formatPhlNumbers(999_999, 2, 'YearPrefixed', '2027-02-01'));
-  assert.equal(R.formatRequestNumber('hp', '2027-05-01', 123), 'HP270123');
+  assert.equal(R.formatRequestNumber('hp', '2027-05-01', 123), '270123', 'MHL request numbers have no lab prefix');
   assert.equal(R.formatRequestNumber('PA', '2027-05-01', 12345), 'PA2712345');
-  assert.equal(R.slideBarcode('27000123A', 3, 2), '27000123A-B3-S02');
-  assert.match(R.zplSmall('27000123A-B3-S02', '27000123A-B3-S02', 'H&E', 'Rivera'), /^\^XA.*\^BXN.*\^FD27000123A-B3-S02\^FS.*\^XZ$/);
+  assert.equal(R.transId('HP', '270123'), 'H70123');
+  assert.equal(R.slideBarcode('27000123', 3, 2), '27000123-B3-S02');
+  assert.match(R.zplSmall('27000123-B3-S02', '27000123-B3-S02', 'H&E', 'Rivera'), /^\^XA.*\^BXN.*\^FD27000123-B3-S02\^FS.*\^XZ$/);
 });

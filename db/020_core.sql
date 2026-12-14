@@ -151,7 +151,7 @@ GO
    stored anywhere in the LIMS; ExternalSourceId holds a coded ID only. */
 CREATE TABLE lims.Subject (
     SubjectId         int IDENTITY(1,1) NOT NULL CONSTRAINT PK_Subject PRIMARY KEY,
-    PhlNumber         varchar(12)   NOT NULL,     -- 8 digits + letter; legacy 6-digit "PM" numbers allowed
+    PhlNumber         varchar(12)   NOT NULL,     -- 8 digits (older numbers may end in a letter); legacy 6-digit "PM" numbers allowed
     SubjectTypeCode   nvarchar(20)  NOT NULL CONSTRAINT FK_Subject_Type REFERENCES ref.SubjectType (SubjectTypeCode),
     RequestId         int           NOT NULL CONSTRAINT FK_Subject_Request REFERENCES lims.Request (RequestId),
     StudyId           int           NULL CONSTRAINT FK_Subject_Study REFERENCES lims.Study (StudyId),
@@ -209,7 +209,7 @@ CREATE TABLE lims.Block (
     SubjectId    int           NOT NULL CONSTRAINT FK_Block_Subject REFERENCES lims.Subject (SubjectId),
     SpecimenId   int           NULL CONSTRAINT FK_Block_Specimen REFERENCES lims.Specimen (SpecimenId),
     BlockCode    nvarchar(10)  NOT NULL,          -- e.g. B3
-    Barcode      varchar(40)   NOT NULL CONSTRAINT UQ_Block_Barcode UNIQUE,  -- e.g. 27000123A-B3
+    Barcode      varchar(40)   NOT NULL CONSTRAINT UQ_Block_Barcode UNIQUE,  -- e.g. 27000123-B3
     MediumCode   nvarchar(20)  NULL CONSTRAINT FK_Block_Medium REFERENCES ref.EmbeddingMedium (MediumCode),
     Description  nvarchar(200) NULL,              -- tissues in the block
     CreatedAt    datetime2(0)  NOT NULL CONSTRAINT DF_Block_CreatedAt DEFAULT (sysutcdatetime()),
@@ -222,7 +222,7 @@ CREATE TABLE lims.Slide (
     SubjectId     int           NOT NULL CONSTRAINT FK_Slide_Subject REFERENCES lims.Subject (SubjectId),
     BlockId       int           NULL CONSTRAINT FK_Slide_Block REFERENCES lims.Block (BlockId), -- NULL for smears, cytospins, touch preps
     SlideNumber   int           NOT NULL CONSTRAINT CK_Slide_Number CHECK (SlideNumber > 0),
-    Barcode       varchar(40)   NOT NULL CONSTRAINT UQ_Slide_Barcode UNIQUE,  -- e.g. 27000123A-B3-S02
+    Barcode       varchar(40)   NOT NULL CONSTRAINT UQ_Slide_Barcode UNIQUE,  -- e.g. 27000123-B3-S02
     StainOrAssay  nvarchar(100) NULL,
     CreatedAt     datetime2(0)  NOT NULL CONSTRAINT DF_Slide_CreatedAt DEFAULT (sysutcdatetime())
 );

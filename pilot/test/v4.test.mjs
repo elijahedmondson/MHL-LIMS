@@ -134,7 +134,7 @@ test('saved data from version 3 upgrades: protocols split, studies and necropsie
   for (const n of Object.values(old.necropsies)) { delete n.necropsyProtocolId; delete n.trimProtocolId; }
   old.version = 3;
   const core = createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
-  assert.equal(old.version, 12);   // versions 5 (slide imaging), 6 (estimates), 7 to 11 run after it
+  assert.equal(old.version, 13);   // versions 5 (slide imaging), 6 (estimates), 7 to 11 run after it
   const zap = old.studies.find((s) => s.zap === 'ZAP2231');
   assert.equal(zap.necropsyProtocolId, 3); assert.equal(zap.trimProtocolId, 3);
   const study = core.handle('GET', `/api/studies/${zap.id}`).json;
@@ -262,7 +262,7 @@ test('the Hemavet DMS export is read from a real .xls (BIFF8) and from CSV, with
   assert.deepEqual(r.analytes.find((x) => x.code === 'WBC'), { code: 'WBC', value: 11.92, text: '', prefix: '', unit: '', flag: 'H', range: null });
   // Without labels in column A, the layout is chosen from the rows used: the newer format reaches row 31 (PDW).
   const bare = Array.from({ length: 32 }, () => ['', '', '', '']);
-  bare[0][3] = '26000330A';
+  bare[0][3] = '26000330';
   Object.entries(BW.HEMAVET_LAYOUTS.extended).forEach(([, row], k) => { bare[row - 1][2] = String(k + 1); });
   const ext = BW.parseHemavetGrid(bare);
   assert.equal(ext.layout, 'extended');
@@ -313,7 +313,7 @@ test('cytology: differential with percentages and M:E ratio, sign-out lock and a
   const { call, fails } = fresh();
   const s = BW.differentialSummary({ Myelocytes: 30, 'Segmented neutrophils': 30, Rubricytes: 20, Metarubricytes: 10, Lymphocytes: 10 }, 'Bone marrow smear');
   assert.deepEqual([s.kind, s.total, s.me, s.pct.Lymphocytes], ['marrow', 100, 2, 10]);
-  const { id } = call('POST', '/api/bloodwork/cytology', { phl: '26000327A', specimen: 'Blood smear' });
+  const { id } = call('POST', '/api/bloodwork/cytology', { phl: '26000327', specimen: 'Blood smear' });
   assert.match(fails('POST', `/api/bloodwork/cytology/${id}/sign`), /interpretation/);
   call('PUT', `/api/bloodwork/cytology/${id}`, { counts: { 'Segmented neutrophils': 22, Lymphocytes: 74, Monocytes: 4 }, rbc: { Polychromasia: '1+', Bogus: '4+' }, nrbc: 2,
     platelets: 'Adequate', interpretation: 'No significant abnormalities.' });
@@ -397,17 +397,17 @@ function tinyXlsx(sheetXml, strings) {
 
 test('xlsx cells written as <c .../> and empty rows written as <row .../> keep everything in place', async () => {
   const xml = '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" s="1"/><c r="D1" t="s"><v>1</v></c></row><row r="2"/><row r="3"><c r="C3"><v>11.92</v></c><c r="D3" t="inlineStr"><is><t>H</t></is></c></row></sheetData></worksheet>';
-  const { format, grid } = await readSheet(tinyXlsx(xml, ['ID', '26000327A']), 'x.xlsx');
+  const { format, grid } = await readSheet(tinyXlsx(xml, ['ID', '26000327']), 'x.xlsx');
   assert.equal(format, 'xlsx');
-  assert.deepEqual(grid, [['ID', '', '', '26000327A'], [], ['', '', '11.92', 'H']]);
+  assert.deepEqual(grid, [['ID', '', '', '26000327'], [], ['', '', '11.92', 'H']]);
 });
 
 test('a blank sample column in a Hemavet sheet is skipped, not the end of the import', () => {
   const grid = Array.from({ length: 29 }, () => Array(10).fill(''));
-  grid[0][3] = '26000327A'; grid[0][7] = '26000329A';   // sample 2 (columns E/F) has no ID
+  grid[0][3] = '26000327'; grid[0][7] = '26000329';   // sample 2 (columns E/F) has no ID
   grid[5][2] = '6.1'; grid[5][4] = '7.0'; grid[5][6] = '8.2';
   const r = BW.parseHemavetGrid(grid, 'original').results;
-  assert.deepEqual(r.map((x) => [x.sampleId, x.analytes.find((a) => a.code === 'WBC').value]), [['26000327A', 6.1], ['26000329A', 8.2]]);
+  assert.deepEqual(r.map((x) => [x.sampleId, x.analytes.find((a) => a.code === 'WBC').value]), [['26000327', 6.1], ['26000329', 8.2]]);
 });
 
 test('Zaphod protocols that share a name stay separate; protocol tables that import nothing fail', () => {
@@ -443,7 +443,7 @@ test('neoplasm SEND values that depend on behavior follow the recorded behavior'
 
 test('bloodwork edge cases: printed units, bile acids, a printout with no header, a same-day rerun', () => {
   const { state, call } = fresh();
-  const text = ['Patient ID: 26000327A', '05 Nov 2026', 'GLU   9.8   mmol/L  5.0-10.7', 'BA    12    umol/L  0-35', 'ALT   41    U/L    28-132'].join('\n');
+  const text = ['Patient ID: 26000327', '05 Nov 2026', 'GLU   9.8   mmol/L  5.0-10.7', 'BA    12    umol/L  0-35', 'ALT   41    U/L    28-132'].join('\n');
   const res = call('POST', '/api/bloodwork/import', { fileName: 'mid-print capture.txt', text });
   const r = state.bloodwork.results.find((x) => x.id === res.results[0].id);
   assert.equal(r.instrument, 'ABAXIS', 'no header: the analyzer is unknown');

@@ -17,11 +17,49 @@ const sexOf = (v) => { const s = String(v || '').trim().toUpperCase(); return s.
 export const FIXATIVES = ['10% NBF', '4% PFA', "Bouin's", 'Davidson\'s', 'Zinc formalin', '70% ethanol', 'None'];
 export const FREEZES = ['', 'Snap freeze (LN2)', 'OCT block', 'Dry ice', 'RNAlater'];
 
+// ---------- collections: what else is taken at necropsy ----------
+// Ticked on the necropsy protocol, shown on each necropsy started from it and on the protocol PDF sent to the
+// investigator. Bloodwork names the tube for each test. A ticked biohazard disposal or bloodwork also ticks the
+// necropsy's Biohazard disposal (HP002006) or Blood collection (HP002021) charge, which staff can untick.
+export const DEFAULT_TUBES = { cbc: 'EDTA (purple top)', chemistry: 'Heparin (green top)' };
+export const COLLECTIONS = [
+  { key: 'cbc', label: 'CBC', group: 'blood', tube: 'cbcTube' },
+  { key: 'chemistry', label: 'Chemistry', group: 'blood', tube: 'chemistryTube' },
+  { key: 'otherBlood', label: 'Other bloodwork', group: 'blood', tube: 'otherBloodTube', test: 'otherBloodTest' },
+  { key: 'tailSnip', label: 'Tail snip (for genotyping)', group: 'other' },
+  { key: 'cytology', label: 'Cytology', group: 'other' },
+  { key: 'biohazard', label: 'Biohazard disposal', group: 'other' },
+];
+// A protocol's collections with every field present: what was saved, over the defaults (nothing ticked).
+export function collectionsOf(input) {
+  const c = input && typeof input === 'object' ? input : {};
+  const on = (v) => v === true || v === 1 || /^(true|yes|y|1|on|x)$/i.test(String(v ?? '').trim());   // "false" and "0" are not ticked
+  const words = (v, max) => (typeof v === 'string' || typeof v === 'number' ? str(v, max) : '');
+  return {
+    cbc: on(c.cbc), cbcTube: words(c.cbcTube ?? DEFAULT_TUBES.cbc, 60) || DEFAULT_TUBES.cbc,
+    chemistry: on(c.chemistry), chemistryTube: words(c.chemistryTube ?? DEFAULT_TUBES.chemistry, 60) || DEFAULT_TUBES.chemistry,
+    otherBlood: on(c.otherBlood), otherBloodTest: words(c.otherBloodTest, 80), otherBloodTube: words(c.otherBloodTube, 60),
+    tailSnip: on(c.tailSnip), cytology: on(c.cytology), biohazard: on(c.biohazard),
+  };
+}
+export const takesBlood = (c) => !!(c && (c.cbc || c.chemistry || c.otherBlood));
+// The ticked collections in words, for the necropsy page and lists: [{ key, label, detail }].
+export function collectionLines(input) {
+  const c = collectionsOf(input);
+  return COLLECTIONS.filter((x) => c[x.key]).map((x) => ({
+    key: x.key,
+    label: x.key === 'otherBlood' ? (c.otherBloodTest || 'Other bloodwork') : x.label,
+    detail: x.tube ? (c[x.tube] ? `${c[x.tube]}` : '') : '',
+  }));
+}
+export const collectionsText = (input) => collectionLines(input).map((l) => (l.detail ? `${l.label}: ${l.detail}` : l.label)).join('; ');
+
 // The pilot's three placeholder protocols, split the Zaphod way into a necropsy protocol and a trim protocol each.
 export function starterProtocols() {
   const base = { description: '', date: '2026-01-01', approved: true, obsolete: false, approvedBy: 'PILOT', dateApproved: '2026-01-01', instructions: '', source: 'starter', zaphodId: null };
   const necropsy = PROTOCOLS.map((p) => ({
     ...base, id: p.id, name: p.name, weighAnimal: !!p.bodyWeight, perfusion: p.perfusion || '',
+    collections: collectionsOf({}),
     steps: p.organs.map((o, i) => ({ seq: i + 1, organ: o.organ, fixative: '10% NBF', freeze: '', weigh: !!o.weigh, measure: false, description: '' })),
   }));
   const trim = PROTOCOLS.map((p) => ({ ...base, id: p.id, name: p.name, organs: p.organs.map((o) => ({ block: String(o.block), organ: o.organ, sex: 'N', description: '' })) }));
@@ -53,6 +91,7 @@ export function resolveProtocol(nec, trim, sex = '', organSex = () => 'N') {
     necropsyId: nec?.id ?? null, trimId: trim?.id ?? null, name: nec?.name || trim?.name || 'No protocol',
     trimName: trim?.name || '', bodyWeight: nec ? !!nec.weighAnimal : true, perfusion: nec?.perfusion || '',
     instructions: [nec?.instructions, trim?.instructions].filter(Boolean).join('\n'), organs,
+    collections: collectionsOf(nec?.collections),
   };
 }
 
@@ -66,6 +105,8 @@ export function protocolProblems(p, kind) {
   if (kind !== 'trim') {
     const dup = rows?.map((r) => r.organ.toLowerCase()).filter((o, i, a) => a.indexOf(o) !== i);
     if (dup?.length) out.push(`${[...new Set(dup)].join(', ')} appears more than once.`);
+    const c = collectionsOf(p.collections);
+    if (c.otherBlood && !c.otherBloodTest) out.push('Name the other bloodwork test.');
   }
   return out;
 }

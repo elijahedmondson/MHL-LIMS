@@ -38,7 +38,8 @@ test('seed data is consistent', () => {
   assert.equal(Math.round(released.reduce((a, c) => a + c.amount, 0) * 100) / 100, b.total);
   const phls = state.subjects.map((s) => s.phl);
   assert.equal(new Set(phls).size, phls.length, 'MHL numbers are unique');
-  assert.ok(phls.every((p) => /^\d{8}[A-Z]$/.test(p)));
+  assert.ok(phls.every((p) => /^\d{8}$/.test(p)), 'MHL numbers are eight digits, with no letter');
+  assert.ok(state.requests.filter((r) => r.lab === 'HP' && !r.numberEnteredByHand).every((r) => /^26\d{4}$/.test(r.number)), 'MHL request numbers have no HP in front');
   assert.equal(Object.values(state.necropsies).filter((n) => n.status === 'APPROVED').length, 12);
   assert.equal(state.nas.filter((n) => !n.requestId).length, 3);
 });
@@ -65,7 +66,8 @@ test('intake creates a request, MHL numbers and a study from an approved NAS req
     study: { mode: 'new', title: 'Intake test study', protocolId: 2 },
     lines: [{ section: 'NECRO', code: 'HP002001', units: 5 }, { section: 'PATH', code: 'PA001002', units: 15 }],
   });
-  assert.match(res.number, /^HP26\d{4}$/);
+  assert.match(res.number, /^26\d{4}$/);
+  assert.ok(res.phls.every((p) => /^26\d{6}$/.test(p)));
   assert.equal(res.phls.length, 5);
   assert.equal(state.subjects.length, before + 5);
   const r = state.requests.find((x) => x.id === res.id);
@@ -179,7 +181,8 @@ test('necropsy: draft, validation, approval creates charges, unapprove voids the
   const body = { ...d.necropsy, organs, matchesCageCard: true, extras: { ...d.necropsy.extras, snapFreezeTubes: 3, terminalBleed: true } };
   d = ok('POST', `/api/necropsy/${subj.id}/approve`, body);
   assert.equal(d.necropsy.status, 'APPROVED');
-  assert.deepEqual(d.charges.map((c) => `${c.code}x${c.units}`).sort(), ['HP002001x1', 'HP002005x1', 'HP002008x1', 'HP002016x3']);
+  // The Lung perfusion protocol takes blood for a CBC and chemistry, so Blood collection (HP002021) starts ticked.
+  assert.deepEqual(d.charges.map((c) => `${c.code}x${c.units}`).sort(), ['HP002001x1', 'HP002005x1', 'HP002008x1', 'HP002016x3', 'HP002021x1']);
   assert.ok(d.charges.every((c) => c.status === 'PENDING' && c.sourceType === 'EVENT' && c.subjectId === subj.id));
   assert.equal(subj.area, 'TRIMM');
   assert.match(err('PUT', `/api/necropsy/${subj.id}`, body), /approved/);

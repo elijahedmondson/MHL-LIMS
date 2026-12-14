@@ -190,8 +190,8 @@ export async function readSlideFile({ name, size, readAt, readText = null, resol
 }
 
 // ---------- which slide is it ----------
-// Slide IDs as the LIMS prints them: MHL# then optional block and slide, e.g. 26000305A-B2-S01, 26000305A_B2,
-// 26000305A-S03. Anything left after them (HE, CD8, Scan1) is kept as a hint of the stain.
+// Slide IDs as the LIMS prints them: MHL# then optional block and slide, e.g. 26000305-B2-S01, 26000305_B2,
+// 26000305-S03 (older labels have a letter after the eight digits: 26000305A-B2-S01). Anything left after them (HE, CD8, Scan1) is kept as a hint of the stain.
 const NOISE = /^(scan\d*|fl|qptiff|svs|copy|\d{4,}|\d{1,2}x|x\d{1,2}|ht|at2|gt450)$/i;
 const DATE8 = /^(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/;
 export function parseSlideId(text) {
@@ -212,14 +212,89 @@ export function parseSlideId(text) {
   return { phl: `${m[1]}${m[2] || ''}`, digits: m[1], hasLetter: !!m[2], block, slide, stain: hint.join(' ').replace(/^H ?& ?E$|^HE$/, 'H&E').slice(0, 40) };
 }
 
-// The slide ID in the barcode, slide ID, internal file name or file name, in that order. With exists(id), the first
-// that names a known MHL number wins, so a stray number in a barcode does not hide a good file name.
-export function slideIdOf(info, exists = null) {
+// ---------- the MHL slide label ----------
+// Slide labels are made with the lab's barcode template (PHL Barcode Template FNLCR, an Excel template): one row per
+// slide, and the label's 2D barcode holds columns B to U joined by semicolons, each followed by one (column V,
+// =CONCATENATE(B2,";",C2,";",...,U2,";")). The text on the label shows the same fields: GUID, request and block-slide
+// on the first line (for example 25009999 270999 1-007), then requester, group and treatment, external ID, group comment, tissue,
+// fixative and stain. See docs/slide-label-barcode.md.
+export const LABEL_FIELDS = [
+  ['requester', 'PI or requester'], ['requestNumber', 'Request'], ['studyId', 'Study ID'], ['phl', 'MHL number (GUID)'], ['extId', 'External ID'],
+  ['group', 'Group'], ['treatment', 'Treatment'], ['groupComment', 'Group comment'], ['block', 'Block'], ['slide', 'Slide'], ['fixative', 'Fixative'],
+  ['stain', 'Stain'], ['target1', 'Target 1'], ['target2', 'Target 2'], ['target3', 'Target 3'], ['target4', 'Target 4'], ['species', 'Species'],
+  ['tissue', 'Tissue'], ['tissueComment', 'Tissue comment'], ['mag', 'Magnification'],
+];
+const NOTHING = /^(n\/?a|none|unknown|-+)$/i;
+const isGuid = (v) => /^\d{8}[A-Z]?$/.test(v);
+// Reads a label barcode: any barcode of ten or more fields separated by semicolons is taken for one (it is never
+// searched for loose numbers). A correct one has twenty fields, each followed by a semicolon (so 21 parts, the last
+// empty, or 20 if the scanner dropped the final semicolon). Fewer means the barcode was cut short: the fields there are
+// still in place. More means a semicolon inside a field (a treatment typed with one) has shifted everything after it,
+// so block, slide, stain and tissue are not used. Each problem is listed in problems.
+export function parseLabelBarcode(text) {
+  const t = String(text || '').replace(/^\uFEFF/, '').replace(/[\r\n]+/g, '').trim();
+  if (!t.includes(';')) return null;
+  const parts = t.split(';').map((x) => x.trim());
+  if (parts.length < 10) return null;   // at least up to block and slide
+  const n = parts.length === 21 && parts[20] === '' ? 20 : parts.length;
+  const v = Object.fromEntries(LABEL_FIELDS.map(([k], i) => [k, (parts[i] || '').slice(0, 80)]));
+  v.problems = [];
+  v.shifted = n > 20;
+  if (v.shifted) v.problems.push(`it has ${n} fields, not 20: a semicolon typed inside a field has probably shifted the fields after it, so block, slide, stain and tissue were not used`);
+  else if (n < 20) v.problems.push(`it ends after ${n} of the 20 fields (cut short?)`);
+  v.phl = v.phl.toUpperCase();
+  if (v.phl && !isGuid(v.phl)) { v.problems.push(`the GUID "${v.phl}" is not an 8-digit MHL number`); v.phl = ''; }
+  // MHL requests: 6 digits and an optional daughter letter (270333A); another lab's keep their code (PA260008).
+  if (v.requestNumber && !/^\d{6}[A-Z]?$/i.test(v.requestNumber) && !/^[A-Z]{2}\d{6}$/i.test(v.requestNumber)) v.problems.push(`the request "${v.requestNumber}" is not a 6-digit request number`);
+  if (v.shifted) for (const k of ['block', 'slide', 'fixative', 'stain', 'target1', 'target2', 'target3', 'target4', 'species', 'tissue', 'tissueComment', 'mag']) v[k] = '';
+  v.block = v.block.toUpperCase();
+  if (v.block && !/^[A-Z0-9]{1,3}$/.test(v.block)) { v.problems.push(`the block "${v.block}" is not 1 to 3 letters or digits`); v.block = ''; }
+  if (v.slide && !/^\d{3}$/.test(v.slide)) { v.problems.push(`the slide "${v.slide}" is not a 3-digit number`); v.slide = ''; }
+  else if (v.slide === '000') { v.problems.push('the slide is 000'); v.slide = ''; }
+  v.targets = [v.target1, v.target2, v.target3, v.target4].filter((x) => x && !NOTHING.test(x));
+  return v;
+}
+// What the label says about the slide, for the image record (empty fields left out).
+export const labelFacts = (label) => (label ? Object.fromEntries([...LABEL_FIELDS.map(([k]) => k), 'targets'].filter((k) => (Array.isArray(label[k]) ? label[k].length : label[k])).map((k) => [k, label[k]])) : null);
+export const labelTissue = (label) => (label ? [label.tissue, label.tissueComment].filter((x) => x && !NOTHING.test(x)).join(' ').slice(0, 60) : '');
+const slideNumber = (s) => (/^\d+$/.test(String(s || '')) ? String(Number(s)) : String(s || '').toUpperCase()).slice(0, 6);
+const labelStain = (label) => [/^(h ?& ?e|he)$/i.test(label.stain) ? 'H&E' : label.stain, ...label.targets].filter((x) => x && !NOTHING.test(x)).join(' ').slice(0, 40);
+
+// The scanner's own number for an image, when its file names are numbers (the AT2's 17244495.svs): a file name, or the
+// name stored in the file, that is only a number, or a copy of one (17244495_1.svs, "17244495 - Copy.svs"). MHL numbers
+// are eight digits too, so a name with slide parts after the number (26000307-B4-HE.svs, renamed by hand) is a slide ID.
+export function imageNumberOf(info) {
+  for (const v of [info.fileName, info.internalName]) {
+    const m = String(v || '').replace(/\.(svs|afi|qptiff|tiff?)$/i, '').trim().match(/^(\d{6,})(?:_\d{1,3}|\s*-\s*copy(?:\s*\(\d+\))?|\s*\(\d+\))?$/i);
+    if (m) return m[1].slice(0, 20);
+  }
+  return '';
+}
+
+// The slide ID in the barcode, slide ID, internal file name or file name, in that order. A barcode in the lab's label
+// format is read field by field (GUID, block, slide, stain) and never searched for loose numbers; anything else is
+// searched for an MHL number. With exists(id), the first that names a known MHL number wins, so a stray number in a
+// barcode does not hide a good file name. numberNames: the scanner names its files with its own image numbers (the
+// Aperio AT2 on P:\Static writes 17244495.svs), so that number is never taken for an MHL number, from any source.
+export function slideIdOf(info, exists = null, { numberNames = false } = {}) {
   let first = null;
+  const label = parseLabelBarcode(info.barcode);
+  const imageNumber = numberNames ? imageNumberOf(info) : '';
+  const notImage = (hit) => !imageNumber || hit.digits !== imageNumber;
+  if (label?.phl) {
+    const hit = { phl: label.phl, digits: label.phl.slice(0, 8), hasLetter: label.phl.length > 8, block: label.block.slice(0, 6), slide: slideNumber(label.slide),
+      stain: labelStain(label), from: 'slide label barcode', text: info.barcode };
+    if (notImage(hit)) {
+      if (!exists || exists(hit)) return hit;
+      first = hit;
+    }
+  }
   for (const [from, v] of [['barcode', info.barcode], ['slide ID', info.slideId], ['internal name', info.internalName], ['file name', info.fileName]]) {
+    if (from === 'barcode' && label) continue;   // read by its fields above, not searched for numbers
     const id = parseSlideId(v);
     if (!id) continue;
     const hit = { ...id, from, text: v };
+    if (!notImage(hit)) continue;
     if (!exists || exists(hit)) return hit;
     first ||= hit;
   }
@@ -387,6 +462,8 @@ export async function headerReport({ name, size, readAt, readText = null, resolv
   try {
     out.read = await readSlideFile({ name, size, readAt, readText, resolve });
     out.slideId = slideIdOf(out.read);
+    // What it would find on a scanner whose file names are its own image numbers (the AT2).
+    out.slideIdIfNumbers = imageNumberOf(out.read) ? slideIdOf(out.read, null, { numberNames: true }) : out.slideId;
     if (ext === '.afi') {
       const xml = readText ? String(await readText()) : decodeText(await readAt(0, Math.min(size || MAX_TAG_TEXT, MAX_TAG_TEXT)));
       out.xml = xml.length > MAX_TAG_TEXT ? `${xml.slice(0, MAX_TAG_TEXT)}\n[... ${xml.length - MAX_TAG_TEXT} more characters not shown]` : xml;
@@ -412,6 +489,9 @@ export function headerReportText(reports, made = {}) {
         `  Format ${x.format || '?'}; scanner ${x.model || '?'}${x.modelStated ? ' (stated in the file)' : ' (guessed)'}; magnification ${x.mag ? `${x.mag}x` : '?'}; ${x.mpp ? `${Math.round(x.mpp * 10000) / 10000} µm/pixel` : 'µm/pixel ?'}; ${x.width && x.height ? `${x.width} x ${x.height} px` : 'size ?'}`,
         `  Scanned ${x.scannedOn || '?'} ${x.scannedAt || ''}; instrument ID ${x.serial || '-'}; operator ${x.operator || '-'}`,
         `  Barcode in the file: ${x.barcode || '(none found)'}${x.slideId ? `; slide ID ${x.slideId}` : ''}${x.internalName ? `; name in the file ${x.internalName}` : ''}`,
+        ...(() => { const l = parseLabelBarcode(x.barcode); return l ? [`  Read as an MHL slide label: ${LABEL_FIELDS.filter(([k]) => l[k]).map(([k, name]) => `${name} ${l[k]}`).join('; ')}`] : x.barcode ? ['  The barcode is not in the MHL label format (fields separated by semicolons).'] : []; })(),
+        ...(imageNumberOf(x) ? [`  The file name starts with a number (${imageNumberOf(x)}). On a scanner set to name files with its own image numbers (the AT2), that number is never read as an MHL number; there the MHL number found would be: ${r.slideIdIfNumbers ? `${r.slideIdIfNumbers.phl}, from the ${r.slideIdIfNumbers.from}` : 'none'}.`] : []),
+        ...((parseLabelBarcode(x.barcode)?.problems || []).map((p) => `  Slide label problem: ${p}.`)),
         `  ${x.format === 'SVS' ? `Label image: ${x.hasLabel ? 'yes' : 'no'}; overview (macro) image: ${x.hasMacro ? 'yes' : 'no'}` : 'Label and overview images: not checked for this file type (see the pages below)'}${x.channels?.length ? `; channels ${x.channels.map((c) => c.biomarker ? `${c.name} (${c.biomarker})` : c.name).join(', ')}` : ''}`,
         `  MHL number found: ${r.slideId ? `${r.slideId.phl}${r.slideId.block ? ` block ${r.slideId.block}` : ''}${r.slideId.slide ? ` slide ${r.slideId.slide}` : ''}${r.slideId.stain ? ` (${r.slideId.stain})` : ''}, from the ${r.slideId.from} "${r.slideId.text}"` : 'none'}`);
       for (const w of x.warnings || []) lines.push(`  Note: ${w}`);

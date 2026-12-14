@@ -4,11 +4,11 @@
 // server from the scanner folders); the images themselves are never copied, moved, renamed or uploaded, and there is
 // no review step. A header report of sample files can be saved for working out where each scanner puts the barcode.
 import { $, $$, api, esc, fmtDate, fmtDateTime, getMeta, act, pageTop, options, toast, saveFile } from '../ui.js';
-import { readSlideFile, headerReport, headerReportText, IMAGE_EXTENSIONS, FOLDER_EXTENSIONS, afiChannelFiles, showBytes } from '../lib/wsi.mjs';
+import { readSlideFile, headerReport, headerReportText, IMAGE_EXTENSIONS, FOLDER_EXTENSIONS, LABEL_FIELDS, afiChannelFiles, showBytes } from '../lib/wsi.mjs';
 
 const STATUS = { MATCHED: ['complete', 'On an MHL number'], UNMATCHED: ['warn', 'Not matched'], REMOVED: ['', 'Removed from the LIMS'] };
 const badge = (s) => `<span class="badge ${STATUS[s]?.[0] || ''}">${STATUS[s]?.[1] || esc(s)}</span>`;
-const slideText = (x) => [x.block && `block ${x.block}`, x.slide && `slide ${x.slide}`, x.stain].filter(Boolean).join(', ');
+const slideText = (x) => [x.block && `block ${x.block}`, x.slide && `slide ${x.slide}`, x.stain, x.tissue].filter(Boolean).join(', ');
 const TABS = [['queue', 'Scan queue'], ['images', 'Slide images'], ['import', 'Import image data'], ['unmatched', 'Not matched'], ['scanners', 'Scanners']];
 // Addresses from before version 12 still open the nearest tab.
 const OLD_TABS = { review: 'unmatched', recent: 'images' };
@@ -19,7 +19,7 @@ function imagesTable(rows) {
   return `<table class="t"><thead><tr><th>MHL#</th><th>Slide</th><th>Scanner</th><th>Scanned</th><th>File</th><th></th></tr></thead><tbody>
     ${rows.map((x) => `<tr class="click" data-href="#/wsi/image/${x.id}">
       <td class="code">${esc(x.phl || '')}${x.requestNumber ? `<br><span class="small muted">${esc(x.requestNumber)}${x.zap ? ` · ${esc(x.zap)}` : ''}</span>` : ''}</td>
-      <td class="small">${esc(slideText(x) || x.label || '')}${x.barcode ? `<br><span class="muted">barcode ${esc(x.barcode)}</span>` : ''}</td>
+      <td class="small">${esc(slideText(x) || x.label || '')}${x.barcode ? `<br><span class="muted" style="word-break:break-all">barcode ${esc(x.barcode)}</span>` : ''}</td>
       <td class="small">${scannerCell(x)}</td>
       <td class="small">${fmtDate(x.scannedOn)} ${esc(x.scannedAt)}</td>
       <td class="small"><span title="${esc(x.path || x.fileName)}">${esc(x.fileName)}</span>${x.sizeBytes ? `<br><span class="muted">${showBytes(x.sizeBytes)}</span>` : ''}</td>
@@ -31,7 +31,7 @@ function unmatchedTable(rows) {
   if (!rows.length) return '<p class="empty">None: every imported image is on an MHL number.</p>';
   return `<table class="t"><thead><tr><th>File</th><th>Barcode in the file</th><th>Scanner</th><th>Scanned</th><th></th></tr></thead><tbody>
     ${rows.map((x) => `<tr class="click" data-href="#/wsi/image/${x.id}"><td class="small">${esc(x.fileName)}${x.path ? `<br><span class="muted">${esc(x.path)}</span>` : ''}</td>
-      <td class="small">${x.barcode ? esc(x.barcode) : '<span class="muted">none</span>'}</td><td class="small">${scannerCell(x)}</td>
+      <td class="small" style="word-break:break-all">${x.barcode ? esc(x.barcode) : '<span class="muted">none</span>'}</td><td class="small">${scannerCell(x)}</td>
       <td class="small">${fmtDate(x.scannedOn)} ${esc(x.scannedAt)}</td><td><a class="btn small" href="#/wsi/image/${x.id}">Assign</a></td></tr>`).join('')}
   </tbody></table>`;
 }
@@ -64,13 +64,13 @@ export async function renderWsi(app, tab = 'queue') {
 const imagesFilter = { q: '', scanner: '' };
 function imagesTab(box, home) {
   box.innerHTML = `
-    <div class="toolbar" style="margin-top:0"><input id="wq" type="search" class="inp" style="flex:1 1 320px" placeholder="MHL#, request, ZAP, barcode or file name" aria-label="Find slide images" value="${esc(imagesFilter.q)}">
+    <div class="toolbar" style="margin-top:0"><input id="wq" type="search" class="inp" style="flex:1 1 320px" placeholder="MHL#, request, ZAP, stain, tissue, barcode or file name" aria-label="Find slide images" value="${esc(imagesFilter.q)}">
       <select id="wsf" class="inp" aria-label="Scanner">${options([['', 'All scanners'], ...home.scanners.map((s) => [s.id, s.name])], imagesFilter.scanner)}</select></div>
     <p class="small muted" id="wcount"></p><div id="wlist"></div>`;
   const draw = () => {
     const q = imagesFilter.q.trim().toLowerCase();
     const rows = home.images.filter((x) => (!imagesFilter.scanner || x.scannerId === imagesFilter.scanner)
-      && (!q || [x.phl, x.requestNumber, x.zap, x.barcode, x.fileName, x.label, x.stain].some((v) => String(v || '').toLowerCase().includes(q))));
+      && (!q || [x.phl, x.requestNumber, x.zap, x.barcode, x.fileName, x.label, x.stain, x.tissue, x.imageNumber].some((v) => String(v || '').toLowerCase().includes(q))));
     const shown = rows.slice(0, 300);
     $('#wcount').textContent = `${rows.length} image${rows.length === 1 ? '' : 's'}${rows.length > shown.length ? `, the newest ${shown.length} shown` : ''}${home.matchedCount > home.images.length ? ` (searching the newest ${home.images.length} of ${home.matchedCount})` : ''}. Newest scans first.`;
     $('#wlist').innerHTML = imagesTable(shown);
@@ -128,6 +128,7 @@ function queueTab(box, home, meta) {
 // ---------- importing image data ----------
 let folderHandle = null;
 let lastScanner = '';
+let lastSince = '';
 const fileReaderOf = (f) => ({ size: f.size, readAt: async (o, l) => new Uint8Array(await f.slice(o, Math.min(f.size, o + l)).arrayBuffer()) });
 const extOf = (n) => (String(n).match(/\.[^.]+$/) || [''])[0].toLowerCase();
 // An .afi is a short XML list; a stray huge file with that extension is not read whole.
@@ -137,17 +138,29 @@ const RECENT_MS = 120_000;
 // Reads the headers of the image files in a list of { file, path }. Channel .svs files listed by an .afi are part of
 // that image and are not imported on their own. From a folder, only the scanners' own formats are read (exported
 // TIFFs are left alone), and files changed in the last two minutes are left until the next read, in case the scanner
-// is still writing them.
-async function readHeaders(entries, known, progress, { folder = false } = {}) {
+// is still writing them. since (yyyy-mm-dd) leaves older files alone; a share like P:\Static holds years of scans, so
+// one read takes at most MAX_READ new files, newest first.
+const MAX_READ = 2000;
+async function readHeaders(entries, known, progress, { folder = false, since = '', knownNames = new Set() } = {}) {
   const exts = folder ? FOLDER_EXTENSIONS : IMAGE_EXTENSIONS;
   const byName = new Map(entries.map((e) => [e.file.name.toLowerCase(), e]));
-  const referenced = new Set(); const out = []; let skipped = 0; let recent = 0; let done = 0;
+  const referenced = new Set(); const out = []; let skipped = 0; let recent = 0; let older = 0;
   for (const e of entries.filter((x) => /\.afi$/i.test(x.file.name))) for (const n of afiChannelFiles(await afiText(e.file))) referenced.add(n.toLowerCase());
   const images = entries.filter((e) => exts.includes(extOf(e.file.name)) && !referenced.has(e.file.name.toLowerCase()));
-  for (const e of images) {
-    progress(++done, images.length);
-    if (known.has(`${(e.path || e.file.name).toLowerCase()}|${e.file.size}`)) { skipped++; continue; }
-    if (folder && e.file.lastModified && Date.now() - e.file.lastModified < RECENT_MS) { recent++; continue; }
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(since) ? new Date(`${since}T00:00:00`).getTime() : 0;
+  const todo = images.filter((e) => {
+    if (known.has(`${(e.path || e.file.name).toLowerCase()}|${e.file.size}`)) { skipped++; return false; }
+    // Imported by another route (the server reading the share, another folder pick): known by name and size.
+    if (!/\.afi$/i.test(e.file.name) && knownNames.has(`${e.file.name.toLowerCase()}|${e.file.size}`)) { skipped++; return false; }
+    if (from && e.file.lastModified && e.file.lastModified < from) { older++; return false; }
+    if (folder && e.file.lastModified && Date.now() - e.file.lastModified < RECENT_MS) { recent++; return false; }
+    return true;
+  }).sort((x, y) => (y.file.lastModified || 0) - (x.file.lastModified || 0));
+  const more = Math.max(0, todo.length - MAX_READ);
+  let done = 0;
+  for (const e of todo.slice(0, MAX_READ)) {
+    progress(++done, Math.min(todo.length, MAX_READ));
+    if (referenced.has(e.file.name.toLowerCase())) continue;
     try {
       const info = await readSlideFile({ name: e.file.name, size: e.file.size, readAt: fileReaderOf(e.file).readAt, readText: () => afiText(e.file),
         resolve: async (n) => { const g = byName.get(String(n).split(/[\\/]/).pop().toLowerCase()); if (!g) return null; referenced.add(g.file.name.toLowerCase()); return fileReaderOf(g.file); } });
@@ -155,7 +168,7 @@ async function readHeaders(entries, known, progress, { folder = false } = {}) {
       out.push({ ...info, path: e.path || '' });
     } catch (err) { out.push({ fileName: e.file.name, format: 'UNREADABLE', sizeBytes: e.file.size }); }
   }
-  return { files: out.filter((f) => !referenced.has(f.fileName.toLowerCase())), skipped, recent, ignored: entries.length - images.length };
+  return { files: out.filter((f) => !referenced.has(f.fileName.toLowerCase())), skipped, recent, older, more, ignored: entries.length - images.length };
 }
 
 async function walkDirectory(handle, prefix = '', depth = 0, out = []) {
@@ -174,9 +187,11 @@ function importTab(box, home) {
     <div class="split even">
       <div class="panel">
         <h2>Point it at a scanner's folder</h2>
-        <p class="small">Choose the folder a scanner saves to (for example the GT 450's image share). Every .svs, .afi and .qptiff in it and its subfolders is read, but only each file's header (the scanner's notes about the image), never the image itself, so large images are quick. The LIMS keeps what the header says and where the file is. Images already imported are skipped, and files changed in the last two minutes wait for the next read, so the same folder can be read again after each run.</p>
+        <p class="small">Choose the folder a scanner saves to (for example the AT2's <code>P:\\Static</code>). Every .svs, .afi and .qptiff in it and its subfolders is read, but only each file's header (the scanner's notes about the image), never the image itself, so large images are quick. The LIMS keeps what the header says and where the file is. Images already imported are skipped, and files changed in the last two minutes wait for the next read, so the same folder can be read again after each run.</p>
         <p class="small"><strong>Nothing is copied, moved, renamed or uploaded.</strong> The image files stay exactly where the scanner saved them.</p>
         <div class="field"><label for="wscan">Scanner</label><select id="wscan">${options([['', 'Work it out from each file'], ...home.scanners.map((s) => [s.id, s.name])], lastScanner)}</select></div>
+        <div class="field"><label for="wsince">Only files saved on or after (optional)</label><input id="wsince" type="date" value="${esc(lastSince)}">
+          <span class="small muted">A share like the AT2's <code>P:\\Static</code> holds years of scans. One read takes at most ${MAX_READ.toLocaleString('en-US')} new files, newest first; read again for the rest.</span></div>
         <div class="actions">${canPick ? `<button class="btn" type="button" id="pick">Choose a folder</button>${folderHandle ? `<button class="btn quiet" type="button" id="again">Read ${esc(folderHandle.name)} again</button>` : ''}`
           : '<label class="btn" for="wdir">Choose a folder</label><input id="wdir" type="file" webkitdirectory multiple hidden>'}</div>
         <h3 class="section">Or choose files</h3>
@@ -190,7 +205,8 @@ function importTab(box, home) {
           <ul class="small">${home.scanners.map((s) => `<li>${esc(s.name)}: <code>${esc(s.folder || 'no folder set')}</code></li>`).join('')}</ul>
           <div class="actions"><button class="btn quiet" type="button" id="readsrv" ${home.scanners.some((s) => s.folder) ? '' : 'disabled'}>Read new images</button></div></div>` : ''}
         <div class="panel ${server ? 'section' : ''}"><h2>How images are matched</h2>
-          <p class="small">The MHL number is looked for in the barcode the scanner read from the slide label, then in the slide ID, the name stored in the file and the file name. Slide labels printed by the LIMS read like <code>26000305A-B2-S01</code>: MHL number, block 2, slide 1; anything after (H&amp;E, CD8) is kept as the stain. An image with no MHL number waits under Not matched until someone assigns it.</p>
+          <p class="small">From the barcode the scanner read on the slide label. MHL's labels are made with the lab's barcode template, whose 2D barcode holds about twenty fields separated by semicolons (requester; request; study; GUID; external ID; group; treatment; group comment; block; slide; fixative; stain; targets; species; tissue; …): the LIMS takes the MHL number from the GUID, with the block, slide, stain and tissue, and keeps the other fields with the image.</p>
+          <p class="small">A barcode in any other form, the slide ID, the name stored in the file and the file name are searched for an MHL number such as <code>26000305-B2-S01</code> (MHL number, block 2, slide 1, with anything after kept as the stain). A file name that is only the scanner's image number, like the AT2's <code>17244495.svs</code>, is never read as an MHL number (set under Scanners). An image with no MHL number waits under Not matched until someone assigns it.</p>
           <p class="small">The scanner comes from the instrument ID in the file (set each scanner's IDs under Scanners), then the model the file states, then your choice here, then a guess from the file type. If your choice disagrees with the file, the image says so.</p></div>
         <div class="panel section"><h2>Sample headers for the LIMS team</h2>
           <p class="small">To check where each scanner puts the slide label's barcode, choose one or two image files from each scanner (an Aperio FL .afi with its channel .svs files). The LIMS reads their headers and saves a text report of everything in them, with no image pixels: usually well under a megabyte per file, so it can be emailed. Nothing is imported.</p>
@@ -207,10 +223,12 @@ function importTab(box, home) {
   const send = async (entries, label, source) => {
     const scannerId = lastScanner = $('#wscan')?.value || '';
     const folder = source === 'folder';
+    lastSince = $('#wsince')?.value || '';
+    const since = folder ? lastSince : '';   // the date is for folders; files chosen one by one are all read
     out().innerHTML = '<p class="small muted">Reading…</p>';
-    const { keys } = await api('GET', '/api/wsi/known');
-    const { files, skipped, recent, ignored } = await readHeaders(entries, new Set(keys), (i, n) => { const o = out(); if (o) o.innerHTML = `<p class="small muted">Reading ${i} of ${n}…</p>`; }, { folder });
-    const extra = `${recent ? `, ${recent} changed in the last two minutes (read again shortly)` : ''}${ignored ? `, ${ignored} other files ignored` : ''}`;
+    const { keys, nameKeys } = await api('GET', '/api/wsi/known');
+    const { files, skipped, recent, older, more, ignored } = await readHeaders(entries, new Set(keys), (i, n) => { const o = out(); if (o) o.innerHTML = `<p class="small muted">Reading ${i} of ${n}…</p>`; }, { folder, since, knownNames: new Set(nameKeys || []) });
+    const extra = `${older ? `, ${older} saved before ${esc(since)} left alone` : ''}${recent ? `, ${recent} changed in the last two minutes (read again shortly)` : ''}${ignored ? `, ${ignored} other files ignored` : ''}${more ? `. <strong>${more} more new files</strong>: read again for the next ${MAX_READ.toLocaleString('en-US')}` : ''}`;
     if (!files.length) { await redraw(`<p class="small">No new images${skipped ? `: ${skipped} already imported` : ''}${extra}.</p>`); return; }
     const res = await api('POST', '/api/wsi/import', { source, label, scannerId, files });
     await getMeta(true);
@@ -233,7 +251,7 @@ function importTab(box, home) {
   $('#readsrv')?.addEventListener('click', (e) => act(e.currentTarget, async () => {
     const res = await api('POST', '/api/wsi/read-folders', {});
     await getMeta(true);
-    await redraw(res.scanners.map((r) => `<p class="small"><strong>${esc(r.scanner)}</strong>: ${r.error ? `<span class="fitnote">${esc(r.error)}</span>` : `${r.imported || 0} imported${r.unmatched ? ` (${r.unmatched} without an MHL number)` : ''}${r.duplicates ? `, ${r.duplicates} already imported` : ''}${r.recent ? `, ${r.recent} still being written` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}`}</p>`).join('') || '<p class="small muted">No scanner has a folder set.</p>');
+    await redraw(res.scanners.map((r) => `<p class="small"><strong>${esc(r.scanner)}</strong>: ${r.error ? `<span class="fitnote">${esc(r.error)}</span>` : `${r.imported || 0} imported${r.unmatched ? ` (${r.unmatched} without an MHL number)` : ''}${r.duplicates ? `, ${r.duplicates} already imported` : ''}${r.recent ? `, ${r.recent} still being written` : ''}${r.older ? `, ${r.older} older than the scanner's date left alone` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}${r.more ? `. <strong>${r.more} more new files</strong>: read again for the next batch` : ''}`}</p>`).join('') || '<p class="small muted">No scanner has a folder set.</p>');
   }));
   $('#wsample').addEventListener('change', (e) => act(null, async () => {
     const chosen = [...e.target.files]; e.target.value = '';
@@ -265,10 +283,13 @@ function scannersTab(box, home) {
       <div class="field"><label for="st-${s.id}">Status</label><select id="st-${s.id}" data-f="status">${options(['Available', 'In use', 'Maintenance', 'Out of service'], s.status)}</select></div>
       <div class="field"><label for="se-${s.id}">Instrument IDs in its files</label><input id="se-${s.id}" data-f="serials" value="${esc(s.serials.join(', '))}" placeholder="ScanScope ID, serial or computer name"></div>
       <div class="field full"><label for="fo-${s.id}">Output folder${server ? '' : ' (used by the server version)'}</label><input id="fo-${s.id}" data-f="folder" value="${esc(s.folder)}" placeholder="e.g. S:\\Scans\\${esc(s.id)}"></div>
+      <div class="field"><label for="fn-${s.id}">Its file names are</label><select id="fn-${s.id}" data-f="fileNames">${options([['number', 'Its own image numbers (e.g. 17244495.svs)'], ['slide', 'Named after the slide (may hold the MHL number)']], s.fileNames)}</select></div>
+      <div class="field"><label for="si-${s.id}">Read files saved on or after${server ? '' : ' (server version)'}</label><input id="si-${s.id}" type="date" data-f="since" value="${esc(s.since)}"></div>
       <div class="field full"><label for="no-${s.id}">Notes</label><input id="no-${s.id}" data-f="notes" value="${esc(s.notes)}" maxlength="500"></div>
       <div class="full row"><span class="small muted">${s.images ? `${s.images} image${s.images === 1 ? '' : 's'} imported · ` : ''}${s.lastScan.trim() ? `last scan ${esc(s.lastScan)}` : 'no images imported yet'}</span><span class="spacer"></span><button class="btn small quiet" type="submit">Save</button></div>
     </form>`).join('')}</div>
-    <p class="small muted section">Instrument IDs: the Aperio files carry a ScanScope ID, and PhenoImager HT files a computer name. With them set, each image is put on the right scanner even when files are read from a shared folder. The IDs shown in the pilot are examples that match the sample files.</p>`;
+    <p class="small muted section">Instrument IDs: the Aperio files carry a ScanScope ID, and PhenoImager HT files a computer name. With them set, each image is put on the right scanner even when files are read from a shared folder. The IDs shown in the pilot are examples that match the sample files.</p>
+    <p class="small muted">File names: the AT2 saves to <code>P:\\Static</code> and names each file with its own 8-digit image number. Those look like MHL numbers but are not, so for a scanner set to "its own image numbers" a file name that is only a number is never read as an MHL number: its slides are found from the label barcode the scanner writes into the file.</p>`;
   $$('form[data-scanner]', box).forEach((f) => f.addEventListener('submit', (e) => {
     e.preventDefault();
     const body = Object.fromEntries($$('[data-f]', f).map((el) => [el.dataset.f, el.value]));
@@ -295,7 +316,8 @@ export async function renderWsiImage(app, id) {
       <div>
         <dl class="dl wide">
           <dt>File</dt><dd>${x.path ? `<code>${esc(x.path)}</code> <button class="btn small quiet" type="button" id="copy">Copy path</button>` : esc(x.fileName)}</dd>
-          <dt>Barcode</dt><dd>${esc(x.barcode) || '<span class="muted">not in the file</span>'}</dd>
+          ${x.imageNumber ? `<dt>Scanner image number</dt><dd class="code">${esc(x.imageNumber)}</dd>` : ''}
+          <dt>Barcode</dt><dd>${x.barcode ? `<span class="code" style="word-break:break-all">${esc(x.barcode)}</span>` : '<span class="muted">not in the file</span>'}</dd>
           ${x.slideId ? `<dt>Slide ID</dt><dd>${esc(x.slideId)}</dd>` : ''}${x.internalName ? `<dt>Name in the file</dt><dd>${esc(x.internalName)}</dd>` : ''}
           <dt>Label and overview</dt><dd>${x.format === 'QPTIFF' || x.format === 'AFI' ? '<span class="muted">Not read for this file type</span>' : `${x.hasLabel ? 'Label image' : 'No label image'}${x.hasMacro ? ', slide overview' : ''}`}</dd>
           <dt>Scan code</dt><dd><span class="code">${esc(d.scanCode.code)}</span> ${esc(d.scanCode.description)}${d.scanCode.assumption ? ` <span class="small muted">${esc(d.scanCode.assumption)}</span>` : ''}
@@ -303,6 +325,9 @@ export async function renderWsiImage(app, id) {
           <dt>Viewer link</dt><dd><form id="lform" class="pair"><input id="link" value="${esc(x.link)}" placeholder="HALO Link or eSlide Manager address" aria-label="Viewer link"><button class="btn small quiet" type="submit">Save</button></form>
             ${x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">Open in the viewer</a>` : '<span class="small muted">Open the file in ImageScope, Phenochart or HALO from its path.</span>'}</dd>
         </dl>
+        ${x.labelFields ? `<h2 class="section">From the slide label</h2><p class="small muted">The fields of the label's barcode, as the lab's barcode template lays them out.</p>
+          <dl class="dl wide">${LABEL_FIELDS.filter(([k]) => x.labelFields[k] && !/^target\d$/.test(k)).map(([k, name]) => `<dt>${esc(name)}</dt><dd>${esc(x.labelFields[k])}</dd>`).join('')}
+            ${x.labelFields.targets?.length ? `<dt>Targets</dt><dd>${esc(x.labelFields.targets.join(', '))}</dd>` : ''}</dl>` : ''}
         ${x.channels.length ? (() => {
           const has = (k) => x.channels.some((c) => c[k]);
           return `<h2 class="section">Channels</h2><table class="t"><thead><tr><th>Channel</th>${has('biomarker') ? '<th>Marker</th>' : ''}${has('exposure') ? '<th>Exposure</th>' : ''}${has('file') ? '<th>File</th>' : ''}</tr></thead><tbody>
@@ -314,7 +339,7 @@ export async function renderWsiImage(app, id) {
       <div>
         ${removed ? '<div class="actions"><button class="btn" type="button" id="restore">Restore to the LIMS</button></div>' : `
           <h2>${x.status === 'UNMATCHED' ? 'Assign to a slide' : 'Wrong slide?'}</h2>
-          <form class="form" id="assign" style="grid-template-columns:2fr 1fr 1fr"><div class="field"><label for="aphl">MHL# or slide ID</label><input id="aphl" value="${esc(d.subject?.phl || '')}" placeholder="26000305A-B2-S01" style="text-transform:uppercase"></div>
+          <form class="form" id="assign" style="grid-template-columns:2fr 1fr 1fr"><div class="field"><label for="aphl">MHL# or slide ID</label><input id="aphl" value="${esc(d.subject?.phl || '')}" placeholder="26000305-B2-S01" style="text-transform:uppercase"></div>
             <div class="field"><label for="ablk">Block</label><input id="ablk" value="${esc(x.block)}" maxlength="6"></div><div class="field"><label for="asl">Slide</label><input id="asl" value="${esc(x.slide)}" maxlength="6"></div>
             <div class="full"><button class="btn ${x.status === 'UNMATCHED' ? '' : 'quiet'} small" type="submit">Assign</button></div></form>
           <div class="field section"><label for="wsc">Scanner</label><select id="wsc">${options(d.scanners.map((s) => [s.id, s.name]), x.scannerId)}</select></div>

@@ -57,7 +57,7 @@ test('a request with no study (slides submitted for pathology) gets groups and p
   assert.deepEqual([c.groupsEditable, c.groups.map((x) => x.code)], [true, ['C', 'T']]);
   const wl = t.call('GET', '/api/pathology/worklist').requests.find((x) => x.requestId === r.id);
   assert.deepEqual([wl.groupsEditable, wl.groups], [true, 2]);
-  assert.match(t.call('GET', `/api/requests/${r.id}/pathology.csv`).content.split('\r\n')[1], /^\d{8}[A-Z],1,C,F,/);
+  assert.match(t.call('GET', `/api/requests/${r.id}/pathology.csv`).content.split('\r\n')[1], /^\d{8},1,C,F,/);
 });
 
 test('one animal\'s group changes from the case page; a code the request does not have is refused', () => {
@@ -123,13 +123,13 @@ test('saved data from version 9: groups kept as "Group: X" in the notes of a req
   assert.deepEqual(r.groups, [{ code: 'G1', name: '', sex: 'F', genotype: '', treatment: '' }, { code: 'G2', name: '', sex: '', genotype: '', treatment: '' }]);
   assert.deepEqual(subs.map((s) => s.groupCode), ['G1', 'G1', 'G2', 'G2', null, null]);
   assert.deepEqual(subs.map((s) => s.notes), ['', 'thin section', 'Treatment: Compound A', 'ok. Treatment: Compound B', '', 'Group 3 in the investigator\'s words']);
-  const study = old.requests.find((x) => x.number === 'HP260097');
+  const study = old.requests.find((x) => x.number === '260097');
   assert.equal(study.groups, undefined, 'a study\'s requests keep using the study\'s groups');
 });
 
 test('a study\'s requests keep the study\'s groups: the request groups page shows them read-only and refuses changes', () => {
   const t = fresh();
-  const oka = t.state.requests.find((r) => r.number === 'HP260097');
+  const oka = t.state.requests.find((r) => r.number === '260097');
   const g = t.call('GET', `/api/requests/${oka.id}/groups`);
   assert.deepEqual([g.editable, g.study.zap, g.groups.map((x) => x.code)], [false, 'ZAP2215', ['G1', 'G2', 'G3']]);
   assert.match(t.fails('PUT', `/api/requests/${oka.id}/groups`, { groups: [{ code: 'X' }] }), /belongs to study ZAP2215; its groups are set on the study page/);

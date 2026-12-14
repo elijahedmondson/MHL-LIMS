@@ -184,11 +184,11 @@ test('a failed Xenium run returns its sections to the queue; panels are checked 
 // ---------- request tabs ----------
 test('every request has a Necropsy tab summary: status, prosector, weights and findings for each MHL number', () => {
   const t = fresh();
-  const bre = t.state.requests.find((r) => r.number === 'HP260101');
+  const bre = t.state.requests.find((r) => r.number === '260101');
   const n = t.call('GET', `/api/requests/${bre.id}/necropsy`);
   assert.deepEqual([n.animals.length, n.approved, n.drafts, n.groups], [6, 0, 1, true]);
   assert.deepEqual([n.animals[0].status, n.animals[0].bodyWeight, n.animals[1].status], ['DRAFT', 26.4, null]);
-  const oka = t.state.requests.find((r) => r.number === 'HP260097');
+  const oka = t.state.requests.find((r) => r.number === '260097');
   const o = t.call('GET', `/api/requests/${oka.id}/necropsy`);
   assert.equal(o.approved, 12);
   assert.ok(o.animals.some((a) => a.findings > 0));
@@ -254,7 +254,7 @@ test('saved data from version 6 upgrades: NAS requests open, Xenium runs, study 
   for (const s of old.studies) delete s.reportNotes;
   for (const w of old.ihcRequests) { delete w.workStatus; delete w.assignedTo; }
   createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
-  assert.equal(old.version, 12);
+  assert.equal(old.version, 13);
   assert.deepEqual(old.xenium, { runs: [] });
   // A NAS request whose requests are all complete has served its purpose and is closed; the rest stay open.
   const done = (n) => { const reqs = old.requests.filter((r) => r.nasId === n.id); return reqs.length > 0 && reqs.every((r) => r.status === 'Complete'); };

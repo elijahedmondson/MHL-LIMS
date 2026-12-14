@@ -1,5 +1,6 @@
 // Necropsy: worklist, studies list, and Zaphod-style necropsy entry with approval that creates charges.
 import { $, $$, api, esc, money, fmtDate, fmtDateTime, getMeta, getPriceList, act, toast, pageTop, options, navigate, animalDetails } from '../ui.js';
+import { collectionsText } from '../lib/protocols.mjs';
 
 export async function renderWorklist(app) {
   const meta = await getMeta();
@@ -94,6 +95,7 @@ function draw(app, d, meta, pl) {
     ${s.notes ? `<p class="note info" style="margin-top:6px">From the investigator's animal list: ${esc(s.notes)}</p>` : ''}
     <p class="muted small">${esc(d.request.piName)}. Necropsy protocol: <a href="#/protocol/necropsy/${d.protocol.necropsyId}">${esc(d.protocol.name)}</a>${d.protocol.trimId ? `; trim protocol: <a href="#/protocol/trim/${d.protocol.trimId}">${esc(d.protocol.trimName)}</a>` : ''}.${d.study ? '' : ' This request has no study, so the standard protocol is used.'}</p>
     ${d.protocol.instructions ? `<p class="note info small">${esc(d.protocol.instructions)}</p>` : ''}
+    ${collectionsText(d.protocol.collections) ? `<p class="note info small"><strong>Also collect:</strong> ${esc(collectionsText(d.protocol.collections))}</p>` : ''}
     ${approved ? `<div class="locked">Approved by ${esc(n.approvedBy)} on ${fmtDateTime(n.approvedAt)}. ${d.charges.length ? `It created ${d.charges.length} charges: ${d.charges.map((c) => `${esc(c.code)} ${esc(c.codeDescription)} (${c.status.toLowerCase()})`).join('; ')}.` : 'No charges were created.'}
       <div class="actions" style="margin-top:10px"><a class="btn" href="#/report/${s.id}/necropsy">Necropsy report</a>${d.request.areas?.includes('PATHO') ? `<a class="btn quiet" href="#/pathology/${s.id}">Pathology</a>` : ''}<button class="btn quiet" type="button" id="unapprove">Unapprove to correct</button></div></div>` : ''}
 

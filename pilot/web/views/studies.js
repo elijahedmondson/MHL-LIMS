@@ -3,6 +3,7 @@ import { $, $$, api, esc, fmtDate, getMeta, areaName, act, pageTop, options, dow
 import { pathologySummaryHtml, wireSummary } from './reports.js';
 import { studyBloodworkHtml, wireStudyBloodwork } from './bloodviews.js';
 import { PALETTE, fmt, dotPlot } from './charts.js';
+import { collectionsText } from '../lib/protocols.mjs';
 
 export async function renderStudy(app, id, view) {
   const [d, meta, path, blood] = await Promise.all([api('GET', `/api/studies/${id}`), getMeta(), api('GET', `/api/studies/${id}/pathology`), api('GET', `/api/studies/${id}/bloodwork`)]);
@@ -17,7 +18,9 @@ export async function renderStudy(app, id, view) {
     <div class="facts"><span>${esc(s.piName || 'No investigator recorded')}</span><span>ACUC <b>${esc(s.acuc || 'not recorded')}</b></span><span>${esc(s.protocolName)}</span>
       <span>${necropsied} of ${d.animals.length} animals necropsied</span><span>${signed} pathology reports signed out</span>
       ${d.requests.map((r) => `<a href="#/request/${r.id}">${esc(r.number)}</a>`).join(' ')}</div>
-    <div class="actions"><a class="btn" href="#/studyreport/${s.id}/necropsy">Study necropsy report</a><a class="btn" href="#/studyreport/${s.id}/pathology">Study pathology report</a></div>
+    <div class="actions"><a class="btn" href="#/studyreport/${s.id}/necropsy">Study necropsy report</a><a class="btn" href="#/studyreport/${s.id}/pathology">Study pathology report</a>
+      <button class="btn quiet" type="button" id="protopdf" title="The study, its groups and its necropsy and trim protocols, for the investigator to check">Necropsy protocol (PDF)</button></div>
+    ${collectionsText(d.protocol.collections) ? `<p class="small">Collected at necropsy: ${esc(collectionsText(d.protocol.collections))}</p>` : ''}
 
     <div class="split section">
       <div>
@@ -91,6 +94,7 @@ export async function renderStudy(app, id, view) {
   if (view === 'bloodwork') $('#bloodsum')?.scrollIntoView();
   $$('[data-view]', app).forEach((b) => b.addEventListener('click', () => { location.hash = `#/study/${id}?view=${b.dataset.view}`; }));
   $('#csv').addEventListener('click', (e) => act(e.currentTarget, () => download(`/api/studies/${id}/export.csv`), (f) => `Downloaded ${f.name}`));
+  $('#protopdf').addEventListener('click', (e) => act(e.currentTarget, () => download(`/api/studies/${id}/protocol.pdf`), (f) => `Downloaded ${f.name}`));
   $('#addg').addEventListener('click', () => { $('#groups tbody').insertAdjacentHTML('beforeend', groupRow({ code: '', name: '', sex: '', treatment: '' }, $$('#groups tbody tr').length)); });
   $('#groups').addEventListener('click', (e) => { const b = e.target.closest('[data-rmg]'); if (b) b.closest('tr').remove(); });
   $('#saveg').addEventListener('click', (e) => act(e.currentTarget, async () => {

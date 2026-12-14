@@ -147,8 +147,12 @@ async function readInstrumentFolders() {
 // Reads the scanners' output folders (set on the WSI page): imports the data of every slide image not seen before,
 // reading only its header. Images are never moved, copied or changed. Files changed in the last two minutes may still
 // be being written.
+const MAX_READ = 2000;
 async function readScannerFolders() {
-  const known = new Set(core.handle('GET', '/api/wsi/known').json.keys);
+  const knownRes = core.handle('GET', '/api/wsi/known').json;
+  const known = new Set(knownRes.keys);
+  // A file imported by another route (a browser folder with a different path) is known by name and size.
+  const knownNames = new Set(knownRes.nameKeys || []);
   const report = [];
   for (const scanner of core.state.wsi.scanners) {
     if (!scanner.folder) continue;
@@ -164,8 +168,11 @@ async function readScannerFolders() {
       }
     };
     walk(scanner.folder, 0);
-    const files = []; let recent = 0; let errors = 0;
+    const files = []; let recent = 0; let errors = 0; let older = 0;
     const referenced = new Set();
+    // A scanner share can hold years of scans (P:\Static): files saved before the scanner's "read from" date are left
+    // alone, and one read takes at most MAX_READ new files, newest first; the rest wait for the next read.
+    const since = /^\d{4}-\d{2}-\d{2}$/.test(scanner.since || '') ? new Date(`${scanner.since}T00:00:00`).getTime() : 0;
     for (const full of found.filter((f) => /\.afi$/i.test(f))) {
       try { for (const n of afiChannelFiles(readFileSync(full, 'utf8'))) referenced.add(path.join(path.dirname(full), n).toLowerCase()); } catch { /* read below */ }
     }
@@ -173,13 +180,24 @@ async function readScannerFolders() {
       const size = statSync(full).size; const fd = openSync(full, 'r');
       return { size, fd, readAt: async (off, len) => { const n = Math.max(0, Math.min(len, size - off)); const b = Buffer.alloc(n); if (n) readSync(fd, b, 0, n, off); return new Uint8Array(b.buffer, b.byteOffset, n); } };
     };
-    for (const full of found.sort()) {
-      // One locked, moved or unreadable file is counted and skipped; it does not stop the rest.
-      const open = [];
+    const todo = [];
+    for (const full of found) {
       try {
         const st = statSync(full);
         if (known.has(`${full.toLowerCase()}|${st.size}`) || referenced.has(full.toLowerCase())) continue;
+        if (!/\.afi$/i.test(full) && knownNames.has(`${path.basename(full).toLowerCase()}|${st.size}`)) continue;
+        if (since && st.mtimeMs < since) { older++; continue; }
         if (Date.now() - st.mtimeMs < 120_000) { recent++; continue; }
+        todo.push({ full, mtime: st.mtimeMs });
+      } catch { errors++; }
+    }
+    todo.sort((a, b) => b.mtime - a.mtime || a.full.localeCompare(b.full));
+    const more = Math.max(0, todo.length - MAX_READ);
+    for (const { full } of todo.slice(0, MAX_READ)) {
+      // One locked, moved or unreadable file is counted and skipped; it does not stop the rest.
+      const open = [];
+      try {
+        if (referenced.has(full.toLowerCase())) continue;   // a channel file of an .afi read earlier in this run
         open.push(openReader(full));
         const info = await readSlideFile({ name: path.basename(full), size: open[0].size, readAt: open[0].readAt,
           resolve: async (name) => { const p = path.join(path.dirname(full), path.basename(name)); if (!existsSync(p)) return null; referenced.add(p.toLowerCase()); const x = openReader(p); open.push(x); return x; } });
@@ -190,7 +208,7 @@ async function readScannerFolders() {
     // An Aperio FL channel .svs listed by an .afi is part of that image, not an image of its own.
     const list = files.filter((f) => !referenced.has(f.path.toLowerCase()));
     const res = list.length ? core.handle('POST', '/api/wsi/import', {}, { source: 'server', label: `${scanner.name} folder`, scannerId: scanner.id, files: list }) : null;
-    report.push({ scanner: scanner.name, ...(res ? (res.status === 200 ? res.json : { error: res.json.error }) : { imported: 0 }), recent, errors });
+    report.push({ scanner: scanner.name, ...(res ? (res.status === 200 ? res.json : { error: res.json.error }) : { imported: 0 }), recent, errors, older, more });
   }
   return { scanners: report };
 }

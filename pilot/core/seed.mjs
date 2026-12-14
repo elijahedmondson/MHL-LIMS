@@ -5,6 +5,7 @@
 import { createCore, emptyState, addDays, loadAssays } from './core.mjs';
 import { REQUEST_TYPES } from './defs.mjs';
 import * as ESTX from './estimates.mjs';
+import * as PROT from './protocols.mjs';
 
 function mulberry32(seed) {
   let a = seed;
@@ -351,23 +352,33 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
     const SERIALS = { AT2: ['SS7201'], GT450: ['SS45001'], FL: ['FL1234'], PHENOHT: ['PHENO-HT-01'] };
     for (const s of state.wsi.scanners) s.serials = SERIALS[s.id] || [];
     const svs = (fileName, offset, time, { gt = false, barcode = '' } = {}) => ({
-      fileName, path: `S:\\Scans\\${gt ? 'GT450' : 'AT2'}\\${addDays(today, offset)}\\${fileName}`, format: 'SVS', model: gt ? 'GT450' : 'AT2', modelStated: gt,
+      fileName, path: gt ? `S:\\Scans\\GT450\\${addDays(today, offset)}\\${fileName}` : `P:\\Static\\${fileName}`, format: 'SVS', model: gt ? 'GT450' : 'AT2', modelStated: gt,
       sizeBytes: (gt ? 2_400_000_000 : 690_000_000) + fileName.length * 7919, scannedOn: addDays(today, offset), scannedAt: time, mag: gt ? 40 : 20, mpp: gt ? 0.263 : 0.499,
       width: gt ? 98304 : 46000, height: gt ? 61440 : 32914, serial: gt ? 'SS45001' : 'SS7201', barcode, internalName: fileName.replace(/\.svs$/, ''), hasLabel: true, hasMacro: true,
     });
     on(-3, 'JM');
-    call('POST', '/api/wsi/import', { source: 'folder', label: 'Aperio AT2 output folder', files: [svs('26000306A-B2-HE.svs', -3, '14:10'), svs('26000306A-B4-HE.svs', -3, '14:13'), svs('26000307A-B2-HE.svs', -3, '14:17')] });
+    // The AT2 names its files with its own 8-digit image numbers on P:\\Static; the slide is known from the label barcode
+    // in the file, laid out like the lab's barcode template (requester; request; study; GUID; external ID; group;
+    // treatment; group comment; block; slide; fixative; stain; four targets; species; tissue; tissue comment; mag).
+    const labelOf = (phl, block, tissue) => {
+      const sub = state.subjects.find((x) => x.phl === phl); const req = state.requests.find((r) => r.id === sub.requestId);
+      const study = state.studies.find((st) => st.id === req.studyId);
+      return ['FNLCR', req.number, study?.zap || '', phl.slice(0, 8), sub.label, sub.groupCode || '', '', '', block, '001', 'NBF 10', 'HE', '', '', '', '', 'Mouse', tissue, '', '20x', ''].join(';');
+    };
+    call('POST', '/api/wsi/import', { source: 'folder', label: 'Aperio AT2 output folder (P:\\Static)', files: [
+      svs('17244501.svs', -3, '14:10', { barcode: labelOf('26000306', '2', 'Lung') }), svs('17244502.svs', -3, '14:13', { barcode: labelOf('26000306', '4', 'Liver') }),
+      svs('17244503.svs', -3, '14:17', { barcode: labelOf('26000307', '2', 'Lung') })] });
     call('POST', '/api/wsi/import', { source: 'folder', label: 'Aperio GT 450 output folder',
-      files: [1, 2, 3].map((n) => svs(`26000325A-S0${n}.svs`, -3, `15:0${n * 2}`, { gt: true, barcode: `26000325A-S0${n}` })).concat([svs('Slide_0017.svs', -3, '15:09', { gt: true })]) });
+      files: [1, 2, 3].map((n) => svs(`26000325-S0${n}.svs`, -3, `15:0${n * 2}`, { gt: true, barcode: `26000325-S0${n}` })).concat([svs('Slide_0017.svs', -3, '15:09', { gt: true })]) });
     // Nothing is charged by importing: scan charges are entered on the request like any other charge (these requests
     // were charged their scans in one line each, as PHL.exe staff do), and each request's Slide images tab shows its
     // images by scan code beside those charges.
     on(-1, 'JM');
     const opal = [['DAPI', ''], ['Opal 480', 'CD8'], ['Opal 520', 'PD-L1'], ['Opal 570', 'CD68'], ['Opal 620', 'FoxP3'], ['Opal 690', 'PanCK'], ['Opal 780', 'Ki-67']];
     call('POST', '/api/wsi/import', { source: 'folder', label: 'PhenoImager HT output folder', files: [{
-      fileName: '26000312A_Scan1.qptiff', path: `S:\\Scans\\PhenoImagerHT\\${addDays(today, -1)}\\26000312A_Scan1.qptiff`, format: 'QPTIFF', model: 'PHENOHT', modelStated: true,
+      fileName: '26000312_Scan1.qptiff', path: `S:\\Scans\\PhenoImagerHT\\${addDays(today, -1)}\\26000312_Scan1.qptiff`, format: 'QPTIFF', model: 'PHENOHT', modelStated: true,
       sizeBytes: 31_800_000_000, scannedOn: addDays(today, -1), scannedAt: '11:42', mag: 20, mpp: 0.4972, width: 52440, height: 38612, serial: 'PHENO-HT-01',
-      barcode: '26000312A', slideId: '26000312A', channels: opal.map(([name, biomarker]) => ({ name, biomarker })),
+      barcode: '26000312', slideId: '26000312', channels: opal.map(([name, biomarker]) => ({ name, biomarker })),
     }] });
   }
 
@@ -461,6 +472,14 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
 
   // ---- Lab calendar: fictional staff birthdays and lab events around today ----
   on(0, 'BA'); call('POST', '/api/calendar/sample', {});
+
+  // ---- Collections on Brennan's protocol (Lung perfusion), so the boxes are seen ticked: blood for a CBC and
+  // chemistry, and a tail snip for genotyping. Set last, so the necropsies above keep their own charges; the protocol
+  // stays approved. The full necropsy is left with nothing ticked, as requests with no study fall back to it. ----
+  {
+    const lung = state.protocols.necropsy.find((p) => p.id === breStudy.necropsyProtocolId);
+    lung.collections = PROT.collectionsOf({ cbc: true, chemistry: true, tailSnip: true });
+  }
 
   state.settings.initials = '';
   return state;

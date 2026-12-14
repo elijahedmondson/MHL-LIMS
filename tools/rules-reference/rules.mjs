@@ -154,11 +154,14 @@ export const rpt080Write = (records) =>
   records.map((r) => [r.transId, r.transDate, r.centerNo, r.requestor, String(r.units), r.code, r.csasNo].join(',') + '\r\n').join('');
 
 // ---------- identifiers ----------
+// An MHL number is eight digits (26000404), as PHL.exe's GUIDs always were. Numbers with a letter after the digits
+// (26000404A, given out by the pilot before December 2026) and legacy six-digit PM numbers (123456B) still parse.
 export function parsePhl(text) {
   const t = String(text ?? '').trim().toUpperCase();
-  return /^(\d{8}|\d{6})[A-Z]$/.test(t) ? t : null;
+  return /^\d{8}$|^\d{8}[A-Z]$|^\d{6}[A-Z]$/.test(t) ? t : null;
 }
-export function formatPhlNumbers(firstValue, count, format, receivedIso, suffix = 'A') {
+export function formatPhlNumbers(firstValue, count, format, receivedIso, suffix = '') {
+  if (suffix && !/^[A-Z]$/.test(suffix)) throw new DomainError('The MHL number suffix must be a letter A-Z, or none.');
   const yy = receivedIso.slice(2, 4);
   return Array.from({ length: count }, (_, i) => {
     const n = firstValue + i;
@@ -170,7 +173,10 @@ export function formatPhlNumbers(firstValue, count, format, receivedIso, suffix 
     return yy + String(n).padStart(6, '0') + suffix;
   });
 }
-export const formatRequestNumber = (lab, receivedIso, n) => lab.toUpperCase() + receivedIso.slice(2, 4) + String(n).padStart(4, '0');
+// Two-digit year and a counter of at least four digits. MHL (the HP lab) numbers have no prefix (260107), like PHL.exe
+// request IDs; another lab's keep its code in front (PA260107), so the two labs' numbers never collide.
+export const UNPREFIXED_LABS = ['HP'];
+export const formatRequestNumber = (lab, receivedIso, n) => (UNPREFIXED_LABS.includes(lab.toUpperCase()) ? '' : lab.toUpperCase()) + receivedIso.slice(2, 4) + String(n).padStart(4, '0');
 export const blockBarcode = (phl, b) => `${phl}-B${b}`;
 export const slideBarcode = (phl, b, s) => `${phl}-B${b}-S${String(s).padStart(2, '0')}`;
 export const zplSmall = (barcode, l1, l2, l3) => {

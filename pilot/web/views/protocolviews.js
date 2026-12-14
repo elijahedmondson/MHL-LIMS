@@ -1,5 +1,6 @@
 // Necropsy and trim protocols (Zaphod's model): the list, import from Zaphod or from a pasted table, and the editor.
-import { $, $$, api, esc, fmtDate, fmtDateTime, getMeta, act, pageTop, options, navigate, toast } from '../ui.js';
+import { $, $$, api, esc, fmtDate, fmtDateTime, getMeta, act, pageTop, options, navigate, toast, download } from '../ui.js';
+import { COLLECTIONS, DEFAULT_TUBES } from '../lib/protocols.mjs';
 
 const flagBadges = (p) => `${p.obsolete ? '<span class="badge muted">Obsolete</span>' : p.approved ? '<span class="badge complete">Approved</span>' : '<span class="badge warn">Not approved</span>'}
   ${p.source === 'zaphod' ? '<span class="badge info">From Zaphod</span>' : p.source === 'starter' ? '<span class="badge">Pilot placeholder</span>' : ''}`;
@@ -103,6 +104,22 @@ export async function renderProtocol(app, kind, id) {
   const fixatives = [...new Set(['', ...(meta.protocols.fixatives || []), ...rows.map((r) => r.fixative || '')])];
   const freezes = [...new Set(['', ...(meta.protocols.freezes || []), ...rows.map((r) => r.freeze || '')])];
   const locked = p.obsolete;
+  // The form as typed so far, so adding or moving a row does not lose it.
+  const draft = { name: p.name, description: p.description, instructions: p.instructions, weighAnimal: !!p.weighAnimal, perfusion: p.perfusion || '', collections: { ...(p.collections || {}) } };
+  let pdfTrim = d.suggestedTrimId == null ? 'none' : String(d.suggestedTrimId);
+  const c = draft.collections;
+  const dis = locked ? 'disabled' : '';
+  const collectionsHtml = () => `
+    <div class="field full"><span class="lbl" style="font-weight:600">Also collected at necropsy</span>
+      <table class="t" style="max-width:760px;margin-top:4px"><thead><tr><th>Bloodwork</th><th></th><th>Tube</th></tr></thead><tbody>
+        ${COLLECTIONS.filter((x) => x.group === 'blood').map((x) => `<tr>
+          <td style="width:34%"><label class="inline"><input type="checkbox" data-c="${x.key}" ${c[x.key] ? 'checked' : ''} ${dis}> ${x.key === 'otherBlood' ? 'Other' : esc(x.label)}</label></td>
+          <td>${x.test ? `<input data-c="${x.test}" value="${esc(c[x.test] || '')}" maxlength="80" placeholder="Test, e.g. plasma for PK" aria-label="Other bloodwork test" ${dis}>` : ''}</td>
+          <td><input data-c="${x.tube}" value="${esc(c[x.tube] ?? DEFAULT_TUBES[x.key] ?? '')}" maxlength="60" placeholder="Tube" aria-label="${esc(x.label)} tube" ${dis}></td></tr>`).join('')}
+        <tr><th colspan="3" style="padding-top:10px">Other collections</th></tr>
+        <tr><td colspan="3"><div class="checks">${COLLECTIONS.filter((x) => x.group === 'other').map((x) => `<label><input type="checkbox" data-c="${x.key}" ${c[x.key] ? 'checked' : ''} ${dis}> ${esc(x.label)}</label>`).join('')}</div></td></tr>
+      </tbody></table>
+      <p class="small muted" style="margin:4px 0 0">On each necropsy started from this protocol, bloodwork ticks Blood collection (HP002021) and biohazard disposal ticks Biohazard disposal (HP002006); staff can untick them. All of it is printed on the protocol PDF.</p></div>`;
   const draw = () => {
     app.innerHTML = `
       <p class="crumb"><a href="#/necropsy">Necropsy</a> › <a href="#/protocols">Protocols</a></p>
@@ -111,11 +128,12 @@ export async function renderProtocol(app, kind, id) {
       ${d.problems.length ? `<p class="note">${d.problems.map(esc).join(' ')}</p>` : ''}
       ${p.approved ? '<p class="small muted">Saving a change to an approved protocol takes its approval away until someone approves it again. Necropsies already started keep the organ list they began with.</p>' : ''}
       <form class="form" id="pform" style="grid-template-columns:1fr 1fr">
-        <div class="field"><label for="pn">Name</label><input id="pn" value="${esc(p.name)}" maxlength="120" ${locked ? 'disabled' : ''}></div>
-        <div class="field"><label for="pd">Description</label><input id="pd" value="${esc(p.description)}" maxlength="500" ${locked ? 'disabled' : ''}></div>
-        ${trim ? '' : `<div class="field"><label><input type="checkbox" id="pw" ${p.weighAnimal ? 'checked' : ''} ${locked ? 'disabled' : ''}> Weigh the animal</label></div>
-          <div class="field"><label for="pp">Perfusion (pilot)</label><select id="pp" ${locked ? 'disabled' : ''}>${options([['', 'None'], ['whole', 'Whole animal'], ['lung', 'Lung'], ['liver', 'Liver']], p.perfusion)}</select></div>`}
-        <div class="field full"><label for="pi">General instructions</label><textarea id="pi" maxlength="2000" ${locked ? 'disabled' : ''}>${esc(p.instructions)}</textarea></div>
+        <div class="field"><label for="pn">Name</label><input id="pn" value="${esc(draft.name)}" maxlength="120" ${dis}></div>
+        <div class="field"><label for="pd">Description</label><input id="pd" value="${esc(draft.description)}" maxlength="500" ${dis}></div>
+        ${trim ? '' : `<div class="field"><label><input type="checkbox" id="pw" ${draft.weighAnimal ? 'checked' : ''} ${dis}> Weigh the animal</label></div>
+          <div class="field"><label for="pp">Perfusion (pilot)</label><select id="pp" ${dis}>${options([['', 'None'], ['whole', 'Whole animal'], ['lung', 'Lung'], ['liver', 'Liver']], draft.perfusion)}</select></div>
+          ${collectionsHtml()}`}
+        <div class="field full"><label for="pi">General instructions</label><textarea id="pi" maxlength="2000" ${dis}>${esc(draft.instructions)}</textarea></div>
       </form>
       <h2 class="section">${trim ? 'Organs and blocks' : 'Steps'}</h2>
       <table class="t" id="rows"><thead><tr>${trim ? '<th>Block</th><th>Organ</th><th>Sex</th><th>Description</th>' : '<th>#</th><th>Organ</th><th>Fixative</th><th>Freeze</th><th>Weigh</th><th>Measure</th><th>Description</th>'}<th></th></tr></thead>
@@ -140,6 +158,10 @@ export async function renderProtocol(app, kind, id) {
           ${p.approved ? '' : '<button class="btn quiet" type="button" id="approve">Approve</button>'}
           <button class="btn quiet" type="button" id="copy">Copy</button><button class="btn quiet" type="button" id="obsolete">Make obsolete</button>`}
       </div>
+      ${trim ? '' : `<div class="panel section" style="max-width:760px"><h2 style="margin-top:0">PDF for the investigator</h2>
+        <p class="small">The protocol as a PDF to email to the investigator before the request is submitted: what is collected at necropsy, the steps, the trim protocol's blocks, and a box for the investigator to approve it or ask for changes. It shows the protocol as last saved${p.approved ? '' : ', marked as a draft until it is approved'}. A study's page makes one with the study's groups.</p>
+        <div class="row"><label for="ptrim" class="small">With the trim protocol</label><select id="ptrim" class="inp" style="width:auto">${options([['none', 'None'], ...d.trimProtocols.map((t) => [String(t.id), t.name])], pdfTrim)}</select>
+          <button class="btn" type="button" id="pdf">Download PDF</button></div></div>`}
       <div class="split section">
         <div><h2>Studies using it</h2>${d.studies.length ? `<ul>${d.studies.map((s) => `<li><a href="#/study/${s.id}">${esc(s.zap)}</a> ${esc(s.title)}</li>`).join('')}</ul>` : '<p class="muted">None.</p>'}</div>
         <div><h2>History</h2>${d.history.length ? `<ul class="small muted">${d.history.map((h) => `<li>${fmtDateTime(h.at)} ${esc(h.by)}: ${esc(h.action.replace('PROTOCOL_', '').toLowerCase())} ${esc(h.detail)}</li>`).join('')}</ul>` : '<p class="muted small">No changes in the pilot yet.</p>'}</div>
@@ -147,14 +169,17 @@ export async function renderProtocol(app, kind, id) {
     pageTop(app);
     const readRows = () => {
       $$('[data-r]', app).forEach((el) => { const r = rows[Number(el.dataset.r)]; r[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value; });
+      draft.name = $('#pn').value; draft.description = $('#pd').value; draft.instructions = $('#pi').value;
+      if (!trim) { draft.weighAnimal = $('#pw').checked; draft.perfusion = $('#pp').value; $$('[data-c]', app).forEach((el) => { c[el.dataset.c] = el.type === 'checkbox' ? el.checked : el.value; }); }
+      if ($('#ptrim')) pdfTrim = $('#ptrim').value;
     };
     $('#addrow')?.addEventListener('click', () => { readRows(); rows.push(trim ? { block: '', organ: '', sex: 'N', description: '' } : { organ: '', fixative: '10% NBF', freeze: '', weigh: false, measure: false, description: '' }); draw(); $$(`[data-f="organ"]`, app).at(-1)?.focus(); });
     $$('[data-rm]', app).forEach((b) => b.addEventListener('click', () => { readRows(); rows.splice(Number(b.dataset.rm), 1); draw(); }));
     $$('[data-up]', app).forEach((b) => b.addEventListener('click', () => { readRows(); const i = Number(b.dataset.up); [rows[i - 1], rows[i]] = [rows[i], rows[i - 1]]; draw(); }));
     $('#save')?.addEventListener('click', (e) => act(e.currentTarget, async () => {
       readRows();
-      const body = { name: $('#pn').value, description: $('#pd').value, instructions: $('#pi').value, [trim ? 'organs' : 'steps']: rows };
-      if (!trim) Object.assign(body, { weighAnimal: $('#pw').checked, perfusion: $('#pp').value });
+      const body = { name: draft.name, description: draft.description, instructions: draft.instructions, [trim ? 'organs' : 'steps']: rows };
+      if (!trim) Object.assign(body, { weighAnimal: draft.weighAnimal, perfusion: draft.perfusion, collections: c });
       await api('PUT', `/api/protocols/${kind}/${id}`, body);
       await getMeta(true);
       await renderProtocol(app, kind, id);
@@ -166,6 +191,7 @@ export async function renderProtocol(app, kind, id) {
       await getMeta(true);
       await renderProtocol(app, kind, id);
     }, msg));
+    $('#pdf')?.addEventListener('click', (e) => act(e.currentTarget, () => download(`/api/protocols/necropsy/${id}/pdf?trim=${encodeURIComponent($('#ptrim').value)}`), (f) => `Downloaded ${f.name}`));
     flag('#approve', 'approve', 'Protocol approved');
     flag('#obsolete', 'obsolete', 'Protocol is obsolete', 'Why is it obsolete? (optional)');
     flag('#restore', 'restore', 'Protocol restored');

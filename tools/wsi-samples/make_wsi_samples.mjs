@@ -6,8 +6,8 @@
 // They have the structure the scanners use (TIFF or BigTIFF directories, an "Aperio" ImageDescription for .svs, a
 // PerkinElmer/Akoya XML description per channel for .qptiff, an XML channel list for .afi) but a one-pixel strip
 // instead of a real image, so they are a few kilobytes. The header fields follow published descriptions of these
-// formats; check them against real files from MHL's scanners (open question 36). PHL numbers match the pilot's test
-// data for 2026.
+// formats; check them against real files from MHL's scanners (open question 36). MHL numbers (eight digits) match the
+// pilot's test data for 2026.
 
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -81,32 +81,40 @@ mkdirSync(OUT, { recursive: true });
 const GT = 'Aperio Leica Biosystems GT450 v1.0.1';
 const AT = 'Aperio Image Library v12.0.15';
 for (const [n, t] of [[1, '10:02:41'], [2, '10:04:13']]) {
-  svs(`26000326A-S0${n}.svs`, GT, { dims: '98304x61440 [0,0 98304x61440] (256x256) JPEG/RGB Q=80', AppMag: 40, MPP: 0.2630, 'ScanScope ID': 'SS45001', ScannerType: 'GT450',
-    Date: '11/06/2026', Time: t, 'Time Zone': 'GMT-05:00', Filename: `26000326A-S0${n}`, Barcode: `26000326A-S0${n}`, Rack: 2, Slide: n });
+  svs(`26000326-S0${n}.svs`, GT, { dims: '98304x61440 [0,0 98304x61440] (256x256) JPEG/RGB Q=80', AppMag: 40, MPP: 0.2630, 'ScanScope ID': 'SS45001', ScannerType: 'GT450',
+    Date: '11/06/2026', Time: t, 'Time Zone': 'GMT-05:00', Filename: `26000326-S0${n}`, Barcode: `26000326-S0${n}`, Rack: 2, Slide: n });
 }
-svs('26000307A-B4-HE.svs', AT, { dims: '46000x32914 [0,100 46000x32814] (240x240) JPEG/RGB Q=70', AppMag: 20, MPP: 0.4990, 'ScanScope ID': 'SS7201', Date: '11/06/26',
-  Time: '09:31:07', 'Time Zone': 'GMT-05:00', Filename: '26000307A-B4-HE', User: 'histology', StripeWidth: 2040 });
+svs('26000307-B4-HE.svs', AT, { dims: '46000x32914 [0,100 46000x32814] (240x240) JPEG/RGB Q=70', AppMag: 20, MPP: 0.4990, 'ScanScope ID': 'SS7201', Date: '11/06/26',
+  Time: '09:31:07', 'Time Zone': 'GMT-05:00', Filename: '26000307-B4-HE', User: 'histology', StripeWidth: 2040 });
+// The AT2 as MHL runs it: files on P:\Static named with the scanner's own 8-digit image number. 17244495.svs has the
+// slide label's barcode in the lab's template layout (fields separated by semicolons); 17244496.svs has none. Whether
+// the AT2 writes the barcode into its files is not known yet (open question 36): these follow the GT 450's Barcode key.
+svs('17244495.svs', AT, { dims: '46000x32914 [0,100 46000x32814] (240x240) JPEG/RGB Q=70', AppMag: 20, MPP: 0.4990, 'ScanScope ID': 'SS7201', Date: '12/08/26',
+  Time: '10:12:40', 'Time Zone': 'GMT-05:00', Filename: '17244495', ImageID: '17244495', User: 'histology', StripeWidth: 2040,
+  Barcode: 'FNLCR;260097;ZAP2215;26000307;8;G2;Vehicle;;4;001;NBF 10;HE;;;;;Mouse;Liver;;20x;' });
+svs('17244496.svs', AT, { dims: '46000x32914 [0,100 46000x32814] (240x240) JPEG/RGB Q=70', AppMag: 20, MPP: 0.4990, 'ScanScope ID': 'SS7201', Date: '12/08/26',
+  Time: '10:15:02', 'Time Zone': 'GMT-05:00', Filename: '17244496', ImageID: '17244496', User: 'histology', StripeWidth: 2040 });
 svs('Slide_0042.svs', AT, { dims: '42000x30500 [0,100 42000x30400] (240x240) JPEG/RGB Q=70', AppMag: 20, MPP: 0.4990, 'ScanScope ID': 'SS7201', Date: '11/06/26',
   Time: '09:44:55', Filename: 'Slide_0042', User: 'histology' });
 
 // Aperio FL: one .svs per channel and an .afi that lists them.
 const channels = [['DAPI', 'DAPI'], ['FITC', 'GFP'], ['TRITC', 'Ki-67']];
 for (const [filter] of channels) {
-  svs(`26000306A-B2-IF_${filter}.svs`, AT, { dims: '40960x30720 [0,0 40960x30720] (256x256) J2K/YUV16 Q=70', AppMag: 20, MPP: 0.4960, 'ScanScope ID': 'FL1234',
-    Date: '11/06/26', Time: '11:20:18', Filename: `26000306A-B2-IF_${filter}`, 'Exposure Time': 120, 'Filter': filter }, { label: false });
+  svs(`26000306-B2-IF_${filter}.svs`, AT, { dims: '40960x30720 [0,0 40960x30720] (256x256) J2K/YUV16 Q=70', AppMag: 20, MPP: 0.4960, 'ScanScope ID': 'FL1234',
+    Date: '11/06/26', Time: '11:20:18', Filename: `26000306-B2-IF_${filter}`, 'Exposure Time': 120, 'Filter': filter }, { label: false });
 }
-writeFileSync(path.join(OUT, '26000306A-B2-IF.afi'), `<?xml version="1.0" encoding="utf-8"?>\r\n<ImageList>\r\n${channels.map(([filter, name]) =>
-  `  <Image>\r\n    <Path>26000306A-B2-IF_${filter}.svs</Path>\r\n    <ChannelName>${name}</ChannelName>\r\n  </Image>`).join('\r\n')}\r\n</ImageList>\r\n`);
+writeFileSync(path.join(OUT, '26000306-B2-IF.afi'), `<?xml version="1.0" encoding="utf-8"?>\r\n<ImageList>\r\n${channels.map(([filter, name]) =>
+  `  <Image>\r\n    <Path>26000306-B2-IF_${filter}.svs</Path>\r\n    <ChannelName>${name}</ChannelName>\r\n  </Image>`).join('\r\n')}\r\n</ImageList>\r\n`);
 
 // PhenoImager HT: BigTIFF, one full-resolution page per Opal channel, then a reduced-resolution page.
 const opal = [['DAPI', ''], ['Opal 480', 'CD8'], ['Opal 520', 'PD-L1'], ['Opal 570', 'CD68'], ['Opal 620', 'FoxP3'], ['Opal 690', 'PanCK'], ['Opal 780', 'Ki-67']];
 const qpiXml = (name, biomarker, type) => `<?xml version="1.0" encoding="utf-16"?><PerkinElmer-QPI-ImageDescription><DescriptionVersion>2</DescriptionVersion>`
   + `<AcquisitionSoftware>PhenoImagerHT</AcquisitionSoftware><ImageType>${type}</ImageType><Identifier>3f1c0b6e-0000-0000-0000-000000000000</Identifier>`
-  + `<SlideID>26000313A</SlideID><Barcode>26000313A</Barcode><ComputerName>PHENO-HT-01</ComputerName><IsUnmixedComponent>False</IsUnmixedComponent>`
+  + `<SlideID>26000313</SlideID><Barcode>26000313</Barcode><ComputerName>PHENO-HT-01</ComputerName><IsUnmixedComponent>False</IsUnmixedComponent>`
   + `<ExposureTime>${name === 'DAPI' ? 2000 : 15000}</ExposureTime><SignalUnits>64</SignalUnits><Name>${name}</Name>${biomarker ? `<Biomarker>${biomarker}</Biomarker>` : ''}`
   + `<Objective>20x</Objective></PerkinElmer-QPI-ImageDescription>`;
 const pxPerCm = 10000 / 0.4972;
-writeFileSync(path.join(OUT, '26000313A_Scan1.qptiff'), writeTiff([
+writeFileSync(path.join(OUT, '26000313_Scan1.qptiff'), writeTiff([
   ...opal.map(([n, b]) => ({ width: 52440, height: 38612, description: qpiXml(n, b, 'FullResolution'), xres: pxPerCm, resUnit: 3, dateTime: '2026:11:06 13:05:44' })),
   { width: 13110, height: 9653, description: qpiXml('DAPI', '', 'ReducedResolution'), xres: pxPerCm / 4, resUnit: 3, dateTime: '2026:11:06 13:05:44' },
 ], { big: true }));

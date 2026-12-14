@@ -510,6 +510,7 @@ button.cal-line:hover { background: var(--hema-wash); }
   .cal-day { min-height: 92px; }
   .cal-chip { white-space: normal; }
 }
+.form label.inline, label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: 400; }
 
 </style>
 </head>
@@ -704,11 +705,14 @@ const rpt080Write = (records) =>
   records.map((r) => [r.transId, r.transDate, r.centerNo, r.requestor, String(r.units), r.code, r.csasNo].join(',') + '\r\n').join('');
 
 // ---------- identifiers ----------
+// An MHL number is eight digits (26000404), as PHL.exe's GUIDs always were. Numbers with a letter after the digits
+// (26000404A, given out by the pilot before December 2026) and legacy six-digit PM numbers (123456B) still parse.
 function parsePhl(text) {
   const t = String(text ?? '').trim().toUpperCase();
-  return /^(\d{8}|\d{6})[A-Z]$/.test(t) ? t : null;
+  return /^\d{8}$|^\d{8}[A-Z]$|^\d{6}[A-Z]$/.test(t) ? t : null;
 }
-function formatPhlNumbers(firstValue, count, format, receivedIso, suffix = 'A') {
+function formatPhlNumbers(firstValue, count, format, receivedIso, suffix = '') {
+  if (suffix && !/^[A-Z]$/.test(suffix)) throw new DomainError('The MHL number suffix must be a letter A-Z, or none.');
   const yy = receivedIso.slice(2, 4);
   return Array.from({ length: count }, (_, i) => {
     const n = firstValue + i;
@@ -720,7 +724,10 @@ function formatPhlNumbers(firstValue, count, format, receivedIso, suffix = 'A') 
     return yy + String(n).padStart(6, '0') + suffix;
   });
 }
-const formatRequestNumber = (lab, receivedIso, n) => lab.toUpperCase() + receivedIso.slice(2, 4) + String(n).padStart(4, '0');
+// Two-digit year and a counter of at least four digits. MHL (the HP lab) numbers have no prefix (260107), like PHL.exe
+// request IDs; another lab's keep its code in front (PA260107), so the two labs' numbers never collide.
+const UNPREFIXED_LABS = ['HP'];
+const formatRequestNumber = (lab, receivedIso, n) => (UNPREFIXED_LABS.includes(lab.toUpperCase()) ? '' : lab.toUpperCase()) + receivedIso.slice(2, 4) + String(n).padStart(4, '0');
 const blockBarcode = (phl, b) => `${phl}-B${b}`;
 const slideBarcode = (phl, b, s) => `${phl}-B${b}-S${String(s).padStart(2, '0')}`;
 const zplSmall = (barcode, l1, l2, l3) => {
@@ -728,7 +735,7 @@ const zplSmall = (barcode, l1, l2, l3) => {
   return `^XA^CI28^FO15,15^BXN,4,200^FD${c(barcode)}^FS^FO110,12^A0N,24,24^FD${c(l1)}^FS^FO110,42^A0N,20,20^FD${c(l2)}^FS^FO110,68^A0N,20,20^FD${c(l3)}^FS^XZ`;
 };
 
-return { DomainError, amount, sumMoney, loadCatalog, quote, unpricedCodes, validateUnits, createCharge, estimateLine, summarizeEstimate, isEligible, releaseBatch, laborUnits, countImages, statSurcharges, transId, centerNo, rpt080Records, rpt080Write, parsePhl, formatPhlNumbers, formatRequestNumber, blockBarcode, slideBarcode, zplSmall };
+return { DomainError, amount, sumMoney, loadCatalog, quote, unpricedCodes, validateUnits, createCharge, estimateLine, summarizeEstimate, isEligible, releaseBatch, laborUnits, countImages, statSurcharges, transId, centerNo, rpt080Records, rpt080Write, parsePhl, formatPhlNumbers, UNPREFIXED_LABS, formatRequestNumber, blockBarcode, slideBarcode, zplSmall };
 });
 
 __define('stats', function () {
@@ -1900,11 +1907,49 @@ const sexOf = (v) => { const s = String(v || '').trim().toUpperCase(); return s.
 const FIXATIVES = ['10% NBF', '4% PFA', "Bouin's", 'Davidson\'s', 'Zinc formalin', '70% ethanol', 'None'];
 const FREEZES = ['', 'Snap freeze (LN2)', 'OCT block', 'Dry ice', 'RNAlater'];
 
+// ---------- collections: what else is taken at necropsy ----------
+// Ticked on the necropsy protocol, shown on each necropsy started from it and on the protocol PDF sent to the
+// investigator. Bloodwork names the tube for each test. A ticked biohazard disposal or bloodwork also ticks the
+// necropsy's Biohazard disposal (HP002006) or Blood collection (HP002021) charge, which staff can untick.
+const DEFAULT_TUBES = { cbc: 'EDTA (purple top)', chemistry: 'Heparin (green top)' };
+const COLLECTIONS = [
+  { key: 'cbc', label: 'CBC', group: 'blood', tube: 'cbcTube' },
+  { key: 'chemistry', label: 'Chemistry', group: 'blood', tube: 'chemistryTube' },
+  { key: 'otherBlood', label: 'Other bloodwork', group: 'blood', tube: 'otherBloodTube', test: 'otherBloodTest' },
+  { key: 'tailSnip', label: 'Tail snip (for genotyping)', group: 'other' },
+  { key: 'cytology', label: 'Cytology', group: 'other' },
+  { key: 'biohazard', label: 'Biohazard disposal', group: 'other' },
+];
+// A protocol's collections with every field present: what was saved, over the defaults (nothing ticked).
+function collectionsOf(input) {
+  const c = input && typeof input === 'object' ? input : {};
+  const on = (v) => v === true || v === 1 || /^(true|yes|y|1|on|x)$/i.test(String(v ?? '').trim());   // "false" and "0" are not ticked
+  const words = (v, max) => (typeof v === 'string' || typeof v === 'number' ? str(v, max) : '');
+  return {
+    cbc: on(c.cbc), cbcTube: words(c.cbcTube ?? DEFAULT_TUBES.cbc, 60) || DEFAULT_TUBES.cbc,
+    chemistry: on(c.chemistry), chemistryTube: words(c.chemistryTube ?? DEFAULT_TUBES.chemistry, 60) || DEFAULT_TUBES.chemistry,
+    otherBlood: on(c.otherBlood), otherBloodTest: words(c.otherBloodTest, 80), otherBloodTube: words(c.otherBloodTube, 60),
+    tailSnip: on(c.tailSnip), cytology: on(c.cytology), biohazard: on(c.biohazard),
+  };
+}
+const takesBlood = (c) => !!(c && (c.cbc || c.chemistry || c.otherBlood));
+// The ticked collections in words, for the necropsy page and lists: [{ key, label, detail }].
+function collectionLines(input) {
+  const c = collectionsOf(input);
+  return COLLECTIONS.filter((x) => c[x.key]).map((x) => ({
+    key: x.key,
+    label: x.key === 'otherBlood' ? (c.otherBloodTest || 'Other bloodwork') : x.label,
+    detail: x.tube ? (c[x.tube] ? `${c[x.tube]}` : '') : '',
+  }));
+}
+const collectionsText = (input) => collectionLines(input).map((l) => (l.detail ? `${l.label}: ${l.detail}` : l.label)).join('; ');
+
 // The pilot's three placeholder protocols, split the Zaphod way into a necropsy protocol and a trim protocol each.
 function starterProtocols() {
   const base = { description: '', date: '2026-01-01', approved: true, obsolete: false, approvedBy: 'PILOT', dateApproved: '2026-01-01', instructions: '', source: 'starter', zaphodId: null };
   const necropsy = PROTOCOLS.map((p) => ({
     ...base, id: p.id, name: p.name, weighAnimal: !!p.bodyWeight, perfusion: p.perfusion || '',
+    collections: collectionsOf({}),
     steps: p.organs.map((o, i) => ({ seq: i + 1, organ: o.organ, fixative: '10% NBF', freeze: '', weigh: !!o.weigh, measure: false, description: '' })),
   }));
   const trim = PROTOCOLS.map((p) => ({ ...base, id: p.id, name: p.name, organs: p.organs.map((o) => ({ block: String(o.block), organ: o.organ, sex: 'N', description: '' })) }));
@@ -1936,6 +1981,7 @@ function resolveProtocol(nec, trim, sex = '', organSex = () => 'N') {
     necropsyId: nec?.id ?? null, trimId: trim?.id ?? null, name: nec?.name || trim?.name || 'No protocol',
     trimName: trim?.name || '', bodyWeight: nec ? !!nec.weighAnimal : true, perfusion: nec?.perfusion || '',
     instructions: [nec?.instructions, trim?.instructions].filter(Boolean).join('\n'), organs,
+    collections: collectionsOf(nec?.collections),
   };
 }
 
@@ -1949,6 +1995,8 @@ function protocolProblems(p, kind) {
   if (kind !== 'trim') {
     const dup = rows?.map((r) => r.organ.toLowerCase()).filter((o, i, a) => a.indexOf(o) !== i);
     if (dup?.length) out.push(`${[...new Set(dup)].join(', ')} appears more than once.`);
+    const c = collectionsOf(p.collections);
+    if (c.otherBlood && !c.otherBloodTest) out.push('Name the other bloodwork test.');
   }
   return out;
 }
@@ -2048,7 +2096,7 @@ function parseProtocolTable(text, fallbackName = '') {
   return { name, steps, organs };
 }
 
-return { FIXATIVES, FREEZES, starterProtocols, resolveProtocol, protocolProblems, parseZaphodExport, splitTable, parseProtocolTable };
+return { FIXATIVES, FREEZES, DEFAULT_TUBES, COLLECTIONS, collectionsOf, takesBlood, collectionLines, collectionsText, starterProtocols, resolveProtocol, protocolProblems, parseZaphodExport, splitTable, parseProtocolTable };
 });
 
 __define('bloodwork', function () {
@@ -2978,8 +3026,8 @@ async function readSlideFile({ name, size, readAt, readText = null, resolve = nu
 }
 
 // ---------- which slide is it ----------
-// Slide IDs as the LIMS prints them: MHL# then optional block and slide, e.g. 26000305A-B2-S01, 26000305A_B2,
-// 26000305A-S03. Anything left after them (HE, CD8, Scan1) is kept as a hint of the stain.
+// Slide IDs as the LIMS prints them: MHL# then optional block and slide, e.g. 26000305-B2-S01, 26000305_B2,
+// 26000305-S03 (older labels have a letter after the eight digits: 26000305A-B2-S01). Anything left after them (HE, CD8, Scan1) is kept as a hint of the stain.
 const NOISE = /^(scan\d*|fl|qptiff|svs|copy|\d{4,}|\d{1,2}x|x\d{1,2}|ht|at2|gt450)$/i;
 const DATE8 = /^(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/;
 function parseSlideId(text) {
@@ -3000,14 +3048,89 @@ function parseSlideId(text) {
   return { phl: `${m[1]}${m[2] || ''}`, digits: m[1], hasLetter: !!m[2], block, slide, stain: hint.join(' ').replace(/^H ?& ?E$|^HE$/, 'H&E').slice(0, 40) };
 }
 
-// The slide ID in the barcode, slide ID, internal file name or file name, in that order. With exists(id), the first
-// that names a known MHL number wins, so a stray number in a barcode does not hide a good file name.
-function slideIdOf(info, exists = null) {
+// ---------- the MHL slide label ----------
+// Slide labels are made with the lab's barcode template (PHL Barcode Template FNLCR, an Excel template): one row per
+// slide, and the label's 2D barcode holds columns B to U joined by semicolons, each followed by one (column V,
+// =CONCATENATE(B2,";",C2,";",...,U2,";")). The text on the label shows the same fields: GUID, request and block-slide
+// on the first line (for example 25009999 270999 1-007), then requester, group and treatment, external ID, group comment, tissue,
+// fixative and stain. See docs/slide-label-barcode.md.
+const LABEL_FIELDS = [
+  ['requester', 'PI or requester'], ['requestNumber', 'Request'], ['studyId', 'Study ID'], ['phl', 'MHL number (GUID)'], ['extId', 'External ID'],
+  ['group', 'Group'], ['treatment', 'Treatment'], ['groupComment', 'Group comment'], ['block', 'Block'], ['slide', 'Slide'], ['fixative', 'Fixative'],
+  ['stain', 'Stain'], ['target1', 'Target 1'], ['target2', 'Target 2'], ['target3', 'Target 3'], ['target4', 'Target 4'], ['species', 'Species'],
+  ['tissue', 'Tissue'], ['tissueComment', 'Tissue comment'], ['mag', 'Magnification'],
+];
+const NOTHING = /^(n\/?a|none|unknown|-+)$/i;
+const isGuid = (v) => /^\d{8}[A-Z]?$/.test(v);
+// Reads a label barcode: any barcode of ten or more fields separated by semicolons is taken for one (it is never
+// searched for loose numbers). A correct one has twenty fields, each followed by a semicolon (so 21 parts, the last
+// empty, or 20 if the scanner dropped the final semicolon). Fewer means the barcode was cut short: the fields there are
+// still in place. More means a semicolon inside a field (a treatment typed with one) has shifted everything after it,
+// so block, slide, stain and tissue are not used. Each problem is listed in problems.
+function parseLabelBarcode(text) {
+  const t = String(text || '').replace(/^\uFEFF/, '').replace(/[\r\n]+/g, '').trim();
+  if (!t.includes(';')) return null;
+  const parts = t.split(';').map((x) => x.trim());
+  if (parts.length < 10) return null;   // at least up to block and slide
+  const n = parts.length === 21 && parts[20] === '' ? 20 : parts.length;
+  const v = Object.fromEntries(LABEL_FIELDS.map(([k], i) => [k, (parts[i] || '').slice(0, 80)]));
+  v.problems = [];
+  v.shifted = n > 20;
+  if (v.shifted) v.problems.push(`it has ${n} fields, not 20: a semicolon typed inside a field has probably shifted the fields after it, so block, slide, stain and tissue were not used`);
+  else if (n < 20) v.problems.push(`it ends after ${n} of the 20 fields (cut short?)`);
+  v.phl = v.phl.toUpperCase();
+  if (v.phl && !isGuid(v.phl)) { v.problems.push(`the GUID "${v.phl}" is not an 8-digit MHL number`); v.phl = ''; }
+  // MHL requests: 6 digits and an optional daughter letter (270333A); another lab's keep their code (PA260008).
+  if (v.requestNumber && !/^\d{6}[A-Z]?$/i.test(v.requestNumber) && !/^[A-Z]{2}\d{6}$/i.test(v.requestNumber)) v.problems.push(`the request "${v.requestNumber}" is not a 6-digit request number`);
+  if (v.shifted) for (const k of ['block', 'slide', 'fixative', 'stain', 'target1', 'target2', 'target3', 'target4', 'species', 'tissue', 'tissueComment', 'mag']) v[k] = '';
+  v.block = v.block.toUpperCase();
+  if (v.block && !/^[A-Z0-9]{1,3}$/.test(v.block)) { v.problems.push(`the block "${v.block}" is not 1 to 3 letters or digits`); v.block = ''; }
+  if (v.slide && !/^\d{3}$/.test(v.slide)) { v.problems.push(`the slide "${v.slide}" is not a 3-digit number`); v.slide = ''; }
+  else if (v.slide === '000') { v.problems.push('the slide is 000'); v.slide = ''; }
+  v.targets = [v.target1, v.target2, v.target3, v.target4].filter((x) => x && !NOTHING.test(x));
+  return v;
+}
+// What the label says about the slide, for the image record (empty fields left out).
+const labelFacts = (label) => (label ? Object.fromEntries([...LABEL_FIELDS.map(([k]) => k), 'targets'].filter((k) => (Array.isArray(label[k]) ? label[k].length : label[k])).map((k) => [k, label[k]])) : null);
+const labelTissue = (label) => (label ? [label.tissue, label.tissueComment].filter((x) => x && !NOTHING.test(x)).join(' ').slice(0, 60) : '');
+const slideNumber = (s) => (/^\d+$/.test(String(s || '')) ? String(Number(s)) : String(s || '').toUpperCase()).slice(0, 6);
+const labelStain = (label) => [/^(h ?& ?e|he)$/i.test(label.stain) ? 'H&E' : label.stain, ...label.targets].filter((x) => x && !NOTHING.test(x)).join(' ').slice(0, 40);
+
+// The scanner's own number for an image, when its file names are numbers (the AT2's 17244495.svs): a file name, or the
+// name stored in the file, that is only a number, or a copy of one (17244495_1.svs, "17244495 - Copy.svs"). MHL numbers
+// are eight digits too, so a name with slide parts after the number (26000307-B4-HE.svs, renamed by hand) is a slide ID.
+function imageNumberOf(info) {
+  for (const v of [info.fileName, info.internalName]) {
+    const m = String(v || '').replace(/\.(svs|afi|qptiff|tiff?)$/i, '').trim().match(/^(\d{6,})(?:_\d{1,3}|\s*-\s*copy(?:\s*\(\d+\))?|\s*\(\d+\))?$/i);
+    if (m) return m[1].slice(0, 20);
+  }
+  return '';
+}
+
+// The slide ID in the barcode, slide ID, internal file name or file name, in that order. A barcode in the lab's label
+// format is read field by field (GUID, block, slide, stain) and never searched for loose numbers; anything else is
+// searched for an MHL number. With exists(id), the first that names a known MHL number wins, so a stray number in a
+// barcode does not hide a good file name. numberNames: the scanner names its files with its own image numbers (the
+// Aperio AT2 on P:\Static writes 17244495.svs), so that number is never taken for an MHL number, from any source.
+function slideIdOf(info, exists = null, { numberNames = false } = {}) {
   let first = null;
+  const label = parseLabelBarcode(info.barcode);
+  const imageNumber = numberNames ? imageNumberOf(info) : '';
+  const notImage = (hit) => !imageNumber || hit.digits !== imageNumber;
+  if (label?.phl) {
+    const hit = { phl: label.phl, digits: label.phl.slice(0, 8), hasLetter: label.phl.length > 8, block: label.block.slice(0, 6), slide: slideNumber(label.slide),
+      stain: labelStain(label), from: 'slide label barcode', text: info.barcode };
+    if (notImage(hit)) {
+      if (!exists || exists(hit)) return hit;
+      first = hit;
+    }
+  }
   for (const [from, v] of [['barcode', info.barcode], ['slide ID', info.slideId], ['internal name', info.internalName], ['file name', info.fileName]]) {
+    if (from === 'barcode' && label) continue;   // read by its fields above, not searched for numbers
     const id = parseSlideId(v);
     if (!id) continue;
     const hit = { ...id, from, text: v };
+    if (!notImage(hit)) continue;
     if (!exists || exists(hit)) return hit;
     first ||= hit;
   }
@@ -3175,6 +3298,8 @@ async function headerReport({ name, size, readAt, readText = null, resolve = nul
   try {
     out.read = await readSlideFile({ name, size, readAt, readText, resolve });
     out.slideId = slideIdOf(out.read);
+    // What it would find on a scanner whose file names are its own image numbers (the AT2).
+    out.slideIdIfNumbers = imageNumberOf(out.read) ? slideIdOf(out.read, null, { numberNames: true }) : out.slideId;
     if (ext === '.afi') {
       const xml = readText ? String(await readText()) : decodeText(await readAt(0, Math.min(size || MAX_TAG_TEXT, MAX_TAG_TEXT)));
       out.xml = xml.length > MAX_TAG_TEXT ? `${xml.slice(0, MAX_TAG_TEXT)}\n[... ${xml.length - MAX_TAG_TEXT} more characters not shown]` : xml;
@@ -3200,6 +3325,9 @@ function headerReportText(reports, made = {}) {
         `  Format ${x.format || '?'}; scanner ${x.model || '?'}${x.modelStated ? ' (stated in the file)' : ' (guessed)'}; magnification ${x.mag ? `${x.mag}x` : '?'}; ${x.mpp ? `${Math.round(x.mpp * 10000) / 10000} µm/pixel` : 'µm/pixel ?'}; ${x.width && x.height ? `${x.width} x ${x.height} px` : 'size ?'}`,
         `  Scanned ${x.scannedOn || '?'} ${x.scannedAt || ''}; instrument ID ${x.serial || '-'}; operator ${x.operator || '-'}`,
         `  Barcode in the file: ${x.barcode || '(none found)'}${x.slideId ? `; slide ID ${x.slideId}` : ''}${x.internalName ? `; name in the file ${x.internalName}` : ''}`,
+        ...(() => { const l = parseLabelBarcode(x.barcode); return l ? [`  Read as an MHL slide label: ${LABEL_FIELDS.filter(([k]) => l[k]).map(([k, name]) => `${name} ${l[k]}`).join('; ')}`] : x.barcode ? ['  The barcode is not in the MHL label format (fields separated by semicolons).'] : []; })(),
+        ...(imageNumberOf(x) ? [`  The file name starts with a number (${imageNumberOf(x)}). On a scanner set to name files with its own image numbers (the AT2), that number is never read as an MHL number; there the MHL number found would be: ${r.slideIdIfNumbers ? `${r.slideIdIfNumbers.phl}, from the ${r.slideIdIfNumbers.from}` : 'none'}.`] : []),
+        ...((parseLabelBarcode(x.barcode)?.problems || []).map((p) => `  Slide label problem: ${p}.`)),
         `  ${x.format === 'SVS' ? `Label image: ${x.hasLabel ? 'yes' : 'no'}; overview (macro) image: ${x.hasMacro ? 'yes' : 'no'}` : 'Label and overview images: not checked for this file type (see the pages below)'}${x.channels?.length ? `; channels ${x.channels.map((c) => c.biomarker ? `${c.name} (${c.biomarker})` : c.name).join(', ')}` : ''}`,
         `  MHL number found: ${r.slideId ? `${r.slideId.phl}${r.slideId.block ? ` block ${r.slideId.block}` : ''}${r.slideId.slide ? ` slide ${r.slideId.slide}` : ''}${r.slideId.stain ? ` (${r.slideId.stain})` : ''}, from the ${r.slideId.from} "${r.slideId.text}"` : 'none'}`);
       for (const w of x.warnings || []) lines.push(`  Note: ${w}`);
@@ -3223,7 +3351,7 @@ function headerReportText(reports, made = {}) {
   return lines.filter((l) => l !== null).join('\n');
 }
 
-return { SCANNERS, IMAGE_EXTENSIONS, FOLDER_EXTENSIONS, afiChannelFiles, readTiff, parseAperio, magFromMpp, readSlideFile, parseSlideId, slideIdOf, scanCharge, suggestScanner, showBytes, headerReport, headerReportText };
+return { SCANNERS, IMAGE_EXTENSIONS, FOLDER_EXTENSIONS, afiChannelFiles, readTiff, parseAperio, magFromMpp, readSlideFile, parseSlideId, LABEL_FIELDS, parseLabelBarcode, labelFacts, labelTissue, imageNumberOf, slideIdOf, scanCharge, suggestScanner, showBytes, headerReport, headerReportText };
 });
 
 __define('estimates', function () {
@@ -5410,6 +5538,405 @@ function reagentLine(uses, section = 'STAIN') {
 return { REAGENT_CODE, MAX_ROWS, storageOf, findStockHeader, readStockSheet, readStockWorkbook, checkRows, mergeStock, catalogVariants, stockIndex, findStock, antibodiesOf, stockUlPerSlide, fmtLocation, NOT_ANTIBODY, isAntibody, reagentUses, fmtPerUl, reagentLine };
 });
 
+__define('pdfwrite', function () {
+// A small PDF writer with no libraries, for printable documents the LIMS hands to investigators (the necropsy
+// protocol). It lays out text in Helvetica and Helvetica-Bold (two of the fonts every PDF reader has, so nothing is
+// embedded), with word wrap, headings, label-value grids, tables that carry their header row onto the next page,
+// check boxes and a footer with "Page n of N".
+//
+// The file is plain 7-bit ASCII: text is written in the WinAnsi encoding with octal escapes for accented letters and
+// symbols, and the page contents are not compressed. So the same string can go to the browser's downloads, through the
+// pilot server, or into a test, without any binary handling. Used by the core (and so by the standalone pilot).
+
+const PAGE = { width: 612, height: 792 };   // US Letter, in points
+const WIDTHS = {
+  // Advance widths (1/1000 em) of WinAnsi codes 32 to 255, from the Adobe metrics of the standard fonts.
+  F1: [278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584, 761, 556, 0, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, 0, 611, 0, 0, 222, 222, 333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, 0, 500, 667, 278, 333, 556, 556, 556, 556, 260, 556, 333, 737, 370, 556, 584, 333, 737, 333, 400, 584, 333, 333, 333, 556, 537, 278, 333, 333, 365, 556, 834, 834, 834, 611, 667, 667, 667, 667, 667, 667, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278, 722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611, 556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278, 278, 556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500],
+  F2: [278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611, 975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556, 333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584, 761, 556, 0, 278, 556, 500, 1000, 556, 556, 333, 1000, 667, 333, 1000, 0, 611, 0, 0, 278, 278, 500, 500, 350, 556, 1000, 333, 1000, 556, 333, 944, 0, 500, 667, 278, 333, 556, 556, 556, 556, 280, 556, 333, 737, 370, 556, 584, 333, 737, 333, 400, 584, 333, 333, 333, 611, 556, 278, 333, 333, 365, 556, 834, 834, 834, 611, 722, 722, 722, 722, 722, 722, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278, 722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611, 556, 556, 556, 556, 556, 556, 889, 556, 556, 556, 556, 556, 278, 278, 278, 278, 611, 611, 611, 611, 611, 611, 611, 584, 611, 611, 611, 611, 611, 556, 611, 556],
+};
+
+// WinAnsi (Windows-1252) bytes 128 to 159 that are not the same as Unicode.
+const CP1252 = { 0x20AC: 128, 0x201A: 130, 0x0192: 131, 0x201E: 132, 0x2026: 133, 0x2020: 134, 0x2021: 135, 0x02C6: 136, 0x2030: 137, 0x0160: 138, 0x2039: 139,
+  0x0152: 140, 0x017D: 142, 0x2018: 145, 0x2019: 146, 0x201C: 147, 0x201D: 148, 0x2022: 149, 0x2013: 150, 0x2014: 151, 0x02DC: 152, 0x2122: 153, 0x0161: 154,
+  0x203A: 155, 0x0153: 156, 0x017E: 158, 0x0178: 159 };
+// Characters the standard fonts lack, written the way a person would type them.
+const STAND_IN = { '\u2265': '>=', '\u2264': '<=', '\u2260': '!=', '\u2192': '->', '\u2190': '<-', '\u2713': 'x', '\u2714': 'x', '\u2717': 'x', '\u03B1': 'alpha',
+  '\u03B2': 'beta', '\u03B3': 'gamma', '\u03B4': 'delta', '\u03BA': 'kappa', '\u03BB': 'lambda', '\u0394': 'delta', '\u2002': ' ', '\u2009': ' ', '\u202F': ' ',
+  '\u2212': '-', '\u2010': '-', '\u2011': '-', '\t': ' ' };
+
+// A JavaScript string as WinAnsi codes (numbers 0 to 255).
+function winAnsi(text) {
+  const out = [];
+  for (const ch of String(text ?? '').normalize('NFC')) {
+    const c = ch.codePointAt(0);
+    if (c >= 32 && c < 127) out.push(c);
+    else if (c >= 160 && c <= 255) out.push(c);
+    else if (CP1252[c]) out.push(CP1252[c]);
+    else if (STAND_IN[ch] != null) for (const s of STAND_IN[ch]) out.push(s.charCodeAt(0));
+    else if (c === 10 || c === 13) out.push(32);
+    else if (c >= 32) {
+      const plain = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '');   // an accented letter outside Latin-1 loses its accent
+      const p = plain.codePointAt(0);
+      out.push(plain.length === 1 && p >= 32 && p < 127 ? p : 63);   // otherwise "?"
+    }
+  }
+  return out;
+}
+
+const pdfString = (codes) => `(${codes.map((c) => (c === 40 || c === 41 || c === 92 ? `\\${String.fromCharCode(c)}` : c >= 32 && c < 127 ? String.fromCharCode(c) : `\\${c.toString(8).padStart(3, '0')}`)).join('')})`;
+const num = (n) => (Math.round(n * 100) / 100).toString();
+
+function textWidth(text, size, bold = false) {
+  const w = WIDTHS[bold ? 'F2' : 'F1'];
+  return (winAnsi(text).reduce((s, c) => s + (c >= 32 ? w[c - 32] : 0), 0) * size) / 1000;
+}
+
+// Breaks text into lines no wider than width. Line ends in the text start new lines; a word longer than a line is cut.
+function wrapText(text, width, size, bold = false) {
+  const lines = [];
+  for (const para of String(text ?? '').replace(/\r\n?/g, '\n').split('\n')) {
+    let line = '';
+    for (const word of para.split(/[ \t]+/)) {
+      if (!word) continue;
+      const tryLine = line ? `${line} ${word}` : word;
+      if (textWidth(tryLine, size, bold) <= width) { line = tryLine; continue; }
+      if (line) lines.push(line);
+      let rest = word;
+      while (textWidth(rest, size, bold) > width && rest.length > 1) {
+        // The longest start of the word that fits (at least one character), found by halving.
+        let lo = 1; let hi = rest.length - 1;
+        while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (textWidth(rest.slice(0, mid), size, bold) <= width) lo = mid; else hi = mid - 1; }
+        lines.push(rest.slice(0, lo));
+        rest = rest.slice(lo);
+      }
+      line = rest;
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
+// A document laid out top to bottom. y counts down from the top of the page; everything flows onto new pages.
+class PdfDoc {
+  constructor({ title = '', author = '', subject = '', createdAt = '', margins = {}, header = null, footer = null } = {}) {
+    this.info = { title, author, subject, createdAt };
+    this.m = { top: 54, bottom: 54, left: 50, right: 50, ...margins };
+    this.header = header; this.footer = footer;
+    this.pages = [];
+    this.width = PAGE.width - this.m.left - this.m.right;
+    this.newPage();
+  }
+
+  get left() { return this.m.left; }
+  get bottomY() { return PAGE.height - this.m.bottom; }
+
+  newPage() {
+    this.page = []; this.pages.push(this.page);
+    this.y = this.m.top;
+    if (this.header) this.header(this, this.pages.length);
+    this.contentTop = this.y;   // where the page's own content starts, below the header
+  }
+
+  // Room for h points, or a new page (unless this page is still empty: something taller than a page starts here).
+  ensure(h) { if (this.y + h > this.bottomY && this.y > this.contentTop + 1) this.newPage(); }
+  space(h) { this.y += h; }
+
+  // Low-level drawing. x and y are from the top-left; y is the text baseline.
+  drawText(str, x, y, { size = 10, bold = false, gray = 0 } = {}) {
+    if (!String(str ?? '').length) return;
+    this.page.push(`BT ${gray ? `${num(gray)} g ` : ''}/${bold ? 'F2' : 'F1'} ${num(size)} Tf 1 0 0 1 ${num(x)} ${num(PAGE.height - y)} Tm ${pdfString(winAnsi(str))} Tj ET${gray ? ' 0 g' : ''}`);
+  }
+  line(x1, y1, x2, y2, { width = 0.5, gray = 0 } = {}) {
+    this.page.push(`${gray ? `${num(gray)} G ` : ''}${num(width)} w ${num(x1)} ${num(PAGE.height - y1)} m ${num(x2)} ${num(PAGE.height - y2)} l S${gray ? ' 0 G' : ''}`);
+  }
+  rect(x, y, w, h, { fill = null, stroke = true, width = 0.5 } = {}) {
+    const box = `${num(x)} ${num(PAGE.height - y - h)} ${num(w)} ${num(h)} re`;
+    if (fill != null) this.page.push(`${num(fill)} g ${box} f 0 g`);
+    if (stroke) this.page.push(`${num(width)} w ${box} S`);
+  }
+  // A check box whose top-left corner is at x, y; ticked draws a cross.
+  box(x, y, size, ticked) {
+    this.rect(x, y, size, size, { width: 0.7 });
+    if (ticked) { const p = size * 0.2; this.line(x + p, y + p, x + size - p, y + size - p, { width: 1.1 }); this.line(x + p, y + size - p, x + size - p, y + p, { width: 1.1 }); }
+  }
+
+  // Flowing text: wrapped to the width, onto new pages as needed.
+  text(str, { size = 10, bold = false, gray = 0, indent = 0, after = 4, leading = 1.25 } = {}) {
+    const lh = size * leading;
+    for (const ln of wrapText(str, this.width - indent, size, bold)) {
+      this.ensure(lh);
+      this.y += lh;
+      this.drawText(ln, this.left + indent, this.y - lh * 0.22, { size, bold, gray });
+    }
+    this.y += after;
+  }
+
+  heading(str, { size = 12, before = 10, after = 4, rule = true } = {}) {
+    this.ensure(before + size * 1.3 + 30);   // keep a heading with what follows it
+    this.y += before;
+    this.text(str, { size, bold: true, after: rule ? 2 : after });
+    if (rule) { this.line(this.left, this.y, this.left + this.width, this.y, { width: 0.6, gray: 0.55 }); this.y += after + 2; }
+  }
+
+  // Label and value pairs, laid out in columns: [[label, value], ...].
+  fields(pairs, { columns = 2, size = 9.5, labelWidth = 92 } = {}) {
+    const colW = this.width / columns;
+    const lh = size * 1.3;
+    for (let i = 0; i < pairs.length; i += columns) {
+      const row = pairs.slice(i, i + columns);
+      const wrapped = row.map(([, v]) => wrapText(v == null || v === '' ? '-' : String(v), colW - labelWidth - 8, size));
+      const h = Math.max(...wrapped.map((w) => w.length)) * lh + 3;
+      this.ensure(h);
+      row.forEach(([label], j) => {
+        const x = this.left + j * colW;
+        this.drawText(label, x, this.y + lh * 0.78, { size: size - 0.5, bold: true, gray: 0.35 });
+        wrapped[j].forEach((ln, k) => this.drawText(ln, x + labelWidth, this.y + lh * (k + 0.78), { size }));
+      });
+      this.y += h;
+    }
+    this.y += 2;
+  }
+
+  // A check box with a label (and an optional note in gray after it).
+  check(label, ticked, { size = 10, indent = 0, note = '' } = {}) {
+    const lh = size * 1.45;
+    const bs = size * 0.85;
+    const x = this.left + indent;
+    const avail = this.width - indent - bs - 6;
+    const lines = wrapText(label + (note ? `  ${note}` : ''), avail, size);
+    this.ensure(lines.length * lh);
+    this.box(x, this.y + (lh - bs) / 2, bs, ticked);
+    lines.forEach((ln, k) => {
+      const y = this.y + lh * (k + 0.72);
+      if (k === 0 && note && ln.startsWith(label)) {
+        this.drawText(label, x + bs + 6, y, { size, bold: ticked });
+        this.drawText(ln.slice(label.length), x + bs + 6 + textWidth(label, size, ticked), y, { size: size - 1, gray: 0.35 });
+      } else this.drawText(ln, x + bs + 6, y, { size, bold: k === 0 && ticked && !note });
+    });
+    this.y += lines.length * lh;
+  }
+
+  // A table. columns: [{ title, width (a share of the line), align: 'left'|'center' }]. A cell is text, or
+  // { check: true|false } for a box, or { text, bold, gray }. The header row repeats on each new page.
+  table(columns, rows, { size = 9, pad = 3, zebra = true, headerFill = 0.88 } = {}) {
+    const total = columns.reduce((s, c) => s + (c.width || 1), 0);
+    const ws = columns.map((c) => ((c.width || 1) / total) * this.width);
+    const xs = ws.map((_, i) => this.left + ws.slice(0, i).reduce((s, w) => s + w, 0));
+    const lh = size * 1.25;
+    // A cell is a string or an object; a string's own properties (String.prototype.bold!) are never read.
+    const opt = (cell) => (cell && typeof cell === 'object' ? cell : {});
+    const cellLines = (cell, i, bold) => (cell && typeof cell === 'object' && 'check' in cell ? [''] : wrapText(cell && typeof cell === 'object' ? cell.text : cell ?? '', ws[i] - pad * 2, size, bold || !!opt(cell).bold));
+    const drawRow = (cells, { header = false, fill = null, lines = null, boxes = true } = {}) => {
+      lines ||= cells.map((c, i) => cellLines(c, i, header));
+      // A row taller than the room left on the page goes on in pieces, the header row repeated above each.
+      const fit = Math.floor((this.bottomY - this.y - pad * 2) / lh);
+      const most = Math.max(1, ...lines.map((l) => l.length));
+      if (!header && most > fit && fit >= 1 && most > 1) {
+        drawRow(cells, { fill, lines: lines.map((l) => l.slice(0, fit)), boxes });
+        this.newPage(); drawRow(head, { header: true, fill: headerFill });
+        return drawRow(cells, { fill, lines: lines.map((l) => l.slice(fit)), boxes: false });
+      }
+      const h = most * lh + pad * 2;
+      if (fill != null) this.rect(this.left, this.y, this.width, h, { fill, stroke: false });
+      cells.forEach((c, i) => {
+        if (c && typeof c === 'object' && 'check' in c) {
+          if (!boxes) return;
+          const bs = size * 0.95;
+          const bx = columns[i].align === 'left' ? xs[i] + pad : xs[i] + (ws[i] - bs) / 2;
+          this.box(bx, this.y + pad + (lh - bs) / 2, bs, !!c.check);
+          return;
+        }
+        lines[i].forEach((ln, k) => {
+          const w = textWidth(ln, size, header || !!opt(c).bold);
+          const x = columns[i].align === 'center' ? xs[i] + (ws[i] - w) / 2 : columns[i].align === 'right' ? xs[i] + ws[i] - pad - w : xs[i] + pad;
+          this.drawText(ln, x, this.y + pad + lh * (k + 0.75), { size, bold: header || !!opt(c).bold, gray: opt(c).gray || 0 });
+        });
+      });
+      this.line(this.left, this.y + h, this.left + this.width, this.y + h, { width: header ? 0.8 : 0.3, gray: header ? 0 : 0.6 });
+      this.y += h;
+      return h;
+    };
+    const head = columns.map((c) => c.title);
+    const headH = Math.max(...head.map((t, i) => wrapText(t, ws[i] - pad * 2, size, true).length)) * lh + pad * 2;
+    const rowH = (cells) => Math.max(1, ...cells.map((c, i) => cellLines(c, i, false).length)) * lh + pad * 2;
+    this.ensure(headH + (rows.length ? rowH(rows[0]) : 0));
+    drawRow(head, { header: true, fill: headerFill });
+    rows.forEach((cells, r) => {
+      // A row that fits on a fresh page moves there whole; a taller one starts here and goes on (drawRow splits it).
+      const h = rowH(cells);
+      if (this.y + h > this.bottomY && h <= this.bottomY - this.contentTop - headH) { this.newPage(); drawRow(head, { header: true, fill: headerFill }); }
+      drawRow(cells, { fill: zebra && r % 2 ? 0.965 : null });
+    });
+    this.y += 6;
+  }
+
+  // The finished file, as a string of ASCII characters.
+  toString() {
+    const n = this.pages.length;
+    if (this.footer && this.footedPages !== n) {   // footers once (the page count is known only now)
+      this.pages.forEach((p, i) => { this.page = p; this.footer(this, i + 1, n); });
+      this.footedPages = n;
+    }
+    const objs = [];
+    const add = (body) => { objs.push(body); return objs.length; };
+    const catalog = add('');   // filled in below
+    const pagesObj = add('');
+    const f1 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>');
+    const f2 = add('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>');
+    const kids = [];
+    for (const p of this.pages) {
+      const content = p.join('\n');
+      const c = add(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+      kids.push(add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 ${PAGE.width} ${PAGE.height}] /Resources << /Font << /F1 ${f1} 0 R /F2 ${f2} 0 R >> >> /Contents ${c} 0 R >>`));
+    }
+    objs[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R >>`;
+    objs[pagesObj - 1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] /Count ${kids.length} >>`;
+    const d = String(this.info.createdAt || '').replace(/[^0-9]/g, '').slice(0, 14);
+    const info = add(`<< /Title ${pdfString(winAnsi(this.info.title))} /Author ${pdfString(winAnsi(this.info.author))} /Subject ${pdfString(winAnsi(this.info.subject))} /Producer (MHL LIMS pilot)${d.length >= 8 ? ` /CreationDate (D:${d.padEnd(14, '0')})` : ''} >>`);
+    let out = '%PDF-1.4\n';
+    const offsets = [];
+    objs.forEach((body, i) => { offsets.push(out.length); out += `${i + 1} 0 obj\n${body}\nendobj\n`; });
+    const xref = out.length;
+    out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`;
+    out += `trailer\n<< /Size ${objs.length + 1} /Root ${catalog} 0 R /Info ${info} 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    return out;
+  }
+}
+
+// A file name safe for a download header and every operating system.
+const pdfFileName = (name) => `${String(name || 'document').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9 ._-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'document'}.pdf`;
+
+return { winAnsi, textWidth, wrapText, PdfDoc, pdfFileName };
+});
+
+__define('protocolpdf', function () {
+// The necropsy protocol as a PDF, to send to the investigator before the request is submitted. Laid out like Zaphod's
+// Study Report: the study (when there is one) with its groups, what is collected at necropsy (bloodwork with its tubes,
+// tail snip, cytology, biohazard disposal), the general instructions, the organ steps, the trim protocol's blocks, and
+// a box for the investigator to approve it or ask for changes. Pure: takes plain data, returns the PDF as a string.
+const { PdfDoc, pdfFileName, textWidth: textW } = __require('pdfwrite');
+const { collectionsOf, COLLECTIONS } = __require('protocols');
+const LAB = 'Molecular Histopathology Laboratory (MHL)';
+const LAB2 = 'Laboratory Animal Sciences Program, NCI at Frederick';
+const PERFUSION = { whole: 'Whole animal', lung: 'Lung', liver: 'Liver' };
+const SEX = { M: 'Male', F: 'Female', N: 'Both' };
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const longDate = (iso) => (/^\d{4}-\d{2}-\d{2}/.test(iso || '') ? `${Number(iso.slice(8, 10))} ${MONTHS[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}` : '');
+const yesNo = (v) => ({ check: !!v });
+// Text cut to a width, ending in an ellipsis when it was too long.
+function fitText(t, width, size, bold = false) {
+  if (textW(t, size, bold) <= width) return t;
+  let s = t;
+  while (s.length > 1 && textW(`${s}…`, size, bold) > width) s = s.slice(0, -1);
+  return `${s.trimEnd()}…`;
+}
+
+// nec: the necropsy protocol; trim: the trim protocol or null; study: { zap, title, piName, inst, acuc, groups } or null;
+// requests: request numbers; madeAt: ISO date-time; madeBy: initials.
+function necropsyProtocolPdf({ nec, trim = null, study = null, requests = [], madeAt = '', madeBy = '' }) {
+  const status = nec.obsolete ? 'Obsolete' : nec.approved ? `Approved${nec.dateApproved ? ` ${longDate(nec.dateApproved)}` : ''}` : 'Draft, not yet approved';
+  const title = study ? `${study.zap}: ${study.title}` : nec.name;
+  const doc = new PdfDoc({
+    title: `Necropsy protocol: ${title}`, author: LAB, subject: 'Necropsy protocol for investigator review', createdAt: madeAt,
+    margins: { top: 50, bottom: 50, left: 50, right: 50 },
+    header: (d, page) => {
+      d.drawText(LAB, d.left, d.y + 11, { size: 10.5, bold: true });
+      d.drawText(LAB2, d.left, d.y + 23, { size: 8, gray: 0.35 });
+      const right = 'Necropsy protocol';
+      const w = d.width;
+      d.drawText(right, d.left + w - textW(right, 13, true), d.y + 12, { size: 13, bold: true });
+      d.drawText(status, d.left + w - textW(status, 8.5), d.y + 24, { size: 8.5, gray: nec.approved && !nec.obsolete ? 0.35 : 0, bold: !nec.approved || nec.obsolete });
+      d.line(d.left, d.y + 31, d.left + w, d.y + 31, { width: 0.8 });
+      d.y += 40;
+      if (page > 1) { d.drawText(fitText(title, d.width, 8.5), d.left, d.y + 2, { size: 8.5, gray: 0.35 }); d.y += 10; }
+    },
+    footer: (d, page, pages) => {
+      const y = 792 - 30;
+      d.line(d.left, y - 10, d.left + d.width, y - 10, { width: 0.4, gray: 0.6 });
+      const right = `Page ${page} of ${pages}${madeAt ? `  ·  Made ${longDate(madeAt)}${madeBy ? ` by ${madeBy}` : ''}` : ''}`;
+      d.drawText(fitText(`${nec.name}${trim ? ` / trim: ${trim.name}` : ''}`, d.width - textW(right, 7.5) - 14, 7.5), d.left, y, { size: 7.5, gray: 0.4 });
+      d.drawText(right, d.left + d.width - textW(right, 7.5), y, { size: 7.5, gray: 0.4 });
+    },
+  });
+
+  doc.text(title, { size: 15, bold: true, after: 6 });
+  if (study) {
+    doc.fields([
+      ['ZAP number', study.zap], ['Investigator', [study.piName, study.inst].filter(Boolean).join(', ')],
+      ['ACUC protocol', study.acuc], ['Requests', requests.join(', ')],
+      ['Necropsy protocol', nec.name], ['Trim protocol', trim ? trim.name : 'None'],
+    ]);
+    if (study.groups?.length) {
+      doc.heading('Groups', { size: 11 });
+      doc.table([{ title: 'Group', width: 0.8 }, { title: 'Name', width: 2 }, { title: 'Sex', width: 0.6, align: 'center' }, { title: 'Treatment', width: 3.2 }],
+        study.groups.map((g) => [g.code, g.name || '', g.sex || '', g.treatment || '']));
+    }
+  } else {
+    doc.fields([['Necropsy protocol', `${nec.name} (#${nec.id})`], ['Trim protocol', trim ? trim.name : 'None'], ['Description', nec.description || '']], { columns: 1, labelWidth: 110 });
+  }
+
+  // What is done to every animal, beyond the organ list.
+  const c = collectionsOf(nec.collections);
+  doc.heading('Collected at necropsy', { size: 11 });
+  doc.text('A crossed box means it is done for every animal on this protocol. The tube named is the one MHL uses.', { size: 8.5, gray: 0.35, after: 4 });
+  doc.check('Weigh the animal', !!nec.weighAnimal);
+  doc.check('Perfusion', !!nec.perfusion, { note: nec.perfusion ? PERFUSION[nec.perfusion] || nec.perfusion : '' });
+  doc.space(3);
+  doc.text('Bloodwork', { size: 10, bold: true, after: 1 });
+  for (const x of COLLECTIONS.filter((k) => k.group === 'blood')) {
+    const label = x.key === 'otherBlood' ? `Other${c.otherBloodTest ? `: ${c.otherBloodTest}` : ''}` : x.label;
+    const tube = c[x.tube];
+    doc.check(label, c[x.key], { indent: 12, note: tube ? `Tube: ${tube}` : x.key === 'otherBlood' ? 'Tube: ____________' : '' });
+  }
+  doc.space(3);
+  for (const x of COLLECTIONS.filter((k) => k.group === 'other')) doc.check(x.label, c[x.key]);
+
+  if (nec.instructions) {
+    doc.heading('General instructions', { size: 11 });
+    doc.text(nec.instructions, { size: 9.5 });
+  }
+
+  doc.heading(`Necropsy steps: ${nec.name}`, { size: 11 });
+  const steps = (nec.steps || []).slice().sort((a, b) => a.seq - b.seq);
+  if (steps.length) {
+    doc.table([{ title: '#', width: 0.35, align: 'right' }, { title: 'Organ', width: 1.6 }, { title: 'Fixative', width: 1.05 }, { title: 'Freeze', width: 1.1 },
+      { title: 'Weigh', width: 0.6, align: 'center' }, { title: 'Measure', width: 0.8, align: 'center' }, { title: 'Description', width: 2.85 }],
+    steps.map((st, i) => [String(i + 1), st.organ, st.fixative || '', st.freeze || '', yesNo(st.weigh), yesNo(st.measure), st.description || '']));
+  } else doc.text('No organs listed yet.', { size: 9.5, gray: 0.35 });
+
+  if (trim) {
+    doc.heading(`Trim protocol: ${trim.name}`, { size: 11 });
+    if (trim.instructions) doc.text(trim.instructions, { size: 9.5 });
+    const organs = (trim.organs || []).slice().sort((a, b) => String(a.block).localeCompare(String(b.block), 'en', { numeric: true }));
+    if (organs.length) {
+      doc.table([{ title: 'Block', width: 0.6 }, { title: 'Organ', width: 1.8 }, { title: 'Sex', width: 0.6, align: 'center' }, { title: 'Description', width: 4 }],
+        organs.map((o) => [o.block, o.organ, SEX[o.sex] || 'Both', o.description || '']));
+    } else doc.text('No blocks listed yet.', { size: 9.5, gray: 0.35 });
+  }
+
+  // For the investigator to send back.
+  doc.ensure(220);   // the whole box on one page
+  doc.heading('Investigator review', { size: 11 });
+  doc.text('Please check this protocol and return it to MHL before submitting the request.', { size: 9.5, after: 4 });
+  doc.check('Approved as written', false);
+  doc.check('Changes needed (describe below)', false);
+  doc.space(6);
+  for (let i = 0; i < 3; i++) { doc.space(18); doc.line(doc.left, doc.y, doc.left + doc.width, doc.y, { width: 0.4, gray: 0.5 }); }
+  doc.space(24);
+  const third = doc.width / 3;
+  ['Name', 'Signature', 'Date'].forEach((label, i) => {
+    const x = doc.left + i * third;
+    doc.line(x, doc.y, x + third - 14, doc.y, { width: 0.5 });
+    doc.drawText(label, x, doc.y + 10, { size: 8, gray: 0.35 });
+  });
+  doc.space(14);
+
+  return { name: pdfFileName(study ? `${study.zap} necropsy protocol` : `Necropsy protocol ${nec.name}`), type: 'application/pdf', content: doc.toString() };
+}
+
+return { LAB, LAB2, necropsyProtocolPdf };
+});
+
 __define('core', function () {
 // MHL LIMS pilot: application core.
 //
@@ -5427,6 +5954,7 @@ const TERM = __require('terminology');
 const PROT = __require('protocols');
 const BW = __require('bloodwork');
 const WSIX = __require('wsi');
+const { necropsyProtocolPdf } = __require('protocolpdf');
 const ESTX = __require('estimates');
 const MAIL = __require('estimatemail');
 const XEN = __require('xenium');
@@ -5449,7 +5977,7 @@ function addDays(iso, days) {
 
 function emptyState(today) {
   return {
-    version: 12,
+    version: 13,
     createdOn: today,
     settings: { initials: '', pricingFrom: '2026-01-01', instrumentFolders: { chemistry: '', hematology: '' } },
     counters: {},
@@ -5460,7 +5988,7 @@ function emptyState(today) {
     library: { ...TERM.starterLibrary(), lists: structuredClone(DICTIONARIES) }, sendCt: null,
     protocols: PROT.starterProtocols(),
     bloodwork: { runs: [], results: [], cytology: [], ranges: {} },
-    wsi: newWsi(),
+    wsi: newWsi(today),
     estimates: [],
     xenium: { runs: [] },
     outside: newOutside(),
@@ -5472,7 +6000,45 @@ function emptyState(today) {
 // Data imported from outside IHC sources: the HPA download files and the Antibody Registry rows that match the catalog.
 const newOutside = () => ({ hpa: { version: '', summary: null, tissue: null, genes: {}, tissueByGene: {} }, registry: { import: null, rows: [] } });
 
-const newWsi = () => ({ scanners: WSIX.SCANNERS.map((s) => ({ ...s, status: 'Available', folder: '', serials: [], notes: '' })), images: [], runs: [] });
+// The AT2 saves to P:\Static and names each file with its own 8-digit image number (17244495.svs), so its file names
+// are never read as MHL numbers; the other scanners' names may hold the slide ID until their files show otherwise.
+// P:\Static holds years of scans, so the AT2 starts reading from the day the LIMS is set up (change it under Scanners).
+const newWsi = (today = '') => ({ scanners: WSIX.SCANNERS.map((s) => ({ ...s, status: 'Available', folder: s.id === 'AT2' ? 'P:\\Static' : '', serials: [], notes: '',
+  fileNames: s.id === 'AT2' ? 'number' : 'slide', since: s.id === 'AT2' ? today : '' })), images: [], runs: [] });
+
+// Data saved before version 13: necropsy protocols get collections (bloodwork with its tubes, tail snip, cytology,
+// biohazard disposal), none ticked. MHL request numbers lose the "HP" in front (HP260097 becomes 260097) and MHL numbers
+// the letter after the digits (26000305A becomes 26000305), as the lab writes them; a number is left as it was if the
+// shorter one is already taken. Records link to each other by id, so only the numbers shown change; billing extracts
+// already written keep the numbers they were written with. Searching for a number in the old form still finds it.
+function upgradeToV13(state, now = null) {
+  if (state.version >= 13) return false;
+  for (const p of state.protocols?.necropsy || []) p.collections = PROT.collectionsOf(p.collections);
+  const renamed = { requests: 0, subjects: 0, kept: [] };
+  const reqNumbers = new Set((state.requests || []).map((r) => r.number));
+  for (const r of state.requests || []) {
+    const m = r.lab === 'HP' && String(r.number).match(/^HP(\d{6,}[A-Z]?)$/);
+    if (!m) continue;
+    if (reqNumbers.has(m[1])) { renamed.kept.push(r.number); continue; }
+    reqNumbers.delete(r.number); reqNumbers.add(m[1]); r.number = m[1]; renamed.requests++;
+  }
+  const phls = new Set((state.subjects || []).map((x) => x.phl));
+  for (const x of state.subjects || []) {
+    const m = String(x.phl).match(/^(\d{8})A$/);
+    if (!m) continue;
+    if (phls.has(m[1])) { renamed.kept.push(x.phl); continue; }
+    phls.delete(x.phl); phls.add(m[1]); x.phl = m[1]; renamed.subjects++;
+  }
+  if (renamed.requests || renamed.subjects) {
+    const ids = (state.audit || []).map((a) => a.id).filter(Number.isFinite);
+    state.audit ||= [];
+    state.audit.push({ id: Math.max(0, ...ids, state.counters?.id || 0) + 1, at: now ? now() : '', by: 'UPGRADE', action: 'NUMBERS_SHORTENED', entity: 'system', entityId: 0,
+      detail: `${renamed.requests} request numbers without "HP" and ${renamed.subjects} MHL numbers without the letter${renamed.kept.length ? `; kept as they were because the shorter number was taken: ${renamed.kept.slice(0, 20).join(', ')}` : ''}` });
+    if (state.counters) state.counters.id = Math.max(state.counters.id || 0, state.audit.at(-1).id);
+  }
+  state.version = 13;
+  return true;
+}
 
 // Data saved before version 12: whole-slide images are imported, not registered and reviewed. The review step (pass,
 // or send for rescanning) is gone, so every image on an MHL number is simply MATCHED; scan charges already created by
@@ -5702,6 +6268,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   if (upgradeToV10(state, () => clock.now())) commit();
   if (upgradeToV11(state)) commit();
   if (upgradeToV12(state, () => clock.now())) commit();
+  if (upgradeToV13(state, () => clock.now())) commit();
 
   function audit(action, entity, entityId, detail = '', who = null) {
     state.audit.push({ id: nextId(), at: clock.now(), by: who || by(), action, entity, entityId, detail });
@@ -5874,16 +6441,22 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const t = raw.toUpperCase().replace(/^NAS\s*#?\s*/, '').replace(/^ZAP\s+/, 'ZAP');
     if (t.length < 2) return { hits: [], assays: { count: 0, top: [] } };
     const hits = [];
+    // Numbers as they were written before December 2026: HP260097 is now 260097, and 26000404A is now 26000404.
+    const tReq = t.replace(/^HP(?=\d{2,})/, '');
+    const tPhl = /^\d{8}[A-Z]$/.test(t) ? t.slice(0, 8) : null;
+    // A request number is also the start of a hundred MHL numbers (260003 and 26000300 to 26000399): when the text is a
+    // request number, MHL numbers must match it whole.
+    const isRequestNumber = state.requests.some((r) => r.number === t || (r.lab === 'HP' && r.number === tReq));
     for (const r of state.requests) {
       const nas = nasOf(r); const study = studyOf(r);
       const order = r.webRequestId ? state.ihcRequests.find((w) => w.id === r.webRequestId) : null;
       let matched = null;
-      if (r.number.startsWith(t)) matched = `Request ${r.number}`;
+      if (r.number.startsWith(t) || (r.lab === 'HP' && tReq !== t && r.number.startsWith(tReq))) matched = `Request ${r.number}`;
       else if (nas && nas.number.toUpperCase() === t) matched = `NAS# ${nas.number}`;
       else if (study && study.zap.toUpperCase() === t) matched = `ZAP# ${study.zap}`;
       else if (order && order.number.replace('-', '').startsWith(t.replace('-', ''))) matched = `IHC request ${order.number}`;
       else {
-        const s = state.subjects.find((x) => x.requestId === r.id && x.phl.startsWith(t));
+        const s = state.subjects.find((x) => x.requestId === r.id && ((isRequestNumber ? x.phl === t : x.phl.startsWith(t)) || (tPhl && x.phl === tPhl)));
         if (s) matched = `MHL# ${s.phl}`;
         else if (r.pi.last.toUpperCase().startsWith(t)) matched = `Investigator ${r.pi.last}`;
       }
@@ -6119,10 +6692,12 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   // Issues the request number and MHL numbers and accessions them, for New request (and, before version 10, IHC requests
   // accepted from the web form).
   // ---------- request numbers ----------
-  // Automatic: lab + two-digit year + counter (HP260103), skipping any number already used. By hand: a number such as a
-  // legacy PHL request ID (270333, 270333A). The Rpt080 billing extract identifies a request by its lab letter and the
-  // last five characters of its number, so those must not match another request of the same lab.
+  // Automatic: two-digit year + counter (260103), skipping any number already used; MHL (HP lab) numbers have no
+  // prefix, another lab's keep its code (PA260103). By hand: a number such as a legacy PHL request ID (270333, 270333A);
+  // "HP" typed in front of an MHL number is dropped. The Rpt080 billing extract identifies a request by its lab letter
+  // and the last five characters of its number, so those must not match another request of the same lab.
   const transIdOf = (lab, number) => R.transId(lab, number);
+  const typedRequestNumber = (lab, v) => { const n = text(v, 20).toUpperCase(); return R.UNPREFIXED_LABS.includes(lab) ? n.replace(new RegExp(`^${lab}(?=\\d{6,}[A-Z]?$)`), '') : n; };
   function requestNumberProblem(lab, number) {
     const n = String(number || '');
     // Letters and digits, optionally in parts joined by single hyphens; the last five (the billing trans ID) letters and digits only.
@@ -6150,7 +6725,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   }
   function checkRequestNumber({ query }) {
     const def = REQUEST_TYPES[text(query.type, 20)] || REQUEST_TYPES['NECRO-FULL'];
-    const number = text(query.number, 20).toUpperCase();
+    const number = typedRequestNumber(def.lab, query.number);
     const problem = requestNumberProblem(def.lab, number);
     return { number, ok: !problem, problem, transId: problem ? '' : transIdOf(def.lab, number) };
   }
@@ -6183,7 +6758,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const today = clock.today();
     const lab = def.lab;
     const yy = today.slice(2, 4);
-    const manual = text(requestNumber, 20).toUpperCase();
+    const manual = typedRequestNumber(lab, requestNumber);
     if (manual) { const problem = requestNumberProblem(lab, manual); if (problem) fail(problem); }
     const number = manual || nextRequestNumber(lab, today, { take: true });
     const request = {
@@ -6665,7 +7240,9 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       organs: protocol.organs.map((o) => ({ organ: o.organ, weigh: o.weigh, weight: null, block: o.block === '' ? null : (/^\d+$/.test(o.block) ? Number(o.block) : o.block),
         notCollected: false, findings: [], fixative: o.fixative || '', freeze: o.freeze || '', measure: !!o.measure, instructions: o.description || '' })),
       observations: '', perfusion: protocol.perfusion || '',
-      extras: Object.fromEntries(NECROPSY_EXTRAS.map((e) => [e.key, e.kind === 'count' ? 0 : false])),
+      // The protocol's collections tick the matching charges: blood taken (CBC, chemistry, other) and biohazard disposal.
+      extras: Object.fromEntries(NECROPSY_EXTRAS.map((e) => [e.key, e.kind === 'count' ? 0
+        : (e.key === 'bloodCollection' && PROT.takesBlood(protocol.collections)) || (e.key === 'biohazard' && !!protocol.collections?.biohazard)])),
       approvedBy: null, approvedAt: null, chargeIds: [], history: [],
     };
   }
@@ -7764,7 +8341,8 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   function blockMatch(blockNo, excludeRequestId = null) {
     const b = String(blockNo || '').toUpperCase().replace(/\s+/g, '');
     if (b.length < 6) return null;
-    return state.subjects.find((x) => x.requestId !== excludeRequestId && (x.phl === b || x.phl.slice(0, 8) === b)) || null;
+    const digits = (b.match(/^(\d{8})[A-Z]$/) || [])[1];
+    return state.subjects.find((x) => x.requestId !== excludeRequestId && (x.phl === b || x.phl.slice(0, 8) === b || (digits && x.phl === digits))) || null;
   }
 
   function ihcDetail({ params }) {
@@ -8126,7 +8704,10 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   function protocolDetail({ params }) {
     const [kind, id] = params;
     const p = getProtocol(kind, id);
-    return { kind, protocol: p, problems: PROT.protocolProblems(p, kind), studies: studiesUsing(kind, p).map((st) => ({ id: st.id, zap: st.zap, title: st.title })),
+    return { kind, protocol: kind === 'necropsy' ? { ...p, collections: PROT.collectionsOf(p.collections) } : p, problems: PROT.protocolProblems(p, kind),
+      studies: studiesUsing(kind, p).map((st) => ({ id: st.id, zap: st.zap, title: st.title })),
+      trimProtocols: kind === 'necropsy' ? state.protocols.trim.filter((t) => !t.obsolete).map((t) => ({ id: t.id, name: t.name })) : [],
+      suggestedTrimId: kind === 'necropsy' ? suggestedTrim(p)?.id ?? null : null,
       organs: state.library.organs.filter((o) => o.active !== false).map((o) => ({ name: o.name, sex: o.sex })),
       history: state.audit.filter((x) => x.entity === `protocol-${kind}` && x.entityId === p.id).slice(-30).reverse() };
   }
@@ -8140,6 +8721,31 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       weigh: !!st.weigh, measure: !!st.measure, description: text(st.description, 300) })).filter((st) => st.organ).map((st, i) => ({ seq: i + 1, ...st })) };
   }
 
+  // The necropsy protocol as a PDF for the investigator: on its own (with a trim protocol chosen on the page, or the one
+  // of the same name), or a study's, with the study's groups and both its protocols.
+  function protocolPdf({ params, query }) {
+    const nec = getProtocol('necropsy', params[0]);
+    const want = text(query.trim, 10);
+    const trim = want === 'none' ? null : want ? getProtocol('trim', want) : suggestedTrim(nec);
+    return { __file: necropsyProtocolPdf({ nec, trim, madeAt: clock.now(), madeBy: by() }) };
+  }
+  function studyProtocolPdf({ params }) {
+    const s = getStudy(params[0]);
+    const nec = necProtocol(s.necropsyProtocolId) || firstUsable(state.protocols.necropsy);
+    if (!nec) fail('This study has no necropsy protocol.');
+    const trim = s.trimProtocolId != null ? trimProtocol(s.trimProtocolId) : null;
+    const requests = state.requests.filter((r) => r.studyId === s.id).map((r) => r.number);
+    return { __file: necropsyProtocolPdf({ nec, trim, requests, madeAt: clock.now(), madeBy: by(),
+      study: { zap: s.zap, title: s.title, piName: piName(s.pi), inst: s.pi?.inst || '', acuc: s.acuc, groups: s.groups || [] } }) };
+  }
+  // The trim protocol to print with a necropsy protocol: the one with the same name, else the one its studies use.
+  function suggestedTrim(nec) {
+    const same = state.protocols.trim.find((t) => !t.obsolete && t.name.toLowerCase() === nec.name.toLowerCase());
+    if (same) return same;
+    const used = studiesUsing('necropsy', nec).map((st) => trimProtocol(st.trimProtocolId)).filter((t) => t && !t.obsolete);
+    return used[0] || null;
+  }
+
   function createProtocol({ params, body }) {
     const kind = params[0];
     const copy = body.copyFrom ? getProtocol(kind, body.copyFrom) : null;
@@ -8151,7 +8757,8 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       id: nextProtocolId(kind), name, description: text(body.description ?? copy?.description, 500), date: clock.today(), approved: false, obsolete: false,
       approvedBy: '', dateApproved: '', instructions: text(body.instructions ?? copy?.instructions, 2000), source: 'pilot', zaphodId: null,
       ...(kind === 'necropsy' ? { weighAnimal: body.weighAnimal == null ? (copy ? copy.weighAnimal : true) : !!body.weighAnimal,
-        perfusion: ['', 'whole', 'lung', 'liver'].includes(body.perfusion) ? body.perfusion : (copy?.perfusion || '') } : {}),
+        perfusion: ['', 'whole', 'lung', 'liver'].includes(body.perfusion) ? body.perfusion : (copy?.perfusion || ''),
+        collections: PROT.collectionsOf(body.collections ?? copy?.collections) } : {}),
       ...rows,
     };
     protoList(kind).push(p);
@@ -8172,6 +8779,8 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     if (kind === 'necropsy') {
       if (body.weighAnimal != null) p.weighAnimal = !!body.weighAnimal;
       if (body.perfusion != null && ['', 'whole', 'lung', 'liver'].includes(body.perfusion)) p.perfusion = body.perfusion;
+      // Fields left out of the body keep what was saved.
+      if (body.collections != null) p.collections = PROT.collectionsOf({ ...PROT.collectionsOf(p.collections), ...body.collections });
     }
     if (body.steps || body.organs) Object.assign(p, protocolRows(kind, body));
     const wasApproved = p.approved;
@@ -8241,7 +8850,9 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     for (const kind of ['necropsy', 'trim']) {
       for (const p of parsed[kind]) {
         const existing = match(kind, p);
-        const fields = { ...p, source, approvedBy: p.approvedBy || '', dateApproved: p.dateApproved || '' };
+        // Zaphod has no collections: a protocol replaced by an import keeps the boxes ticked in the LIMS.
+        const fields = { ...p, source, approvedBy: p.approvedBy || '', dateApproved: p.dateApproved || '',
+          ...(kind === 'necropsy' ? { collections: PROT.collectionsOf(existing?.collections ?? p.collections) } : {}) };
         if (existing) { Object.assign(existing, fields, { id: existing.id }); idMap[kind].set(p.zaphodId, existing.id); }
         else { const np = { id: nextProtocolId(kind), ...fields }; protoList(kind).push(np); idMap[kind].set(p.zaphodId, np.id); }
         ensureOrgans((kind === 'trim' ? p.organs : p.steps).map((r) => r.organ), source);
@@ -8314,6 +8925,9 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     if (n.length < 6) return null;
     const exact = state.subjects.find((s) => s.phl === n);
     if (exact) return exact;
+    // A label from before December 2026 has a letter after the eight digits (26000404A); the number is now 26000404.
+    const digits = (n.match(/^(\d{8})[A-Z]$/) || [])[1];
+    if (digits) { const d = state.subjects.find((s) => s.phl === digits); if (d) return d; }
     const loose = state.subjects.filter((s) => s.phl.slice(0, 8) === n);
     return loose.length === 1 ? loose[0] : null;
   }
@@ -9385,6 +9999,10 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   const getScanner = (id) => WSI().scanners.find((x) => x.id === id) || null;
   const scannerName = (id) => getScanner(id)?.name || id;
   const SCANNER_STATUS = ['Available', 'In use', 'Maintenance', 'Out of service'];
+  const FILE_NAMES = ['slide', 'number'];
+  // Scanners saved before these settings existed get the defaults (the AT2's names are image numbers).
+  const fileNamesOf = (s) => (FILE_NAMES.includes(s?.fileNames) ? s.fileNames : s?.id === 'AT2' ? 'number' : 'slide');
+  const sinceOf = (s) => (isDate(s?.since) ? s.since : '');
   const SCAN_CODES = ['HP001006', 'HP001007', 'HP001009'];
   const liveImages = () => WSI().images.filter((x) => x.status !== 'REMOVED');
   const imagesOfSubject = (subjectId) => WSI().images.filter((x) => x.subjectId === subjectId && x.status === 'MATCHED');
@@ -9395,7 +10013,8 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const req = subject ? requestOf(subject) : null;
     return { id: x.id, fileName: x.fileName, path: x.path, format: x.format, scannerId: x.scannerId, scannerName: scannerName(x.scannerId), scannerStated: x.scannerStated,
       subjectId: subject?.id || null, phl: subject?.phl || null, label: subject?.label || '', requestId: req?.id || null, requestNumber: req?.number || null,
-      zap: req ? studyOf(req)?.zap || null : null, block: x.block, slide: x.slide, stain: x.stain, mag: x.mag, channels: x.channels.length, barcode: x.barcode,
+      zap: req ? studyOf(req)?.zap || null : null, block: x.block, slide: x.slide, stain: x.stain, tissue: x.tissue || '', imageNumber: x.imageNumber || '',
+      mag: x.mag, channels: x.channels.length, barcode: x.barcode,
       scannedOn: x.scannedOn, scannedAt: x.scannedAt, status: x.status, idText: x.idText, idFrom: x.idFrom, sizeBytes: x.sizeBytes, link: x.link || '',
       scanCode: WSIX.scanCharge(x.scannerId, x).code };
   }
@@ -9427,7 +10046,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   function wsiHome() {
     const live = liveImages();
     return {
-      scanners: WSI().scanners.map((s) => ({ ...s, images: live.filter((x) => x.scannerId === s.id).length,
+      scanners: WSI().scanners.map((s) => ({ ...s, fileNames: fileNamesOf(s), since: sinceOf(s), images: live.filter((x) => x.scannerId === s.id).length,
         lastScan: live.filter((x) => x.scannerId === s.id).map(scanStamp).sort().at(-1) || '' })),
       queue: scanQueue(),
       images: live.filter((x) => x.status === 'MATCHED').sort(newestFirst).slice(0, 1000).map(imageSummary),
@@ -9442,7 +10061,11 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
 
   // Files already imported (or removed from the LIMS), so a folder can be read again without re-reading every header
   // and a removed record does not come back.
-  function wsiKnown() { return { keys: WSI().images.map((x) => x.fileKey) }; }
+  // nameKeys: the same file reached by another route (a browser folder, then the server's P:\Static) is known by name
+  // and size; an .afi (a few lines of XML) only by its path.
+  function wsiKnown() {
+    return { keys: WSI().images.map((x) => x.fileKey), nameKeys: WSI().images.filter((x) => x.sizeBytes && x.format !== 'AFI').map((x) => `${x.fileName.toLowerCase()}|${x.sizeBytes}`) };
+  }
 
   function importImages({ body }) {
     const files = Array.isArray(body.files) ? body.files.slice(0, 2000) : [];
@@ -9474,20 +10097,43 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       const stated = f.modelStated ? getScanner(f.model) : null;
       const scanner = bySerial || stated || chosen || getScanner(f.model) || getScanner('AT2');
       const conflict = chosen && scanner.id !== chosen.id ? `Read from the ${chosen.name} folder or choice, but the file says ${scanner.name}.` : '';
-      const info = { fileName, barcode: text(f.barcode, 80), slideId: text(f.slideId, 80), internalName: text(f.internalName, 120) };
+      // A label barcode holds about twenty fields, so it is kept whole.
+      const info = { fileName, barcode: text(f.barcode, 400), slideId: text(f.slideId, 80), internalName: text(f.internalName, 120) };
       const phlOf = (id) => subjectByPhl(id.hasLetter ? id.phl : id.digits);
-      const id = WSIX.slideIdOf(info, phlOf);
+      // Image-number file names: the scanner's setting, or (when the file does not say which scanner it is) the setting
+      // of the model it looks like, so choosing another scanner on the page does not let an AT2 number through. A plain
+      // TIFF exported by hand is not a scanner's own file.
+      const guessed = f.modelStated ? null : getScanner(f.model);
+      const numberNames = f.format !== 'TIFF' && (fileNamesOf(scanner) === 'number' || (guessed && fileNamesOf(guessed) === 'number'));
+      const id = WSIX.slideIdOf(info, phlOf, { numberNames });
       const subject = id ? phlOf(id) : null;
+      const label = WSIX.parseLabelBarcode(info.barcode);
+      const labelMatched = !!(subject && id?.from === 'slide label barcode');
+      const notes = [];
+      if (!subject && numberNames && !info.barcode && !info.slideId) notes.push(`The ${scanner.name} names its files with its own image numbers, so the slide can only be found from a barcode in the file, and this file has none. Assign it by hand.`);
+      if (label) {
+        for (const p of label.problems) notes.push(`Slide label: ${p}.`);
+        if (!label.phl) notes.push('The slide label barcode has no GUID (MHL number).');
+        else if (!labelMatched) notes.push(`The slide label names ${label.phl}, which is not an MHL number in the LIMS (or matches more than one)${subject ? `; the image was matched from the ${id.from} instead` : ''}.`);
+      }
+      // PHL.exe request numbers (270333, 270333A) are compared only with requests numbered the same way.
+      if (labelMatched && label.requestNumber) {
+        const legacy = (v) => (String(v || '').toUpperCase().match(/^(\d{6})[A-Z]?$/) || [])[1];
+        const onLabel = legacy(label.requestNumber); const onRequest = legacy(requestOf(subject).number);
+        if (onLabel && onRequest && onLabel !== '000000' && onLabel !== onRequest) notes.push(`The slide label says request ${label.requestNumber}, but ${subject.phl} is on request ${requestOf(subject).number}.`);
+      }
       const x = {
         id: nextId(), runId: run.id, scannerId: scanner.id, scannerStated: !!(bySerial || stated || chosen),
         format: ['SVS', 'AFI', 'QPTIFF', 'TIFF'].includes(f.format) ? f.format : 'TIFF', fileName, path, sizeBytes, fileKey, ...info,
         idFrom: id?.from || '', idText: text(id?.text, 120), subjectId: subject?.id ?? null, block: text(id?.block, 6), slide: text(id?.slide, 6), stain: text(id?.stain, 40),
+        labelFields: label ? Object.fromEntries(Object.entries(WSIX.labelFacts(label)).map(([k, v]) => [k, Array.isArray(v) ? v.slice(0, 4).map((t) => text(t, 80)) : text(v, 80)])) : null,
+        tissue: labelMatched ? text(WSIX.labelTissue(label), 60) : '', imageNumber: numberNames ? WSIX.imageNumberOf(info) : '',
         mag: [5, 10, 20, 40, 60].includes(Number(f.mag)) ? Number(f.mag) : null, mpp: Number(f.mpp) > 0 && Number(f.mpp) < 10 ? Math.round(Number(f.mpp) * 10000) / 10000 : null,
         width: Number.isInteger(f.width) ? f.width : null, height: Number.isInteger(f.height) ? f.height : null,
         channels: (Array.isArray(f.channels) ? f.channels : []).slice(0, 20).map((c) => ({ name: text(c?.name, 60), biomarker: text(c?.biomarker, 60), exposure: text(c?.exposure, 20), file: text(c?.file, 200) })).filter((c) => c.name),
         scannedOn: isDate(f.scannedOn) ? f.scannedOn : '', scannedAt: /^\d{2}:\d{2}$/.test(f.scannedAt || '') ? f.scannedAt : '',
         serial, operator: text(f.operator, 60), hasLabel: !!f.hasLabel, hasMacro: !!f.hasMacro,
-        warnings: [...(Array.isArray(f.warnings) ? f.warnings : []).slice(0, 5).map((w) => text(w, 200)), ...(conflict ? [conflict] : [])], description: text(f.description, 1200),
+        warnings: [...(Array.isArray(f.warnings) ? f.warnings : []).slice(0, 5).map((w) => text(w, 200)), ...(conflict ? [conflict] : []), ...notes], description: text(f.description, 1200),
         status: subject ? 'MATCHED' : 'UNMATCHED', removed: null, chargeId: null, link: '',
         history: [{ at: clock.now(), by: by(), action: `Imported from ${run.label}` }],
       };
@@ -9625,9 +10271,11 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     if (body.folder != null) s.folder = text(body.folder, 400);
     if (body.serials != null) s.serials = (Array.isArray(body.serials) ? body.serials : String(body.serials).split(',')).map((x) => text(x, 60)).filter(Boolean).slice(0, 10);
     if (body.notes != null) s.notes = text(body.notes, 500);
-    audit('SCANNER_EDITED', 'wsi', 0, `${s.name}: ${s.status}${s.folder ? `, folder ${s.folder}` : ''}`);
+    if (body.fileNames != null) { if (!FILE_NAMES.includes(body.fileNames)) fail('Choose what the scanner\'s file names are.'); s.fileNames = body.fileNames; }
+    if (body.since != null) { const d = text(body.since, 10); if (d && !isDate(d)) fail('The date files are read from is not a valid date.'); s.since = d; }
+    audit('SCANNER_EDITED', 'wsi', 0, `${s.name}: ${s.status}${s.folder ? `, folder ${s.folder}` : ''}${fileNamesOf(s) === 'number' ? ', file names are image numbers' : ''}${s.since ? `, files from ${s.since}` : ''}`);
     commit();
-    return { scanner: s };
+    return { scanner: { ...s, fileNames: fileNamesOf(s), since: sinceOf(s) } };
   }
 
   // Scanning is done for these MHL numbers: they move on to the next work area.
@@ -9916,6 +10564,8 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     ['GET', /^\/api\/protocols$/, listProtocols],
     ['POST', /^\/api\/protocols\/import$/, importProtocols],
     ['GET', /^\/api\/protocols\/(necropsy|trim)\/(\d+)$/, protocolDetail],
+    ['GET', /^\/api\/protocols\/necropsy\/(\d+)\/pdf$/, protocolPdf],
+    ['GET', /^\/api\/studies\/(\d+)\/protocol\.pdf$/, studyProtocolPdf],
     ['PUT', /^\/api\/protocols\/(necropsy|trim)\/(\d+)$/, editProtocol],
     ['POST', /^\/api\/protocols\/(necropsy|trim)$/, createProtocol],
     ['POST', /^\/api\/protocols\/(necropsy|trim)\/(\d+)\/approve$/, setProtocolFlag('approve')],
@@ -10008,7 +10658,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   return { handle, state, findingText };
 }
 
-return { HttpError, addDays, emptyState, newOutside, upgradeToV12, upgradeToV11, upgradeToV10, upgradeToV9, upgradeToV8, upgradeToV7, upgradeToV6, upgradeToV5, upgradeToV4, loadAssays, createCore };
+return { HttpError, addDays, emptyState, newOutside, upgradeToV13, upgradeToV12, upgradeToV11, upgradeToV10, upgradeToV9, upgradeToV8, upgradeToV7, upgradeToV6, upgradeToV5, upgradeToV4, loadAssays, createCore };
 });
 
 __define('seed', function () {
@@ -10019,6 +10669,7 @@ __define('seed', function () {
 const { createCore, emptyState, addDays, loadAssays } = __require('core');
 const { REQUEST_TYPES } = __require('defs');
 const ESTX = __require('estimates');
+const PROT = __require('protocols');
 function mulberry32(seed) {
   let a = seed;
   return () => {
@@ -10364,23 +11015,33 @@ function seedState({ priceList, ihcCatalog = null, today }) {
     const SERIALS = { AT2: ['SS7201'], GT450: ['SS45001'], FL: ['FL1234'], PHENOHT: ['PHENO-HT-01'] };
     for (const s of state.wsi.scanners) s.serials = SERIALS[s.id] || [];
     const svs = (fileName, offset, time, { gt = false, barcode = '' } = {}) => ({
-      fileName, path: `S:\\Scans\\${gt ? 'GT450' : 'AT2'}\\${addDays(today, offset)}\\${fileName}`, format: 'SVS', model: gt ? 'GT450' : 'AT2', modelStated: gt,
+      fileName, path: gt ? `S:\\Scans\\GT450\\${addDays(today, offset)}\\${fileName}` : `P:\\Static\\${fileName}`, format: 'SVS', model: gt ? 'GT450' : 'AT2', modelStated: gt,
       sizeBytes: (gt ? 2_400_000_000 : 690_000_000) + fileName.length * 7919, scannedOn: addDays(today, offset), scannedAt: time, mag: gt ? 40 : 20, mpp: gt ? 0.263 : 0.499,
       width: gt ? 98304 : 46000, height: gt ? 61440 : 32914, serial: gt ? 'SS45001' : 'SS7201', barcode, internalName: fileName.replace(/\.svs$/, ''), hasLabel: true, hasMacro: true,
     });
     on(-3, 'JM');
-    call('POST', '/api/wsi/import', { source: 'folder', label: 'Aperio AT2 output folder', files: [svs('26000306A-B2-HE.svs', -3, '14:10'), svs('26000306A-B4-HE.svs', -3, '14:13'), svs('26000307A-B2-HE.svs', -3, '14:17')] });
+    // The AT2 names its files with its own 8-digit image numbers on P:\\Static; the slide is known from the label barcode
+    // in the file, laid out like the lab's barcode template (requester; request; study; GUID; external ID; group;
+    // treatment; group comment; block; slide; fixative; stain; four targets; species; tissue; tissue comment; mag).
+    const labelOf = (phl, block, tissue) => {
+      const sub = state.subjects.find((x) => x.phl === phl); const req = state.requests.find((r) => r.id === sub.requestId);
+      const study = state.studies.find((st) => st.id === req.studyId);
+      return ['FNLCR', req.number, study?.zap || '', phl.slice(0, 8), sub.label, sub.groupCode || '', '', '', block, '001', 'NBF 10', 'HE', '', '', '', '', 'Mouse', tissue, '', '20x', ''].join(';');
+    };
+    call('POST', '/api/wsi/import', { source: 'folder', label: 'Aperio AT2 output folder (P:\\Static)', files: [
+      svs('17244501.svs', -3, '14:10', { barcode: labelOf('26000306', '2', 'Lung') }), svs('17244502.svs', -3, '14:13', { barcode: labelOf('26000306', '4', 'Liver') }),
+      svs('17244503.svs', -3, '14:17', { barcode: labelOf('26000307', '2', 'Lung') })] });
     call('POST', '/api/wsi/import', { source: 'folder', label: 'Aperio GT 450 output folder',
-      files: [1, 2, 3].map((n) => svs(`26000325A-S0${n}.svs`, -3, `15:0${n * 2}`, { gt: true, barcode: `26000325A-S0${n}` })).concat([svs('Slide_0017.svs', -3, '15:09', { gt: true })]) });
+      files: [1, 2, 3].map((n) => svs(`26000325-S0${n}.svs`, -3, `15:0${n * 2}`, { gt: true, barcode: `26000325-S0${n}` })).concat([svs('Slide_0017.svs', -3, '15:09', { gt: true })]) });
     // Nothing is charged by importing: scan charges are entered on the request like any other charge (these requests
     // were charged their scans in one line each, as PHL.exe staff do), and each request's Slide images tab shows its
     // images by scan code beside those charges.
     on(-1, 'JM');
     const opal = [['DAPI', ''], ['Opal 480', 'CD8'], ['Opal 520', 'PD-L1'], ['Opal 570', 'CD68'], ['Opal 620', 'FoxP3'], ['Opal 690', 'PanCK'], ['Opal 780', 'Ki-67']];
     call('POST', '/api/wsi/import', { source: 'folder', label: 'PhenoImager HT output folder', files: [{
-      fileName: '26000312A_Scan1.qptiff', path: `S:\\Scans\\PhenoImagerHT\\${addDays(today, -1)}\\26000312A_Scan1.qptiff`, format: 'QPTIFF', model: 'PHENOHT', modelStated: true,
+      fileName: '26000312_Scan1.qptiff', path: `S:\\Scans\\PhenoImagerHT\\${addDays(today, -1)}\\26000312_Scan1.qptiff`, format: 'QPTIFF', model: 'PHENOHT', modelStated: true,
       sizeBytes: 31_800_000_000, scannedOn: addDays(today, -1), scannedAt: '11:42', mag: 20, mpp: 0.4972, width: 52440, height: 38612, serial: 'PHENO-HT-01',
-      barcode: '26000312A', slideId: '26000312A', channels: opal.map(([name, biomarker]) => ({ name, biomarker })),
+      barcode: '26000312', slideId: '26000312', channels: opal.map(([name, biomarker]) => ({ name, biomarker })),
     }] });
   }
 
@@ -10474,6 +11135,14 @@ function seedState({ priceList, ihcCatalog = null, today }) {
 
   // ---- Lab calendar: fictional staff birthdays and lab events around today ----
   on(0, 'BA'); call('POST', '/api/calendar/sample', {});
+
+  // ---- Collections on Brennan's protocol (Lung perfusion), so the boxes are seen ticked: blood for a CBC and
+  // chemistry, and a tail snip for genotyping. Set last, so the necropsies above keep their own charges; the protocol
+  // stays approved. The full necropsy is left with nothing ticked, as requests with no study fall back to it. ----
+  {
+    const lung = state.protocols.necropsy.find((p) => p.id === breStudy.necropsyProtocolId);
+    lung.collections = PROT.collectionsOf({ cbc: true, chemistry: true, tailSnip: true });
+  }
 
   state.settings.initials = '';
   return state;
@@ -11959,6 +12628,7 @@ return { renderIntake, renderCreatedPage };
 __define('necropsy', function () {
 // Necropsy: worklist, studies list, and Zaphod-style necropsy entry with approval that creates charges.
 const { $, $$, api, esc, money, fmtDate, fmtDateTime, getMeta, getPriceList, act, toast, pageTop, options, navigate, animalDetails } = __require('ui');
+const { collectionsText } = __require('protocols');
 async function renderWorklist(app) {
   const meta = await getMeta();
   const [{ requests }, { studies }] = await Promise.all([api('GET', '/api/necropsy/worklist'), api('GET', '/api/studies')]);
@@ -12052,6 +12722,7 @@ function draw(app, d, meta, pl) {
     ${s.notes ? `<p class="note info" style="margin-top:6px">From the investigator's animal list: ${esc(s.notes)}</p>` : ''}
     <p class="muted small">${esc(d.request.piName)}. Necropsy protocol: <a href="#/protocol/necropsy/${d.protocol.necropsyId}">${esc(d.protocol.name)}</a>${d.protocol.trimId ? `; trim protocol: <a href="#/protocol/trim/${d.protocol.trimId}">${esc(d.protocol.trimName)}</a>` : ''}.${d.study ? '' : ' This request has no study, so the standard protocol is used.'}</p>
     ${d.protocol.instructions ? `<p class="note info small">${esc(d.protocol.instructions)}</p>` : ''}
+    ${collectionsText(d.protocol.collections) ? `<p class="note info small"><strong>Also collect:</strong> ${esc(collectionsText(d.protocol.collections))}</p>` : ''}
     ${approved ? `<div class="locked">Approved by ${esc(n.approvedBy)} on ${fmtDateTime(n.approvedAt)}. ${d.charges.length ? `It created ${d.charges.length} charges: ${d.charges.map((c) => `${esc(c.code)} ${esc(c.codeDescription)} (${c.status.toLowerCase()})`).join('; ')}.` : 'No charges were created.'}
       <div class="actions" style="margin-top:10px"><a class="btn" href="#/report/${s.id}/necropsy">Necropsy report</a>${d.request.areas?.includes('PATHO') ? `<a class="btn quiet" href="#/pathology/${s.id}">Pathology</a>` : ''}<button class="btn quiet" type="button" id="unapprove">Unapprove to correct</button></div></div>` : ''}
 
@@ -12229,6 +12900,7 @@ const { $, $$, api, esc, fmtDate, getMeta, areaName, act, pageTop, options, down
 const { pathologySummaryHtml, wireSummary } = __require('reports');
 const { studyBloodworkHtml, wireStudyBloodwork } = __require('bloodviews');
 const { PALETTE, fmt, dotPlot } = __require('charts');
+const { collectionsText } = __require('protocols');
 async function renderStudy(app, id, view) {
   const [d, meta, path, blood] = await Promise.all([api('GET', `/api/studies/${id}`), getMeta(), api('GET', `/api/studies/${id}/pathology`), api('GET', `/api/studies/${id}/bloodwork`)]);
   const signed = path.cases.filter((c) => c.status === 'SIGNED').length;
@@ -12242,7 +12914,9 @@ async function renderStudy(app, id, view) {
     <div class="facts"><span>${esc(s.piName || 'No investigator recorded')}</span><span>ACUC <b>${esc(s.acuc || 'not recorded')}</b></span><span>${esc(s.protocolName)}</span>
       <span>${necropsied} of ${d.animals.length} animals necropsied</span><span>${signed} pathology reports signed out</span>
       ${d.requests.map((r) => `<a href="#/request/${r.id}">${esc(r.number)}</a>`).join(' ')}</div>
-    <div class="actions"><a class="btn" href="#/studyreport/${s.id}/necropsy">Study necropsy report</a><a class="btn" href="#/studyreport/${s.id}/pathology">Study pathology report</a></div>
+    <div class="actions"><a class="btn" href="#/studyreport/${s.id}/necropsy">Study necropsy report</a><a class="btn" href="#/studyreport/${s.id}/pathology">Study pathology report</a>
+      <button class="btn quiet" type="button" id="protopdf" title="The study, its groups and its necropsy and trim protocols, for the investigator to check">Necropsy protocol (PDF)</button></div>
+    ${collectionsText(d.protocol.collections) ? `<p class="small">Collected at necropsy: ${esc(collectionsText(d.protocol.collections))}</p>` : ''}
 
     <div class="split section">
       <div>
@@ -12316,6 +12990,7 @@ async function renderStudy(app, id, view) {
   if (view === 'bloodwork') $('#bloodsum')?.scrollIntoView();
   $$('[data-view]', app).forEach((b) => b.addEventListener('click', () => { location.hash = `#/study/${id}?view=${b.dataset.view}`; }));
   $('#csv').addEventListener('click', (e) => act(e.currentTarget, () => download(`/api/studies/${id}/export.csv`), (f) => `Downloaded ${f.name}`));
+  $('#protopdf').addEventListener('click', (e) => act(e.currentTarget, () => download(`/api/studies/${id}/protocol.pdf`), (f) => `Downloaded ${f.name}`));
   $('#addg').addEventListener('click', () => { $('#groups tbody').insertAdjacentHTML('beforeend', groupRow({ code: '', name: '', sex: '', treatment: '' }, $$('#groups tbody tr').length)); });
   $('#groups').addEventListener('click', (e) => { const b = e.target.closest('[data-rmg]'); if (b) b.closest('tr').remove(); });
   $('#saveg').addEventListener('click', (e) => act(e.currentTarget, async () => {
@@ -13966,7 +14641,8 @@ return { reportHtml, renderReport, renderReportSet, pathologySummaryHtml, wireSu
 
 __define('protocolviews', function () {
 // Necropsy and trim protocols (Zaphod's model): the list, import from Zaphod or from a pasted table, and the editor.
-const { $, $$, api, esc, fmtDate, fmtDateTime, getMeta, act, pageTop, options, navigate, toast } = __require('ui');
+const { $, $$, api, esc, fmtDate, fmtDateTime, getMeta, act, pageTop, options, navigate, toast, download } = __require('ui');
+const { COLLECTIONS, DEFAULT_TUBES } = __require('protocols');
 const flagBadges = (p) => `${p.obsolete ? '<span class="badge muted">Obsolete</span>' : p.approved ? '<span class="badge complete">Approved</span>' : '<span class="badge warn">Not approved</span>'}
   ${p.source === 'zaphod' ? '<span class="badge info">From Zaphod</span>' : p.source === 'starter' ? '<span class="badge">Pilot placeholder</span>' : ''}`;
 
@@ -14069,6 +14745,22 @@ async function renderProtocol(app, kind, id) {
   const fixatives = [...new Set(['', ...(meta.protocols.fixatives || []), ...rows.map((r) => r.fixative || '')])];
   const freezes = [...new Set(['', ...(meta.protocols.freezes || []), ...rows.map((r) => r.freeze || '')])];
   const locked = p.obsolete;
+  // The form as typed so far, so adding or moving a row does not lose it.
+  const draft = { name: p.name, description: p.description, instructions: p.instructions, weighAnimal: !!p.weighAnimal, perfusion: p.perfusion || '', collections: { ...(p.collections || {}) } };
+  let pdfTrim = d.suggestedTrimId == null ? 'none' : String(d.suggestedTrimId);
+  const c = draft.collections;
+  const dis = locked ? 'disabled' : '';
+  const collectionsHtml = () => `
+    <div class="field full"><span class="lbl" style="font-weight:600">Also collected at necropsy</span>
+      <table class="t" style="max-width:760px;margin-top:4px"><thead><tr><th>Bloodwork</th><th></th><th>Tube</th></tr></thead><tbody>
+        ${COLLECTIONS.filter((x) => x.group === 'blood').map((x) => `<tr>
+          <td style="width:34%"><label class="inline"><input type="checkbox" data-c="${x.key}" ${c[x.key] ? 'checked' : ''} ${dis}> ${x.key === 'otherBlood' ? 'Other' : esc(x.label)}</label></td>
+          <td>${x.test ? `<input data-c="${x.test}" value="${esc(c[x.test] || '')}" maxlength="80" placeholder="Test, e.g. plasma for PK" aria-label="Other bloodwork test" ${dis}>` : ''}</td>
+          <td><input data-c="${x.tube}" value="${esc(c[x.tube] ?? DEFAULT_TUBES[x.key] ?? '')}" maxlength="60" placeholder="Tube" aria-label="${esc(x.label)} tube" ${dis}></td></tr>`).join('')}
+        <tr><th colspan="3" style="padding-top:10px">Other collections</th></tr>
+        <tr><td colspan="3"><div class="checks">${COLLECTIONS.filter((x) => x.group === 'other').map((x) => `<label><input type="checkbox" data-c="${x.key}" ${c[x.key] ? 'checked' : ''} ${dis}> ${esc(x.label)}</label>`).join('')}</div></td></tr>
+      </tbody></table>
+      <p class="small muted" style="margin:4px 0 0">On each necropsy started from this protocol, bloodwork ticks Blood collection (HP002021) and biohazard disposal ticks Biohazard disposal (HP002006); staff can untick them. All of it is printed on the protocol PDF.</p></div>`;
   const draw = () => {
     app.innerHTML = `
       <p class="crumb"><a href="#/necropsy">Necropsy</a> › <a href="#/protocols">Protocols</a></p>
@@ -14077,11 +14769,12 @@ async function renderProtocol(app, kind, id) {
       ${d.problems.length ? `<p class="note">${d.problems.map(esc).join(' ')}</p>` : ''}
       ${p.approved ? '<p class="small muted">Saving a change to an approved protocol takes its approval away until someone approves it again. Necropsies already started keep the organ list they began with.</p>' : ''}
       <form class="form" id="pform" style="grid-template-columns:1fr 1fr">
-        <div class="field"><label for="pn">Name</label><input id="pn" value="${esc(p.name)}" maxlength="120" ${locked ? 'disabled' : ''}></div>
-        <div class="field"><label for="pd">Description</label><input id="pd" value="${esc(p.description)}" maxlength="500" ${locked ? 'disabled' : ''}></div>
-        ${trim ? '' : `<div class="field"><label><input type="checkbox" id="pw" ${p.weighAnimal ? 'checked' : ''} ${locked ? 'disabled' : ''}> Weigh the animal</label></div>
-          <div class="field"><label for="pp">Perfusion (pilot)</label><select id="pp" ${locked ? 'disabled' : ''}>${options([['', 'None'], ['whole', 'Whole animal'], ['lung', 'Lung'], ['liver', 'Liver']], p.perfusion)}</select></div>`}
-        <div class="field full"><label for="pi">General instructions</label><textarea id="pi" maxlength="2000" ${locked ? 'disabled' : ''}>${esc(p.instructions)}</textarea></div>
+        <div class="field"><label for="pn">Name</label><input id="pn" value="${esc(draft.name)}" maxlength="120" ${dis}></div>
+        <div class="field"><label for="pd">Description</label><input id="pd" value="${esc(draft.description)}" maxlength="500" ${dis}></div>
+        ${trim ? '' : `<div class="field"><label><input type="checkbox" id="pw" ${draft.weighAnimal ? 'checked' : ''} ${dis}> Weigh the animal</label></div>
+          <div class="field"><label for="pp">Perfusion (pilot)</label><select id="pp" ${dis}>${options([['', 'None'], ['whole', 'Whole animal'], ['lung', 'Lung'], ['liver', 'Liver']], draft.perfusion)}</select></div>
+          ${collectionsHtml()}`}
+        <div class="field full"><label for="pi">General instructions</label><textarea id="pi" maxlength="2000" ${dis}>${esc(draft.instructions)}</textarea></div>
       </form>
       <h2 class="section">${trim ? 'Organs and blocks' : 'Steps'}</h2>
       <table class="t" id="rows"><thead><tr>${trim ? '<th>Block</th><th>Organ</th><th>Sex</th><th>Description</th>' : '<th>#</th><th>Organ</th><th>Fixative</th><th>Freeze</th><th>Weigh</th><th>Measure</th><th>Description</th>'}<th></th></tr></thead>
@@ -14106,6 +14799,10 @@ async function renderProtocol(app, kind, id) {
           ${p.approved ? '' : '<button class="btn quiet" type="button" id="approve">Approve</button>'}
           <button class="btn quiet" type="button" id="copy">Copy</button><button class="btn quiet" type="button" id="obsolete">Make obsolete</button>`}
       </div>
+      ${trim ? '' : `<div class="panel section" style="max-width:760px"><h2 style="margin-top:0">PDF for the investigator</h2>
+        <p class="small">The protocol as a PDF to email to the investigator before the request is submitted: what is collected at necropsy, the steps, the trim protocol's blocks, and a box for the investigator to approve it or ask for changes. It shows the protocol as last saved${p.approved ? '' : ', marked as a draft until it is approved'}. A study's page makes one with the study's groups.</p>
+        <div class="row"><label for="ptrim" class="small">With the trim protocol</label><select id="ptrim" class="inp" style="width:auto">${options([['none', 'None'], ...d.trimProtocols.map((t) => [String(t.id), t.name])], pdfTrim)}</select>
+          <button class="btn" type="button" id="pdf">Download PDF</button></div></div>`}
       <div class="split section">
         <div><h2>Studies using it</h2>${d.studies.length ? `<ul>${d.studies.map((s) => `<li><a href="#/study/${s.id}">${esc(s.zap)}</a> ${esc(s.title)}</li>`).join('')}</ul>` : '<p class="muted">None.</p>'}</div>
         <div><h2>History</h2>${d.history.length ? `<ul class="small muted">${d.history.map((h) => `<li>${fmtDateTime(h.at)} ${esc(h.by)}: ${esc(h.action.replace('PROTOCOL_', '').toLowerCase())} ${esc(h.detail)}</li>`).join('')}</ul>` : '<p class="muted small">No changes in the pilot yet.</p>'}</div>
@@ -14113,14 +14810,17 @@ async function renderProtocol(app, kind, id) {
     pageTop(app);
     const readRows = () => {
       $$('[data-r]', app).forEach((el) => { const r = rows[Number(el.dataset.r)]; r[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value; });
+      draft.name = $('#pn').value; draft.description = $('#pd').value; draft.instructions = $('#pi').value;
+      if (!trim) { draft.weighAnimal = $('#pw').checked; draft.perfusion = $('#pp').value; $$('[data-c]', app).forEach((el) => { c[el.dataset.c] = el.type === 'checkbox' ? el.checked : el.value; }); }
+      if ($('#ptrim')) pdfTrim = $('#ptrim').value;
     };
     $('#addrow')?.addEventListener('click', () => { readRows(); rows.push(trim ? { block: '', organ: '', sex: 'N', description: '' } : { organ: '', fixative: '10% NBF', freeze: '', weigh: false, measure: false, description: '' }); draw(); $$(`[data-f="organ"]`, app).at(-1)?.focus(); });
     $$('[data-rm]', app).forEach((b) => b.addEventListener('click', () => { readRows(); rows.splice(Number(b.dataset.rm), 1); draw(); }));
     $$('[data-up]', app).forEach((b) => b.addEventListener('click', () => { readRows(); const i = Number(b.dataset.up); [rows[i - 1], rows[i]] = [rows[i], rows[i - 1]]; draw(); }));
     $('#save')?.addEventListener('click', (e) => act(e.currentTarget, async () => {
       readRows();
-      const body = { name: $('#pn').value, description: $('#pd').value, instructions: $('#pi').value, [trim ? 'organs' : 'steps']: rows };
-      if (!trim) Object.assign(body, { weighAnimal: $('#pw').checked, perfusion: $('#pp').value });
+      const body = { name: draft.name, description: draft.description, instructions: draft.instructions, [trim ? 'organs' : 'steps']: rows };
+      if (!trim) Object.assign(body, { weighAnimal: draft.weighAnimal, perfusion: draft.perfusion, collections: c });
       await api('PUT', `/api/protocols/${kind}/${id}`, body);
       await getMeta(true);
       await renderProtocol(app, kind, id);
@@ -14132,6 +14832,7 @@ async function renderProtocol(app, kind, id) {
       await getMeta(true);
       await renderProtocol(app, kind, id);
     }, msg));
+    $('#pdf')?.addEventListener('click', (e) => act(e.currentTarget, () => download(`/api/protocols/necropsy/${id}/pdf?trim=${encodeURIComponent($('#ptrim').value)}`), (f) => `Downloaded ${f.name}`));
     flag('#approve', 'approve', 'Protocol approved');
     flag('#obsolete', 'obsolete', 'Protocol is obsolete', 'Why is it obsolete? (optional)');
     flag('#restore', 'restore', 'Protocol restored');
@@ -14957,10 +15658,10 @@ __define('wsiviews', function () {
 // server from the scanner folders); the images themselves are never copied, moved, renamed or uploaded, and there is
 // no review step. A header report of sample files can be saved for working out where each scanner puts the barcode.
 const { $, $$, api, esc, fmtDate, fmtDateTime, getMeta, act, pageTop, options, toast, saveFile } = __require('ui');
-const { readSlideFile, headerReport, headerReportText, IMAGE_EXTENSIONS, FOLDER_EXTENSIONS, afiChannelFiles, showBytes } = __require('wsi');
+const { readSlideFile, headerReport, headerReportText, IMAGE_EXTENSIONS, FOLDER_EXTENSIONS, LABEL_FIELDS, afiChannelFiles, showBytes } = __require('wsi');
 const STATUS = { MATCHED: ['complete', 'On an MHL number'], UNMATCHED: ['warn', 'Not matched'], REMOVED: ['', 'Removed from the LIMS'] };
 const badge = (s) => `<span class="badge ${STATUS[s]?.[0] || ''}">${STATUS[s]?.[1] || esc(s)}</span>`;
-const slideText = (x) => [x.block && `block ${x.block}`, x.slide && `slide ${x.slide}`, x.stain].filter(Boolean).join(', ');
+const slideText = (x) => [x.block && `block ${x.block}`, x.slide && `slide ${x.slide}`, x.stain, x.tissue].filter(Boolean).join(', ');
 const TABS = [['queue', 'Scan queue'], ['images', 'Slide images'], ['import', 'Import image data'], ['unmatched', 'Not matched'], ['scanners', 'Scanners']];
 // Addresses from before version 12 still open the nearest tab.
 const OLD_TABS = { review: 'unmatched', recent: 'images' };
@@ -14971,7 +15672,7 @@ function imagesTable(rows) {
   return `<table class="t"><thead><tr><th>MHL#</th><th>Slide</th><th>Scanner</th><th>Scanned</th><th>File</th><th></th></tr></thead><tbody>
     ${rows.map((x) => `<tr class="click" data-href="#/wsi/image/${x.id}">
       <td class="code">${esc(x.phl || '')}${x.requestNumber ? `<br><span class="small muted">${esc(x.requestNumber)}${x.zap ? ` · ${esc(x.zap)}` : ''}</span>` : ''}</td>
-      <td class="small">${esc(slideText(x) || x.label || '')}${x.barcode ? `<br><span class="muted">barcode ${esc(x.barcode)}</span>` : ''}</td>
+      <td class="small">${esc(slideText(x) || x.label || '')}${x.barcode ? `<br><span class="muted" style="word-break:break-all">barcode ${esc(x.barcode)}</span>` : ''}</td>
       <td class="small">${scannerCell(x)}</td>
       <td class="small">${fmtDate(x.scannedOn)} ${esc(x.scannedAt)}</td>
       <td class="small"><span title="${esc(x.path || x.fileName)}">${esc(x.fileName)}</span>${x.sizeBytes ? `<br><span class="muted">${showBytes(x.sizeBytes)}</span>` : ''}</td>
@@ -14983,7 +15684,7 @@ function unmatchedTable(rows) {
   if (!rows.length) return '<p class="empty">None: every imported image is on an MHL number.</p>';
   return `<table class="t"><thead><tr><th>File</th><th>Barcode in the file</th><th>Scanner</th><th>Scanned</th><th></th></tr></thead><tbody>
     ${rows.map((x) => `<tr class="click" data-href="#/wsi/image/${x.id}"><td class="small">${esc(x.fileName)}${x.path ? `<br><span class="muted">${esc(x.path)}</span>` : ''}</td>
-      <td class="small">${x.barcode ? esc(x.barcode) : '<span class="muted">none</span>'}</td><td class="small">${scannerCell(x)}</td>
+      <td class="small" style="word-break:break-all">${x.barcode ? esc(x.barcode) : '<span class="muted">none</span>'}</td><td class="small">${scannerCell(x)}</td>
       <td class="small">${fmtDate(x.scannedOn)} ${esc(x.scannedAt)}</td><td><a class="btn small" href="#/wsi/image/${x.id}">Assign</a></td></tr>`).join('')}
   </tbody></table>`;
 }
@@ -15016,13 +15717,13 @@ async function renderWsi(app, tab = 'queue') {
 const imagesFilter = { q: '', scanner: '' };
 function imagesTab(box, home) {
   box.innerHTML = `
-    <div class="toolbar" style="margin-top:0"><input id="wq" type="search" class="inp" style="flex:1 1 320px" placeholder="MHL#, request, ZAP, barcode or file name" aria-label="Find slide images" value="${esc(imagesFilter.q)}">
+    <div class="toolbar" style="margin-top:0"><input id="wq" type="search" class="inp" style="flex:1 1 320px" placeholder="MHL#, request, ZAP, stain, tissue, barcode or file name" aria-label="Find slide images" value="${esc(imagesFilter.q)}">
       <select id="wsf" class="inp" aria-label="Scanner">${options([['', 'All scanners'], ...home.scanners.map((s) => [s.id, s.name])], imagesFilter.scanner)}</select></div>
     <p class="small muted" id="wcount"></p><div id="wlist"></div>`;
   const draw = () => {
     const q = imagesFilter.q.trim().toLowerCase();
     const rows = home.images.filter((x) => (!imagesFilter.scanner || x.scannerId === imagesFilter.scanner)
-      && (!q || [x.phl, x.requestNumber, x.zap, x.barcode, x.fileName, x.label, x.stain].some((v) => String(v || '').toLowerCase().includes(q))));
+      && (!q || [x.phl, x.requestNumber, x.zap, x.barcode, x.fileName, x.label, x.stain, x.tissue, x.imageNumber].some((v) => String(v || '').toLowerCase().includes(q))));
     const shown = rows.slice(0, 300);
     $('#wcount').textContent = `${rows.length} image${rows.length === 1 ? '' : 's'}${rows.length > shown.length ? `, the newest ${shown.length} shown` : ''}${home.matchedCount > home.images.length ? ` (searching the newest ${home.images.length} of ${home.matchedCount})` : ''}. Newest scans first.`;
     $('#wlist').innerHTML = imagesTable(shown);
@@ -15080,6 +15781,7 @@ function queueTab(box, home, meta) {
 // ---------- importing image data ----------
 let folderHandle = null;
 let lastScanner = '';
+let lastSince = '';
 const fileReaderOf = (f) => ({ size: f.size, readAt: async (o, l) => new Uint8Array(await f.slice(o, Math.min(f.size, o + l)).arrayBuffer()) });
 const extOf = (n) => (String(n).match(/\.[^.]+$/) || [''])[0].toLowerCase();
 // An .afi is a short XML list; a stray huge file with that extension is not read whole.
@@ -15089,17 +15791,29 @@ const RECENT_MS = 120_000;
 // Reads the headers of the image files in a list of { file, path }. Channel .svs files listed by an .afi are part of
 // that image and are not imported on their own. From a folder, only the scanners' own formats are read (exported
 // TIFFs are left alone), and files changed in the last two minutes are left until the next read, in case the scanner
-// is still writing them.
-async function readHeaders(entries, known, progress, { folder = false } = {}) {
+// is still writing them. since (yyyy-mm-dd) leaves older files alone; a share like P:\Static holds years of scans, so
+// one read takes at most MAX_READ new files, newest first.
+const MAX_READ = 2000;
+async function readHeaders(entries, known, progress, { folder = false, since = '', knownNames = new Set() } = {}) {
   const exts = folder ? FOLDER_EXTENSIONS : IMAGE_EXTENSIONS;
   const byName = new Map(entries.map((e) => [e.file.name.toLowerCase(), e]));
-  const referenced = new Set(); const out = []; let skipped = 0; let recent = 0; let done = 0;
+  const referenced = new Set(); const out = []; let skipped = 0; let recent = 0; let older = 0;
   for (const e of entries.filter((x) => /\.afi$/i.test(x.file.name))) for (const n of afiChannelFiles(await afiText(e.file))) referenced.add(n.toLowerCase());
   const images = entries.filter((e) => exts.includes(extOf(e.file.name)) && !referenced.has(e.file.name.toLowerCase()));
-  for (const e of images) {
-    progress(++done, images.length);
-    if (known.has(`${(e.path || e.file.name).toLowerCase()}|${e.file.size}`)) { skipped++; continue; }
-    if (folder && e.file.lastModified && Date.now() - e.file.lastModified < RECENT_MS) { recent++; continue; }
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(since) ? new Date(`${since}T00:00:00`).getTime() : 0;
+  const todo = images.filter((e) => {
+    if (known.has(`${(e.path || e.file.name).toLowerCase()}|${e.file.size}`)) { skipped++; return false; }
+    // Imported by another route (the server reading the share, another folder pick): known by name and size.
+    if (!/\.afi$/i.test(e.file.name) && knownNames.has(`${e.file.name.toLowerCase()}|${e.file.size}`)) { skipped++; return false; }
+    if (from && e.file.lastModified && e.file.lastModified < from) { older++; return false; }
+    if (folder && e.file.lastModified && Date.now() - e.file.lastModified < RECENT_MS) { recent++; return false; }
+    return true;
+  }).sort((x, y) => (y.file.lastModified || 0) - (x.file.lastModified || 0));
+  const more = Math.max(0, todo.length - MAX_READ);
+  let done = 0;
+  for (const e of todo.slice(0, MAX_READ)) {
+    progress(++done, Math.min(todo.length, MAX_READ));
+    if (referenced.has(e.file.name.toLowerCase())) continue;
     try {
       const info = await readSlideFile({ name: e.file.name, size: e.file.size, readAt: fileReaderOf(e.file).readAt, readText: () => afiText(e.file),
         resolve: async (n) => { const g = byName.get(String(n).split(/[\\/]/).pop().toLowerCase()); if (!g) return null; referenced.add(g.file.name.toLowerCase()); return fileReaderOf(g.file); } });
@@ -15107,7 +15821,7 @@ async function readHeaders(entries, known, progress, { folder = false } = {}) {
       out.push({ ...info, path: e.path || '' });
     } catch (err) { out.push({ fileName: e.file.name, format: 'UNREADABLE', sizeBytes: e.file.size }); }
   }
-  return { files: out.filter((f) => !referenced.has(f.fileName.toLowerCase())), skipped, recent, ignored: entries.length - images.length };
+  return { files: out.filter((f) => !referenced.has(f.fileName.toLowerCase())), skipped, recent, older, more, ignored: entries.length - images.length };
 }
 
 async function walkDirectory(handle, prefix = '', depth = 0, out = []) {
@@ -15126,9 +15840,11 @@ function importTab(box, home) {
     <div class="split even">
       <div class="panel">
         <h2>Point it at a scanner's folder</h2>
-        <p class="small">Choose the folder a scanner saves to (for example the GT 450's image share). Every .svs, .afi and .qptiff in it and its subfolders is read, but only each file's header (the scanner's notes about the image), never the image itself, so large images are quick. The LIMS keeps what the header says and where the file is. Images already imported are skipped, and files changed in the last two minutes wait for the next read, so the same folder can be read again after each run.</p>
+        <p class="small">Choose the folder a scanner saves to (for example the AT2's <code>P:\\Static</code>). Every .svs, .afi and .qptiff in it and its subfolders is read, but only each file's header (the scanner's notes about the image), never the image itself, so large images are quick. The LIMS keeps what the header says and where the file is. Images already imported are skipped, and files changed in the last two minutes wait for the next read, so the same folder can be read again after each run.</p>
         <p class="small"><strong>Nothing is copied, moved, renamed or uploaded.</strong> The image files stay exactly where the scanner saved them.</p>
         <div class="field"><label for="wscan">Scanner</label><select id="wscan">${options([['', 'Work it out from each file'], ...home.scanners.map((s) => [s.id, s.name])], lastScanner)}</select></div>
+        <div class="field"><label for="wsince">Only files saved on or after (optional)</label><input id="wsince" type="date" value="${esc(lastSince)}">
+          <span class="small muted">A share like the AT2's <code>P:\\Static</code> holds years of scans. One read takes at most ${MAX_READ.toLocaleString('en-US')} new files, newest first; read again for the rest.</span></div>
         <div class="actions">${canPick ? `<button class="btn" type="button" id="pick">Choose a folder</button>${folderHandle ? `<button class="btn quiet" type="button" id="again">Read ${esc(folderHandle.name)} again</button>` : ''}`
           : '<label class="btn" for="wdir">Choose a folder</label><input id="wdir" type="file" webkitdirectory multiple hidden>'}</div>
         <h3 class="section">Or choose files</h3>
@@ -15142,7 +15858,8 @@ function importTab(box, home) {
           <ul class="small">${home.scanners.map((s) => `<li>${esc(s.name)}: <code>${esc(s.folder || 'no folder set')}</code></li>`).join('')}</ul>
           <div class="actions"><button class="btn quiet" type="button" id="readsrv" ${home.scanners.some((s) => s.folder) ? '' : 'disabled'}>Read new images</button></div></div>` : ''}
         <div class="panel ${server ? 'section' : ''}"><h2>How images are matched</h2>
-          <p class="small">The MHL number is looked for in the barcode the scanner read from the slide label, then in the slide ID, the name stored in the file and the file name. Slide labels printed by the LIMS read like <code>26000305A-B2-S01</code>: MHL number, block 2, slide 1; anything after (H&amp;E, CD8) is kept as the stain. An image with no MHL number waits under Not matched until someone assigns it.</p>
+          <p class="small">From the barcode the scanner read on the slide label. MHL's labels are made with the lab's barcode template, whose 2D barcode holds about twenty fields separated by semicolons (requester; request; study; GUID; external ID; group; treatment; group comment; block; slide; fixative; stain; targets; species; tissue; …): the LIMS takes the MHL number from the GUID, with the block, slide, stain and tissue, and keeps the other fields with the image.</p>
+          <p class="small">A barcode in any other form, the slide ID, the name stored in the file and the file name are searched for an MHL number such as <code>26000305-B2-S01</code> (MHL number, block 2, slide 1, with anything after kept as the stain). A file name that is only the scanner's image number, like the AT2's <code>17244495.svs</code>, is never read as an MHL number (set under Scanners). An image with no MHL number waits under Not matched until someone assigns it.</p>
           <p class="small">The scanner comes from the instrument ID in the file (set each scanner's IDs under Scanners), then the model the file states, then your choice here, then a guess from the file type. If your choice disagrees with the file, the image says so.</p></div>
         <div class="panel section"><h2>Sample headers for the LIMS team</h2>
           <p class="small">To check where each scanner puts the slide label's barcode, choose one or two image files from each scanner (an Aperio FL .afi with its channel .svs files). The LIMS reads their headers and saves a text report of everything in them, with no image pixels: usually well under a megabyte per file, so it can be emailed. Nothing is imported.</p>
@@ -15159,10 +15876,12 @@ function importTab(box, home) {
   const send = async (entries, label, source) => {
     const scannerId = lastScanner = $('#wscan')?.value || '';
     const folder = source === 'folder';
+    lastSince = $('#wsince')?.value || '';
+    const since = folder ? lastSince : '';   // the date is for folders; files chosen one by one are all read
     out().innerHTML = '<p class="small muted">Reading…</p>';
-    const { keys } = await api('GET', '/api/wsi/known');
-    const { files, skipped, recent, ignored } = await readHeaders(entries, new Set(keys), (i, n) => { const o = out(); if (o) o.innerHTML = `<p class="small muted">Reading ${i} of ${n}…</p>`; }, { folder });
-    const extra = `${recent ? `, ${recent} changed in the last two minutes (read again shortly)` : ''}${ignored ? `, ${ignored} other files ignored` : ''}`;
+    const { keys, nameKeys } = await api('GET', '/api/wsi/known');
+    const { files, skipped, recent, older, more, ignored } = await readHeaders(entries, new Set(keys), (i, n) => { const o = out(); if (o) o.innerHTML = `<p class="small muted">Reading ${i} of ${n}…</p>`; }, { folder, since, knownNames: new Set(nameKeys || []) });
+    const extra = `${older ? `, ${older} saved before ${esc(since)} left alone` : ''}${recent ? `, ${recent} changed in the last two minutes (read again shortly)` : ''}${ignored ? `, ${ignored} other files ignored` : ''}${more ? `. <strong>${more} more new files</strong>: read again for the next ${MAX_READ.toLocaleString('en-US')}` : ''}`;
     if (!files.length) { await redraw(`<p class="small">No new images${skipped ? `: ${skipped} already imported` : ''}${extra}.</p>`); return; }
     const res = await api('POST', '/api/wsi/import', { source, label, scannerId, files });
     await getMeta(true);
@@ -15185,7 +15904,7 @@ function importTab(box, home) {
   $('#readsrv')?.addEventListener('click', (e) => act(e.currentTarget, async () => {
     const res = await api('POST', '/api/wsi/read-folders', {});
     await getMeta(true);
-    await redraw(res.scanners.map((r) => `<p class="small"><strong>${esc(r.scanner)}</strong>: ${r.error ? `<span class="fitnote">${esc(r.error)}</span>` : `${r.imported || 0} imported${r.unmatched ? ` (${r.unmatched} without an MHL number)` : ''}${r.duplicates ? `, ${r.duplicates} already imported` : ''}${r.recent ? `, ${r.recent} still being written` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}`}</p>`).join('') || '<p class="small muted">No scanner has a folder set.</p>');
+    await redraw(res.scanners.map((r) => `<p class="small"><strong>${esc(r.scanner)}</strong>: ${r.error ? `<span class="fitnote">${esc(r.error)}</span>` : `${r.imported || 0} imported${r.unmatched ? ` (${r.unmatched} without an MHL number)` : ''}${r.duplicates ? `, ${r.duplicates} already imported` : ''}${r.recent ? `, ${r.recent} still being written` : ''}${r.older ? `, ${r.older} older than the scanner's date left alone` : ''}${r.errors ? `, ${r.errors} could not be read` : ''}${r.more ? `. <strong>${r.more} more new files</strong>: read again for the next batch` : ''}`}</p>`).join('') || '<p class="small muted">No scanner has a folder set.</p>');
   }));
   $('#wsample').addEventListener('change', (e) => act(null, async () => {
     const chosen = [...e.target.files]; e.target.value = '';
@@ -15217,10 +15936,13 @@ function scannersTab(box, home) {
       <div class="field"><label for="st-${s.id}">Status</label><select id="st-${s.id}" data-f="status">${options(['Available', 'In use', 'Maintenance', 'Out of service'], s.status)}</select></div>
       <div class="field"><label for="se-${s.id}">Instrument IDs in its files</label><input id="se-${s.id}" data-f="serials" value="${esc(s.serials.join(', '))}" placeholder="ScanScope ID, serial or computer name"></div>
       <div class="field full"><label for="fo-${s.id}">Output folder${server ? '' : ' (used by the server version)'}</label><input id="fo-${s.id}" data-f="folder" value="${esc(s.folder)}" placeholder="e.g. S:\\Scans\\${esc(s.id)}"></div>
+      <div class="field"><label for="fn-${s.id}">Its file names are</label><select id="fn-${s.id}" data-f="fileNames">${options([['number', 'Its own image numbers (e.g. 17244495.svs)'], ['slide', 'Named after the slide (may hold the MHL number)']], s.fileNames)}</select></div>
+      <div class="field"><label for="si-${s.id}">Read files saved on or after${server ? '' : ' (server version)'}</label><input id="si-${s.id}" type="date" data-f="since" value="${esc(s.since)}"></div>
       <div class="field full"><label for="no-${s.id}">Notes</label><input id="no-${s.id}" data-f="notes" value="${esc(s.notes)}" maxlength="500"></div>
       <div class="full row"><span class="small muted">${s.images ? `${s.images} image${s.images === 1 ? '' : 's'} imported · ` : ''}${s.lastScan.trim() ? `last scan ${esc(s.lastScan)}` : 'no images imported yet'}</span><span class="spacer"></span><button class="btn small quiet" type="submit">Save</button></div>
     </form>`).join('')}</div>
-    <p class="small muted section">Instrument IDs: the Aperio files carry a ScanScope ID, and PhenoImager HT files a computer name. With them set, each image is put on the right scanner even when files are read from a shared folder. The IDs shown in the pilot are examples that match the sample files.</p>`;
+    <p class="small muted section">Instrument IDs: the Aperio files carry a ScanScope ID, and PhenoImager HT files a computer name. With them set, each image is put on the right scanner even when files are read from a shared folder. The IDs shown in the pilot are examples that match the sample files.</p>
+    <p class="small muted">File names: the AT2 saves to <code>P:\\Static</code> and names each file with its own 8-digit image number. Those look like MHL numbers but are not, so for a scanner set to "its own image numbers" a file name that is only a number is never read as an MHL number: its slides are found from the label barcode the scanner writes into the file.</p>`;
   $$('form[data-scanner]', box).forEach((f) => f.addEventListener('submit', (e) => {
     e.preventDefault();
     const body = Object.fromEntries($$('[data-f]', f).map((el) => [el.dataset.f, el.value]));
@@ -15247,7 +15969,8 @@ async function renderWsiImage(app, id) {
       <div>
         <dl class="dl wide">
           <dt>File</dt><dd>${x.path ? `<code>${esc(x.path)}</code> <button class="btn small quiet" type="button" id="copy">Copy path</button>` : esc(x.fileName)}</dd>
-          <dt>Barcode</dt><dd>${esc(x.barcode) || '<span class="muted">not in the file</span>'}</dd>
+          ${x.imageNumber ? `<dt>Scanner image number</dt><dd class="code">${esc(x.imageNumber)}</dd>` : ''}
+          <dt>Barcode</dt><dd>${x.barcode ? `<span class="code" style="word-break:break-all">${esc(x.barcode)}</span>` : '<span class="muted">not in the file</span>'}</dd>
           ${x.slideId ? `<dt>Slide ID</dt><dd>${esc(x.slideId)}</dd>` : ''}${x.internalName ? `<dt>Name in the file</dt><dd>${esc(x.internalName)}</dd>` : ''}
           <dt>Label and overview</dt><dd>${x.format === 'QPTIFF' || x.format === 'AFI' ? '<span class="muted">Not read for this file type</span>' : `${x.hasLabel ? 'Label image' : 'No label image'}${x.hasMacro ? ', slide overview' : ''}`}</dd>
           <dt>Scan code</dt><dd><span class="code">${esc(d.scanCode.code)}</span> ${esc(d.scanCode.description)}${d.scanCode.assumption ? ` <span class="small muted">${esc(d.scanCode.assumption)}</span>` : ''}
@@ -15255,6 +15978,9 @@ async function renderWsiImage(app, id) {
           <dt>Viewer link</dt><dd><form id="lform" class="pair"><input id="link" value="${esc(x.link)}" placeholder="HALO Link or eSlide Manager address" aria-label="Viewer link"><button class="btn small quiet" type="submit">Save</button></form>
             ${x.link ? `<a href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">Open in the viewer</a>` : '<span class="small muted">Open the file in ImageScope, Phenochart or HALO from its path.</span>'}</dd>
         </dl>
+        ${x.labelFields ? `<h2 class="section">From the slide label</h2><p class="small muted">The fields of the label's barcode, as the lab's barcode template lays them out.</p>
+          <dl class="dl wide">${LABEL_FIELDS.filter(([k]) => x.labelFields[k] && !/^target\d$/.test(k)).map(([k, name]) => `<dt>${esc(name)}</dt><dd>${esc(x.labelFields[k])}</dd>`).join('')}
+            ${x.labelFields.targets?.length ? `<dt>Targets</dt><dd>${esc(x.labelFields.targets.join(', '))}</dd>` : ''}</dl>` : ''}
         ${x.channels.length ? (() => {
           const has = (k) => x.channels.some((c) => c[k]);
           return `<h2 class="section">Channels</h2><table class="t"><thead><tr><th>Channel</th>${has('biomarker') ? '<th>Marker</th>' : ''}${has('exposure') ? '<th>Exposure</th>' : ''}${has('file') ? '<th>File</th>' : ''}</tr></thead><tbody>
@@ -15266,7 +15992,7 @@ async function renderWsiImage(app, id) {
       <div>
         ${removed ? '<div class="actions"><button class="btn" type="button" id="restore">Restore to the LIMS</button></div>' : `
           <h2>${x.status === 'UNMATCHED' ? 'Assign to a slide' : 'Wrong slide?'}</h2>
-          <form class="form" id="assign" style="grid-template-columns:2fr 1fr 1fr"><div class="field"><label for="aphl">MHL# or slide ID</label><input id="aphl" value="${esc(d.subject?.phl || '')}" placeholder="26000305A-B2-S01" style="text-transform:uppercase"></div>
+          <form class="form" id="assign" style="grid-template-columns:2fr 1fr 1fr"><div class="field"><label for="aphl">MHL# or slide ID</label><input id="aphl" value="${esc(d.subject?.phl || '')}" placeholder="26000305-B2-S01" style="text-transform:uppercase"></div>
             <div class="field"><label for="ablk">Block</label><input id="ablk" value="${esc(x.block)}" maxlength="6"></div><div class="field"><label for="asl">Slide</label><input id="asl" value="${esc(x.slide)}" maxlength="6"></div>
             <div class="full"><button class="btn ${x.status === 'UNMATCHED' ? '' : 'quiet'} small" type="submit">Assign</button></div></form>
           <div class="field section"><label for="wsc">Scanner</label><select id="wsc">${options(d.scanners.map((s) => [s.id, s.name]), x.scannerId)}</select></div>

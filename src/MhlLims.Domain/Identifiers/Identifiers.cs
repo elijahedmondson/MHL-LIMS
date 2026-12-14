@@ -4,8 +4,9 @@ using MhlLims.Domain.Common;
 namespace MhlLims.Domain.Identifiers;
 
 /// <summary>
-/// An MHL number: eight digits followed by an upper-case suffix letter (e.g. 27000123A).
-/// Legacy six-digit "PM" numbers (e.g. 123456B) are accepted so migrated records still parse.
+/// An MHL number: eight digits (e.g. 27000123), as PHL.exe's GUIDs always were. Numbers with a letter after the digits
+/// (27000123A, given out by the pilot before December 2026) and legacy six-digit "PM" numbers (e.g. 123456B) still parse,
+/// so migrated and older records keep their numbers.
 /// </summary>
 public readonly record struct PhlNumber
 {
@@ -13,10 +14,13 @@ public readonly record struct PhlNumber
 
     public string Value { get; }
 
-    /// <summary>The digits without the suffix letter.</summary>
-    public string Base => Value[..^1];
+    /// <summary>The digits without any suffix letter.</summary>
+    public string Base => HasSuffix ? Value[..^1] : Value;
 
-    public char Suffix => Value[^1];
+    /// <summary>The letter after the digits, or null for a number without one (every new number).</summary>
+    public char? Suffix => HasSuffix ? Value[^1] : null;
+
+    private bool HasSuffix => Value is { Length: > 0 } && Value[^1] is >= 'A' and <= 'Z';
 
     /// <summary>True for the old six-digit format, which new numbers never use.</summary>
     public bool IsLegacyPmFormat => Value.Length == 7;
@@ -26,11 +30,12 @@ public readonly record struct PhlNumber
         result = default;
         if (string.IsNullOrWhiteSpace(text)) return false;
         var t = text.Trim().ToUpperInvariant();
-        if (t.Length != 9 && t.Length != 7) return false;
-        for (var i = 0; i < t.Length - 1; i++)
-            if (t[i] < '0' || t[i] > '9') return false;
-        var suffix = t[^1];
-        if (suffix < 'A' || suffix > 'Z') return false;
+        var letter = t.Length > 0 && t[^1] is >= 'A' and <= 'Z';
+        var digits = letter ? t[..^1] : t;
+        // Eight digits with or without a letter; six digits only with one (legacy PM numbers).
+        if (!(digits.Length == 8 || (digits.Length == 6 && letter))) return false;
+        foreach (var ch in digits)
+            if (ch < '0' || ch > '9') return false;
         result = new PhlNumber(t);
         return true;
     }
@@ -38,7 +43,7 @@ public readonly record struct PhlNumber
     public static PhlNumber Parse(string text) =>
         TryParse(text, out var p)
             ? p
-            : throw new DomainException($"'{text}' is not a valid MHL number (eight digits followed by a letter, e.g. 27000123A).");
+            : throw new DomainException($"'{text}' is not a valid MHL number (eight digits, e.g. 27000123).");
 
     public override string ToString() => Value ?? string.Empty;
 }
@@ -70,11 +75,12 @@ public static class PhlNumberGenerator
         format == PhlNumberFormat.YearPrefixed ? (short)(receivedDate.Year % 100) : (short)0;
 
     /// <summary>Formats a block of allocated counter values as MHL numbers.</summary>
-    public static IReadOnlyList<PhlNumber> Format(int firstValue, int count, PhlNumberFormat format, DateOnly receivedDate, char suffix = 'A')
+    /// <remarks>New numbers have no suffix letter (since December 2026); pass one only to reproduce older numbering.</remarks>
+    public static IReadOnlyList<PhlNumber> Format(int firstValue, int count, PhlNumberFormat format, DateOnly receivedDate, char? suffix = null)
     {
         if (count < 1) throw new DomainException("At least one MHL number must be requested.");
         if (firstValue < 1) throw new DomainException("Counter values start at 1.");
-        if (suffix < 'A' || suffix > 'Z') throw new DomainException("The MHL number suffix must be a letter A-Z.");
+        if (suffix is not null and (< 'A' or > 'Z')) throw new DomainException("The MHL number suffix must be a letter A-Z, or none.");
 
         var numbers = new List<PhlNumber>(count);
         for (var i = 0; i < count; i++)
@@ -90,7 +96,7 @@ public static class PhlNumberGenerator
                 PhlNumberFormat.YearPrefixed => throw new DomainException("More than 999,999 MHL numbers were requested in one year."),
                 _ => throw new ArgumentOutOfRangeException(nameof(format)),
             };
-            numbers.Add(PhlNumber.Parse(digits + suffix));
+            numbers.Add(PhlNumber.Parse(digits + (suffix?.ToString() ?? string.Empty)));
         }
         return numbers;
     }
@@ -102,11 +108,14 @@ public static class RequestNumberGenerator
 
     public static short CounterPeriod(DateOnly receivedDate) => (short)(receivedDate.Year % 100);
 
-    /// <summary>Lab code + two-digit year + at least four digits, e.g. HP270123.</summary>
+    /// <summary>Labs whose request numbers carry no lab code in front: MHL (HP) numbers are written like PHL.exe request IDs.</summary>
+    public static readonly IReadOnlySet<string> UnprefixedLabs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "HP" };
+
+    /// <summary>Two-digit year + at least four digits, e.g. 270123 for MHL (HP); another lab's code goes in front (PA270123).</summary>
     public static string Format(string labCode, DateOnly receivedDate, int counterValue)
     {
         if (counterValue < 1) throw new DomainException("Counter values start at 1.");
-        return labCode.ToUpperInvariant()
+        return (UnprefixedLabs.Contains(labCode) ? string.Empty : labCode.ToUpperInvariant())
                + (receivedDate.Year % 100).ToString("D2", CultureInfo.InvariantCulture)
                + counterValue.ToString("D4", CultureInfo.InvariantCulture);
     }

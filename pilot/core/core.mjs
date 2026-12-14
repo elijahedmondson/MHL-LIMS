@@ -14,6 +14,7 @@ import * as TERM from './terminology.mjs';
 import * as PROT from './protocols.mjs';
 import * as BW from './bloodwork.mjs';
 import * as WSIX from './wsi.mjs';
+import { necropsyProtocolPdf } from './protocolpdf.mjs';
 import * as ESTX from './estimates.mjs';
 import * as MAIL from './estimatemail.mjs';
 import * as XEN from './xenium.mjs';
@@ -37,7 +38,7 @@ export function addDays(iso, days) {
 
 export function emptyState(today) {
   return {
-    version: 12,
+    version: 13,
     createdOn: today,
     settings: { initials: '', pricingFrom: '2026-01-01', instrumentFolders: { chemistry: '', hematology: '' } },
     counters: {},
@@ -48,7 +49,7 @@ export function emptyState(today) {
     library: { ...TERM.starterLibrary(), lists: structuredClone(DICTIONARIES) }, sendCt: null,
     protocols: PROT.starterProtocols(),
     bloodwork: { runs: [], results: [], cytology: [], ranges: {} },
-    wsi: newWsi(),
+    wsi: newWsi(today),
     estimates: [],
     xenium: { runs: [] },
     outside: newOutside(),
@@ -60,7 +61,45 @@ export function emptyState(today) {
 // Data imported from outside IHC sources: the HPA download files and the Antibody Registry rows that match the catalog.
 export const newOutside = () => ({ hpa: { version: '', summary: null, tissue: null, genes: {}, tissueByGene: {} }, registry: { import: null, rows: [] } });
 
-const newWsi = () => ({ scanners: WSIX.SCANNERS.map((s) => ({ ...s, status: 'Available', folder: '', serials: [], notes: '' })), images: [], runs: [] });
+// The AT2 saves to P:\Static and names each file with its own 8-digit image number (17244495.svs), so its file names
+// are never read as MHL numbers; the other scanners' names may hold the slide ID until their files show otherwise.
+// P:\Static holds years of scans, so the AT2 starts reading from the day the LIMS is set up (change it under Scanners).
+const newWsi = (today = '') => ({ scanners: WSIX.SCANNERS.map((s) => ({ ...s, status: 'Available', folder: s.id === 'AT2' ? 'P:\\Static' : '', serials: [], notes: '',
+  fileNames: s.id === 'AT2' ? 'number' : 'slide', since: s.id === 'AT2' ? today : '' })), images: [], runs: [] });
+
+// Data saved before version 13: necropsy protocols get collections (bloodwork with its tubes, tail snip, cytology,
+// biohazard disposal), none ticked. MHL request numbers lose the "HP" in front (HP260097 becomes 260097) and MHL numbers
+// the letter after the digits (26000305A becomes 26000305), as the lab writes them; a number is left as it was if the
+// shorter one is already taken. Records link to each other by id, so only the numbers shown change; billing extracts
+// already written keep the numbers they were written with. Searching for a number in the old form still finds it.
+export function upgradeToV13(state, now = null) {
+  if (state.version >= 13) return false;
+  for (const p of state.protocols?.necropsy || []) p.collections = PROT.collectionsOf(p.collections);
+  const renamed = { requests: 0, subjects: 0, kept: [] };
+  const reqNumbers = new Set((state.requests || []).map((r) => r.number));
+  for (const r of state.requests || []) {
+    const m = r.lab === 'HP' && String(r.number).match(/^HP(\d{6,}[A-Z]?)$/);
+    if (!m) continue;
+    if (reqNumbers.has(m[1])) { renamed.kept.push(r.number); continue; }
+    reqNumbers.delete(r.number); reqNumbers.add(m[1]); r.number = m[1]; renamed.requests++;
+  }
+  const phls = new Set((state.subjects || []).map((x) => x.phl));
+  for (const x of state.subjects || []) {
+    const m = String(x.phl).match(/^(\d{8})A$/);
+    if (!m) continue;
+    if (phls.has(m[1])) { renamed.kept.push(x.phl); continue; }
+    phls.delete(x.phl); phls.add(m[1]); x.phl = m[1]; renamed.subjects++;
+  }
+  if (renamed.requests || renamed.subjects) {
+    const ids = (state.audit || []).map((a) => a.id).filter(Number.isFinite);
+    state.audit ||= [];
+    state.audit.push({ id: Math.max(0, ...ids, state.counters?.id || 0) + 1, at: now ? now() : '', by: 'UPGRADE', action: 'NUMBERS_SHORTENED', entity: 'system', entityId: 0,
+      detail: `${renamed.requests} request numbers without "HP" and ${renamed.subjects} MHL numbers without the letter${renamed.kept.length ? `; kept as they were because the shorter number was taken: ${renamed.kept.slice(0, 20).join(', ')}` : ''}` });
+    if (state.counters) state.counters.id = Math.max(state.counters.id || 0, state.audit.at(-1).id);
+  }
+  state.version = 13;
+  return true;
+}
 
 // Data saved before version 12: whole-slide images are imported, not registered and reviewed. The review step (pass,
 // or send for rescanning) is gone, so every image on an MHL number is simply MATCHED; scan charges already created by
@@ -290,6 +329,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   if (upgradeToV10(state, () => clock.now())) commit();
   if (upgradeToV11(state)) commit();
   if (upgradeToV12(state, () => clock.now())) commit();
+  if (upgradeToV13(state, () => clock.now())) commit();
 
   function audit(action, entity, entityId, detail = '', who = null) {
     state.audit.push({ id: nextId(), at: clock.now(), by: who || by(), action, entity, entityId, detail });
@@ -462,16 +502,22 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const t = raw.toUpperCase().replace(/^NAS\s*#?\s*/, '').replace(/^ZAP\s+/, 'ZAP');
     if (t.length < 2) return { hits: [], assays: { count: 0, top: [] } };
     const hits = [];
+    // Numbers as they were written before December 2026: HP260097 is now 260097, and 26000404A is now 26000404.
+    const tReq = t.replace(/^HP(?=\d{2,})/, '');
+    const tPhl = /^\d{8}[A-Z]$/.test(t) ? t.slice(0, 8) : null;
+    // A request number is also the start of a hundred MHL numbers (260003 and 26000300 to 26000399): when the text is a
+    // request number, MHL numbers must match it whole.
+    const isRequestNumber = state.requests.some((r) => r.number === t || (r.lab === 'HP' && r.number === tReq));
     for (const r of state.requests) {
       const nas = nasOf(r); const study = studyOf(r);
       const order = r.webRequestId ? state.ihcRequests.find((w) => w.id === r.webRequestId) : null;
       let matched = null;
-      if (r.number.startsWith(t)) matched = `Request ${r.number}`;
+      if (r.number.startsWith(t) || (r.lab === 'HP' && tReq !== t && r.number.startsWith(tReq))) matched = `Request ${r.number}`;
       else if (nas && nas.number.toUpperCase() === t) matched = `NAS# ${nas.number}`;
       else if (study && study.zap.toUpperCase() === t) matched = `ZAP# ${study.zap}`;
       else if (order && order.number.replace('-', '').startsWith(t.replace('-', ''))) matched = `IHC request ${order.number}`;
       else {
-        const s = state.subjects.find((x) => x.requestId === r.id && x.phl.startsWith(t));
+        const s = state.subjects.find((x) => x.requestId === r.id && ((isRequestNumber ? x.phl === t : x.phl.startsWith(t)) || (tPhl && x.phl === tPhl)));
         if (s) matched = `MHL# ${s.phl}`;
         else if (r.pi.last.toUpperCase().startsWith(t)) matched = `Investigator ${r.pi.last}`;
       }
@@ -707,10 +753,12 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   // Issues the request number and MHL numbers and accessions them, for New request (and, before version 10, IHC requests
   // accepted from the web form).
   // ---------- request numbers ----------
-  // Automatic: lab + two-digit year + counter (HP260103), skipping any number already used. By hand: a number such as a
-  // legacy PHL request ID (270333, 270333A). The Rpt080 billing extract identifies a request by its lab letter and the
-  // last five characters of its number, so those must not match another request of the same lab.
+  // Automatic: two-digit year + counter (260103), skipping any number already used; MHL (HP lab) numbers have no
+  // prefix, another lab's keep its code (PA260103). By hand: a number such as a legacy PHL request ID (270333, 270333A);
+  // "HP" typed in front of an MHL number is dropped. The Rpt080 billing extract identifies a request by its lab letter
+  // and the last five characters of its number, so those must not match another request of the same lab.
   const transIdOf = (lab, number) => R.transId(lab, number);
+  const typedRequestNumber = (lab, v) => { const n = text(v, 20).toUpperCase(); return R.UNPREFIXED_LABS.includes(lab) ? n.replace(new RegExp(`^${lab}(?=\\d{6,}[A-Z]?$)`), '') : n; };
   function requestNumberProblem(lab, number) {
     const n = String(number || '');
     // Letters and digits, optionally in parts joined by single hyphens; the last five (the billing trans ID) letters and digits only.
@@ -738,7 +786,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   }
   function checkRequestNumber({ query }) {
     const def = REQUEST_TYPES[text(query.type, 20)] || REQUEST_TYPES['NECRO-FULL'];
-    const number = text(query.number, 20).toUpperCase();
+    const number = typedRequestNumber(def.lab, query.number);
     const problem = requestNumberProblem(def.lab, number);
     return { number, ok: !problem, problem, transId: problem ? '' : transIdOf(def.lab, number) };
   }
@@ -771,7 +819,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const today = clock.today();
     const lab = def.lab;
     const yy = today.slice(2, 4);
-    const manual = text(requestNumber, 20).toUpperCase();
+    const manual = typedRequestNumber(lab, requestNumber);
     if (manual) { const problem = requestNumberProblem(lab, manual); if (problem) fail(problem); }
     const number = manual || nextRequestNumber(lab, today, { take: true });
     const request = {
@@ -1253,7 +1301,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       organs: protocol.organs.map((o) => ({ organ: o.organ, weigh: o.weigh, weight: null, block: o.block === '' ? null : (/^\d+$/.test(o.block) ? Number(o.block) : o.block),
         notCollected: false, findings: [], fixative: o.fixative || '', freeze: o.freeze || '', measure: !!o.measure, instructions: o.description || '' })),
       observations: '', perfusion: protocol.perfusion || '',
-      extras: Object.fromEntries(NECROPSY_EXTRAS.map((e) => [e.key, e.kind === 'count' ? 0 : false])),
+      // The protocol's collections tick the matching charges: blood taken (CBC, chemistry, other) and biohazard disposal.
+      extras: Object.fromEntries(NECROPSY_EXTRAS.map((e) => [e.key, e.kind === 'count' ? 0
+        : (e.key === 'bloodCollection' && PROT.takesBlood(protocol.collections)) || (e.key === 'biohazard' && !!protocol.collections?.biohazard)])),
       approvedBy: null, approvedAt: null, chargeIds: [], history: [],
     };
   }
@@ -2352,7 +2402,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function blockMatch(blockNo, excludeRequestId = null) {
     const b = String(blockNo || '').toUpperCase().replace(/\s+/g, '');
     if (b.length < 6) return null;
-    return state.subjects.find((x) => x.requestId !== excludeRequestId && (x.phl === b || x.phl.slice(0, 8) === b)) || null;
+    const digits = (b.match(/^(\d{8})[A-Z]$/) || [])[1];
+    return state.subjects.find((x) => x.requestId !== excludeRequestId && (x.phl === b || x.phl.slice(0, 8) === b || (digits && x.phl === digits))) || null;
   }
 
   function ihcDetail({ params }) {
@@ -2714,7 +2765,10 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function protocolDetail({ params }) {
     const [kind, id] = params;
     const p = getProtocol(kind, id);
-    return { kind, protocol: p, problems: PROT.protocolProblems(p, kind), studies: studiesUsing(kind, p).map((st) => ({ id: st.id, zap: st.zap, title: st.title })),
+    return { kind, protocol: kind === 'necropsy' ? { ...p, collections: PROT.collectionsOf(p.collections) } : p, problems: PROT.protocolProblems(p, kind),
+      studies: studiesUsing(kind, p).map((st) => ({ id: st.id, zap: st.zap, title: st.title })),
+      trimProtocols: kind === 'necropsy' ? state.protocols.trim.filter((t) => !t.obsolete).map((t) => ({ id: t.id, name: t.name })) : [],
+      suggestedTrimId: kind === 'necropsy' ? suggestedTrim(p)?.id ?? null : null,
       organs: state.library.organs.filter((o) => o.active !== false).map((o) => ({ name: o.name, sex: o.sex })),
       history: state.audit.filter((x) => x.entity === `protocol-${kind}` && x.entityId === p.id).slice(-30).reverse() };
   }
@@ -2728,6 +2782,31 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       weigh: !!st.weigh, measure: !!st.measure, description: text(st.description, 300) })).filter((st) => st.organ).map((st, i) => ({ seq: i + 1, ...st })) };
   }
 
+  // The necropsy protocol as a PDF for the investigator: on its own (with a trim protocol chosen on the page, or the one
+  // of the same name), or a study's, with the study's groups and both its protocols.
+  function protocolPdf({ params, query }) {
+    const nec = getProtocol('necropsy', params[0]);
+    const want = text(query.trim, 10);
+    const trim = want === 'none' ? null : want ? getProtocol('trim', want) : suggestedTrim(nec);
+    return { __file: necropsyProtocolPdf({ nec, trim, madeAt: clock.now(), madeBy: by() }) };
+  }
+  function studyProtocolPdf({ params }) {
+    const s = getStudy(params[0]);
+    const nec = necProtocol(s.necropsyProtocolId) || firstUsable(state.protocols.necropsy);
+    if (!nec) fail('This study has no necropsy protocol.');
+    const trim = s.trimProtocolId != null ? trimProtocol(s.trimProtocolId) : null;
+    const requests = state.requests.filter((r) => r.studyId === s.id).map((r) => r.number);
+    return { __file: necropsyProtocolPdf({ nec, trim, requests, madeAt: clock.now(), madeBy: by(),
+      study: { zap: s.zap, title: s.title, piName: piName(s.pi), inst: s.pi?.inst || '', acuc: s.acuc, groups: s.groups || [] } }) };
+  }
+  // The trim protocol to print with a necropsy protocol: the one with the same name, else the one its studies use.
+  function suggestedTrim(nec) {
+    const same = state.protocols.trim.find((t) => !t.obsolete && t.name.toLowerCase() === nec.name.toLowerCase());
+    if (same) return same;
+    const used = studiesUsing('necropsy', nec).map((st) => trimProtocol(st.trimProtocolId)).filter((t) => t && !t.obsolete);
+    return used[0] || null;
+  }
+
   function createProtocol({ params, body }) {
     const kind = params[0];
     const copy = body.copyFrom ? getProtocol(kind, body.copyFrom) : null;
@@ -2739,7 +2818,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       id: nextProtocolId(kind), name, description: text(body.description ?? copy?.description, 500), date: clock.today(), approved: false, obsolete: false,
       approvedBy: '', dateApproved: '', instructions: text(body.instructions ?? copy?.instructions, 2000), source: 'pilot', zaphodId: null,
       ...(kind === 'necropsy' ? { weighAnimal: body.weighAnimal == null ? (copy ? copy.weighAnimal : true) : !!body.weighAnimal,
-        perfusion: ['', 'whole', 'lung', 'liver'].includes(body.perfusion) ? body.perfusion : (copy?.perfusion || '') } : {}),
+        perfusion: ['', 'whole', 'lung', 'liver'].includes(body.perfusion) ? body.perfusion : (copy?.perfusion || ''),
+        collections: PROT.collectionsOf(body.collections ?? copy?.collections) } : {}),
       ...rows,
     };
     protoList(kind).push(p);
@@ -2760,6 +2840,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (kind === 'necropsy') {
       if (body.weighAnimal != null) p.weighAnimal = !!body.weighAnimal;
       if (body.perfusion != null && ['', 'whole', 'lung', 'liver'].includes(body.perfusion)) p.perfusion = body.perfusion;
+      // Fields left out of the body keep what was saved.
+      if (body.collections != null) p.collections = PROT.collectionsOf({ ...PROT.collectionsOf(p.collections), ...body.collections });
     }
     if (body.steps || body.organs) Object.assign(p, protocolRows(kind, body));
     const wasApproved = p.approved;
@@ -2829,7 +2911,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     for (const kind of ['necropsy', 'trim']) {
       for (const p of parsed[kind]) {
         const existing = match(kind, p);
-        const fields = { ...p, source, approvedBy: p.approvedBy || '', dateApproved: p.dateApproved || '' };
+        // Zaphod has no collections: a protocol replaced by an import keeps the boxes ticked in the LIMS.
+        const fields = { ...p, source, approvedBy: p.approvedBy || '', dateApproved: p.dateApproved || '',
+          ...(kind === 'necropsy' ? { collections: PROT.collectionsOf(existing?.collections ?? p.collections) } : {}) };
         if (existing) { Object.assign(existing, fields, { id: existing.id }); idMap[kind].set(p.zaphodId, existing.id); }
         else { const np = { id: nextProtocolId(kind), ...fields }; protoList(kind).push(np); idMap[kind].set(p.zaphodId, np.id); }
         ensureOrgans((kind === 'trim' ? p.organs : p.steps).map((r) => r.organ), source);
@@ -2902,6 +2986,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (n.length < 6) return null;
     const exact = state.subjects.find((s) => s.phl === n);
     if (exact) return exact;
+    // A label from before December 2026 has a letter after the eight digits (26000404A); the number is now 26000404.
+    const digits = (n.match(/^(\d{8})[A-Z]$/) || [])[1];
+    if (digits) { const d = state.subjects.find((s) => s.phl === digits); if (d) return d; }
     const loose = state.subjects.filter((s) => s.phl.slice(0, 8) === n);
     return loose.length === 1 ? loose[0] : null;
   }
@@ -3973,6 +4060,10 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   const getScanner = (id) => WSI().scanners.find((x) => x.id === id) || null;
   const scannerName = (id) => getScanner(id)?.name || id;
   const SCANNER_STATUS = ['Available', 'In use', 'Maintenance', 'Out of service'];
+  const FILE_NAMES = ['slide', 'number'];
+  // Scanners saved before these settings existed get the defaults (the AT2's names are image numbers).
+  const fileNamesOf = (s) => (FILE_NAMES.includes(s?.fileNames) ? s.fileNames : s?.id === 'AT2' ? 'number' : 'slide');
+  const sinceOf = (s) => (isDate(s?.since) ? s.since : '');
   const SCAN_CODES = ['HP001006', 'HP001007', 'HP001009'];
   const liveImages = () => WSI().images.filter((x) => x.status !== 'REMOVED');
   const imagesOfSubject = (subjectId) => WSI().images.filter((x) => x.subjectId === subjectId && x.status === 'MATCHED');
@@ -3983,7 +4074,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const req = subject ? requestOf(subject) : null;
     return { id: x.id, fileName: x.fileName, path: x.path, format: x.format, scannerId: x.scannerId, scannerName: scannerName(x.scannerId), scannerStated: x.scannerStated,
       subjectId: subject?.id || null, phl: subject?.phl || null, label: subject?.label || '', requestId: req?.id || null, requestNumber: req?.number || null,
-      zap: req ? studyOf(req)?.zap || null : null, block: x.block, slide: x.slide, stain: x.stain, mag: x.mag, channels: x.channels.length, barcode: x.barcode,
+      zap: req ? studyOf(req)?.zap || null : null, block: x.block, slide: x.slide, stain: x.stain, tissue: x.tissue || '', imageNumber: x.imageNumber || '',
+      mag: x.mag, channels: x.channels.length, barcode: x.barcode,
       scannedOn: x.scannedOn, scannedAt: x.scannedAt, status: x.status, idText: x.idText, idFrom: x.idFrom, sizeBytes: x.sizeBytes, link: x.link || '',
       scanCode: WSIX.scanCharge(x.scannerId, x).code };
   }
@@ -4015,7 +4107,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function wsiHome() {
     const live = liveImages();
     return {
-      scanners: WSI().scanners.map((s) => ({ ...s, images: live.filter((x) => x.scannerId === s.id).length,
+      scanners: WSI().scanners.map((s) => ({ ...s, fileNames: fileNamesOf(s), since: sinceOf(s), images: live.filter((x) => x.scannerId === s.id).length,
         lastScan: live.filter((x) => x.scannerId === s.id).map(scanStamp).sort().at(-1) || '' })),
       queue: scanQueue(),
       images: live.filter((x) => x.status === 'MATCHED').sort(newestFirst).slice(0, 1000).map(imageSummary),
@@ -4030,7 +4122,11 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
 
   // Files already imported (or removed from the LIMS), so a folder can be read again without re-reading every header
   // and a removed record does not come back.
-  function wsiKnown() { return { keys: WSI().images.map((x) => x.fileKey) }; }
+  // nameKeys: the same file reached by another route (a browser folder, then the server's P:\Static) is known by name
+  // and size; an .afi (a few lines of XML) only by its path.
+  function wsiKnown() {
+    return { keys: WSI().images.map((x) => x.fileKey), nameKeys: WSI().images.filter((x) => x.sizeBytes && x.format !== 'AFI').map((x) => `${x.fileName.toLowerCase()}|${x.sizeBytes}`) };
+  }
 
   function importImages({ body }) {
     const files = Array.isArray(body.files) ? body.files.slice(0, 2000) : [];
@@ -4062,20 +4158,43 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       const stated = f.modelStated ? getScanner(f.model) : null;
       const scanner = bySerial || stated || chosen || getScanner(f.model) || getScanner('AT2');
       const conflict = chosen && scanner.id !== chosen.id ? `Read from the ${chosen.name} folder or choice, but the file says ${scanner.name}.` : '';
-      const info = { fileName, barcode: text(f.barcode, 80), slideId: text(f.slideId, 80), internalName: text(f.internalName, 120) };
+      // A label barcode holds about twenty fields, so it is kept whole.
+      const info = { fileName, barcode: text(f.barcode, 400), slideId: text(f.slideId, 80), internalName: text(f.internalName, 120) };
       const phlOf = (id) => subjectByPhl(id.hasLetter ? id.phl : id.digits);
-      const id = WSIX.slideIdOf(info, phlOf);
+      // Image-number file names: the scanner's setting, or (when the file does not say which scanner it is) the setting
+      // of the model it looks like, so choosing another scanner on the page does not let an AT2 number through. A plain
+      // TIFF exported by hand is not a scanner's own file.
+      const guessed = f.modelStated ? null : getScanner(f.model);
+      const numberNames = f.format !== 'TIFF' && (fileNamesOf(scanner) === 'number' || (guessed && fileNamesOf(guessed) === 'number'));
+      const id = WSIX.slideIdOf(info, phlOf, { numberNames });
       const subject = id ? phlOf(id) : null;
+      const label = WSIX.parseLabelBarcode(info.barcode);
+      const labelMatched = !!(subject && id?.from === 'slide label barcode');
+      const notes = [];
+      if (!subject && numberNames && !info.barcode && !info.slideId) notes.push(`The ${scanner.name} names its files with its own image numbers, so the slide can only be found from a barcode in the file, and this file has none. Assign it by hand.`);
+      if (label) {
+        for (const p of label.problems) notes.push(`Slide label: ${p}.`);
+        if (!label.phl) notes.push('The slide label barcode has no GUID (MHL number).');
+        else if (!labelMatched) notes.push(`The slide label names ${label.phl}, which is not an MHL number in the LIMS (or matches more than one)${subject ? `; the image was matched from the ${id.from} instead` : ''}.`);
+      }
+      // PHL.exe request numbers (270333, 270333A) are compared only with requests numbered the same way.
+      if (labelMatched && label.requestNumber) {
+        const legacy = (v) => (String(v || '').toUpperCase().match(/^(\d{6})[A-Z]?$/) || [])[1];
+        const onLabel = legacy(label.requestNumber); const onRequest = legacy(requestOf(subject).number);
+        if (onLabel && onRequest && onLabel !== '000000' && onLabel !== onRequest) notes.push(`The slide label says request ${label.requestNumber}, but ${subject.phl} is on request ${requestOf(subject).number}.`);
+      }
       const x = {
         id: nextId(), runId: run.id, scannerId: scanner.id, scannerStated: !!(bySerial || stated || chosen),
         format: ['SVS', 'AFI', 'QPTIFF', 'TIFF'].includes(f.format) ? f.format : 'TIFF', fileName, path, sizeBytes, fileKey, ...info,
         idFrom: id?.from || '', idText: text(id?.text, 120), subjectId: subject?.id ?? null, block: text(id?.block, 6), slide: text(id?.slide, 6), stain: text(id?.stain, 40),
+        labelFields: label ? Object.fromEntries(Object.entries(WSIX.labelFacts(label)).map(([k, v]) => [k, Array.isArray(v) ? v.slice(0, 4).map((t) => text(t, 80)) : text(v, 80)])) : null,
+        tissue: labelMatched ? text(WSIX.labelTissue(label), 60) : '', imageNumber: numberNames ? WSIX.imageNumberOf(info) : '',
         mag: [5, 10, 20, 40, 60].includes(Number(f.mag)) ? Number(f.mag) : null, mpp: Number(f.mpp) > 0 && Number(f.mpp) < 10 ? Math.round(Number(f.mpp) * 10000) / 10000 : null,
         width: Number.isInteger(f.width) ? f.width : null, height: Number.isInteger(f.height) ? f.height : null,
         channels: (Array.isArray(f.channels) ? f.channels : []).slice(0, 20).map((c) => ({ name: text(c?.name, 60), biomarker: text(c?.biomarker, 60), exposure: text(c?.exposure, 20), file: text(c?.file, 200) })).filter((c) => c.name),
         scannedOn: isDate(f.scannedOn) ? f.scannedOn : '', scannedAt: /^\d{2}:\d{2}$/.test(f.scannedAt || '') ? f.scannedAt : '',
         serial, operator: text(f.operator, 60), hasLabel: !!f.hasLabel, hasMacro: !!f.hasMacro,
-        warnings: [...(Array.isArray(f.warnings) ? f.warnings : []).slice(0, 5).map((w) => text(w, 200)), ...(conflict ? [conflict] : [])], description: text(f.description, 1200),
+        warnings: [...(Array.isArray(f.warnings) ? f.warnings : []).slice(0, 5).map((w) => text(w, 200)), ...(conflict ? [conflict] : []), ...notes], description: text(f.description, 1200),
         status: subject ? 'MATCHED' : 'UNMATCHED', removed: null, chargeId: null, link: '',
         history: [{ at: clock.now(), by: by(), action: `Imported from ${run.label}` }],
       };
@@ -4213,9 +4332,11 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (body.folder != null) s.folder = text(body.folder, 400);
     if (body.serials != null) s.serials = (Array.isArray(body.serials) ? body.serials : String(body.serials).split(',')).map((x) => text(x, 60)).filter(Boolean).slice(0, 10);
     if (body.notes != null) s.notes = text(body.notes, 500);
-    audit('SCANNER_EDITED', 'wsi', 0, `${s.name}: ${s.status}${s.folder ? `, folder ${s.folder}` : ''}`);
+    if (body.fileNames != null) { if (!FILE_NAMES.includes(body.fileNames)) fail('Choose what the scanner\'s file names are.'); s.fileNames = body.fileNames; }
+    if (body.since != null) { const d = text(body.since, 10); if (d && !isDate(d)) fail('The date files are read from is not a valid date.'); s.since = d; }
+    audit('SCANNER_EDITED', 'wsi', 0, `${s.name}: ${s.status}${s.folder ? `, folder ${s.folder}` : ''}${fileNamesOf(s) === 'number' ? ', file names are image numbers' : ''}${s.since ? `, files from ${s.since}` : ''}`);
     commit();
-    return { scanner: s };
+    return { scanner: { ...s, fileNames: fileNamesOf(s), since: sinceOf(s) } };
   }
 
   // Scanning is done for these MHL numbers: they move on to the next work area.
@@ -4504,6 +4625,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['GET', /^\/api\/protocols$/, listProtocols],
     ['POST', /^\/api\/protocols\/import$/, importProtocols],
     ['GET', /^\/api\/protocols\/(necropsy|trim)\/(\d+)$/, protocolDetail],
+    ['GET', /^\/api\/protocols\/necropsy\/(\d+)\/pdf$/, protocolPdf],
+    ['GET', /^\/api\/studies\/(\d+)\/protocol\.pdf$/, studyProtocolPdf],
     ['PUT', /^\/api\/protocols\/(necropsy|trim)\/(\d+)$/, editProtocol],
     ['POST', /^\/api\/protocols\/(necropsy|trim)$/, createProtocol],
     ['POST', /^\/api\/protocols\/(necropsy|trim)\/(\d+)\/approve$/, setProtocolFlag('approve')],

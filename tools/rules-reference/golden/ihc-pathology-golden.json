@@ -24301,7 +24301,7 @@
  ],
  "pathologyCases": [
   {
-   "name": "Seed case 26000300A",
+   "name": "Seed case 26000300",
    "case": {
     "tissues": [
      {
@@ -24469,7 +24469,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000301A",
+   "name": "Seed case 26000301",
    "case": {
     "tissues": [
      {
@@ -24637,7 +24637,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000302A",
+   "name": "Seed case 26000302",
    "case": {
     "tissues": [
      {
@@ -24806,7 +24806,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000303A",
+   "name": "Seed case 26000303",
    "case": {
     "tissues": [
      {
@@ -24950,7 +24950,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000304A",
+   "name": "Seed case 26000304",
    "case": {
     "tissues": [
      {
@@ -25125,7 +25125,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000305A",
+   "name": "Seed case 26000305",
    "case": {
     "tissues": [
      {
@@ -25300,7 +25300,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000308A",
+   "name": "Seed case 26000308",
    "case": {
     "tissues": [
      {
@@ -25470,7 +25470,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000319A",
+   "name": "Seed case 26000319",
    "case": {
     "tissues": [
      {
@@ -25542,7 +25542,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000320A",
+   "name": "Seed case 26000320",
    "case": {
     "tissues": [
      {
@@ -25601,7 +25601,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000321A",
+   "name": "Seed case 26000321",
    "case": {
     "tissues": [
      {
@@ -26036,7 +26036,7 @@
    "cases": [
     {
      "subjectId": 1140,
-     "phl": "26000300A",
+     "phl": "26000300",
      "label": "1",
      "groupKey": "G1",
      "sex": "F",
@@ -26199,7 +26199,7 @@
     },
     {
      "subjectId": 1142,
-     "phl": "26000301A",
+     "phl": "26000301",
      "label": "2",
      "groupKey": "G1",
      "sex": "F",
@@ -26362,7 +26362,7 @@
     },
     {
      "subjectId": 1144,
-     "phl": "26000302A",
+     "phl": "26000302",
      "label": "3",
      "groupKey": "G1",
      "sex": "F",
@@ -26526,7 +26526,7 @@
     },
     {
      "subjectId": 1148,
-     "phl": "26000304A",
+     "phl": "26000304",
      "label": "5",
      "groupKey": "G2",
      "sex": "F",
@@ -26692,7 +26692,7 @@
     },
     {
      "subjectId": 1150,
-     "phl": "26000305A",
+     "phl": "26000305",
      "label": "6",
      "groupKey": "G2",
      "sex": "F",
@@ -26858,7 +26858,7 @@
     },
     {
      "subjectId": 1156,
-     "phl": "26000308A",
+     "phl": "26000308",
      "label": "9",
      "groupKey": "G3",
      "sex": "M",
@@ -27237,42 +27237,42 @@
    "animals": [
     {
      "id": 1140,
-     "phl": "26000300A",
+     "phl": "26000300",
      "label": "1",
      "group": "G1",
      "sex": "F"
     },
     {
      "id": 1142,
-     "phl": "26000301A",
+     "phl": "26000301",
      "label": "2",
      "group": "G1",
      "sex": "F"
     },
     {
      "id": 1144,
-     "phl": "26000302A",
+     "phl": "26000302",
      "label": "3",
      "group": "G1",
      "sex": "F"
     },
     {
      "id": 1148,
-     "phl": "26000304A",
+     "phl": "26000304",
      "label": "5",
      "group": "G2",
      "sex": "F"
     },
     {
      "id": 1150,
-     "phl": "26000305A",
+     "phl": "26000305",
      "label": "6",
      "group": "G2",
      "sex": "F"
     },
     {
      "id": 1156,
-     "phl": "26000308A",
+     "phl": "26000308",
      "label": "9",
      "group": "G3",
      "sex": "M"
@@ -27406,7 +27406,7 @@
    "cases": [
     {
      "subjectId": 1478,
-     "phl": "26000319A",
+     "phl": "26000319",
      "label": "1",
      "groupKey": "All",
      "sex": "",
@@ -27478,7 +27478,7 @@
     },
     {
      "subjectId": 1480,
-     "phl": "26000320A",
+     "phl": "26000320",
      "label": "2",
      "groupKey": "All",
      "sex": "",
@@ -27626,14 +27626,14 @@
    "animals": [
     {
      "id": 1478,
-     "phl": "26000319A",
+     "phl": "26000319",
      "label": "1",
      "group": "All",
      "sex": ""
     },
     {
      "id": 1480,
-     "phl": "26000320A",
+     "phl": "26000320",
      "label": "2",
      "group": "All",
      "sex": ""

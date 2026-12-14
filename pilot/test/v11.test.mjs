@@ -341,7 +341,7 @@ test('making a NAS request from an estimate needs its species; older estimates g
   for (const w of old.ihcRequests) delete w.reagentAtCost;
   fresh({ state: old });
   assert.deepEqual(m.nasLinks, [{ nasId: m.nasId, phases: [0] }]);
-  assert.equal(old.version, 12);
+  assert.equal(old.version, 13);
   assert.ok(old.ihcRequests.every((w) => w.reagentAtCost === false), 'requests priced before version 11 keep their estimate without antibodies at cost');
 });
 

@@ -503,3 +503,4 @@ button.cal-line:hover { background: var(--hema-wash); }
   .cal-day { min-height: 92px; }
   .cal-chip { white-space: normal; }
 }
+.form label.inline, label.inline { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-weight: 400; }
