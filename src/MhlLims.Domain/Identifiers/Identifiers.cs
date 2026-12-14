@@ -104,20 +104,47 @@ public static class PhlNumberGenerator
 
 public static class RequestNumberGenerator
 {
-    public static string CounterName(string labCode) => "REQ-" + labCode.ToUpperInvariant();
+    /// <summary>One counter for every lab: since December 2026 request numbers carry no lab code, so the labs share one series.</summary>
+    public const string SharedCounterName = "REQ";
+
+    /// <summary>Kept for callers written before the shared counter; every lab now gets <see cref="SharedCounterName"/>.</summary>
+    public static string CounterName(string labCode) => SharedCounterName;
 
     public static short CounterPeriod(DateOnly receivedDate) => (short)(receivedDate.Year % 100);
 
-    /// <summary>Labs whose request numbers carry no lab code in front: MHL (HP) numbers are written like PHL.exe request IDs.</summary>
-    public static readonly IReadOnlySet<string> UnprefixedLabs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "HP" };
+    /// <summary>Labs whose request numbers carry no lab code in front: every lab (HP and PA), like PHL.exe request IDs.</summary>
+    public static readonly IReadOnlySet<string> UnprefixedLabs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "HP", "PA" };
 
-    /// <summary>Two-digit year + at least four digits, e.g. 270123 for MHL (HP); another lab's code goes in front (PA270123).</summary>
+    /// <summary>Six digits: two-digit year + a four-digit counter, e.g. 270123, for every lab.</summary>
     public static string Format(string labCode, DateOnly receivedDate, int counterValue)
     {
         if (counterValue < 1) throw new DomainException("Counter values start at 1.");
-        return (UnprefixedLabs.Contains(labCode) ? string.Empty : labCode.ToUpperInvariant())
-               + (receivedDate.Year % 100).ToString("D2", CultureInfo.InvariantCulture)
+        if (counterValue > 9999) throw new DomainException("More than 9,999 requests in one year: a request number has six digits.");
+        return (receivedDate.Year % 100).ToString("D2", CultureInfo.InvariantCulture)
                + counterValue.ToString("D4", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// A follow-on request on the same MHL numbers is its first request's number with a letter (270123A, 270123B ...),
+    /// PHL.exe's "daughter letter". The next letter comes after the highest already used; null after Z.
+    /// </summary>
+    public static char? NextFollowOnLetter(IEnumerable<char> usedLetters)
+    {
+        var top = usedLetters.Where(c => c is >= 'A' and <= 'Z').DefaultIfEmpty('\0').Max();
+        if (top == '\0') return 'A';
+        return top == 'Z' ? null : (char)(top + 1);
+    }
+
+    /// <summary>The six digits of a request number and its follow-on letter, if it is written that way (270123 or 270123A).</summary>
+    public static bool TryParse(string? text, out string baseNumber, out char? letter)
+    {
+        baseNumber = string.Empty; letter = null;
+        var t = (text ?? string.Empty).Trim().ToUpperInvariant();
+        if (t.Length is < 6 or > 7 || !t[..6].All(char.IsAsciiDigit)) return false;
+        if (t.Length == 7 && t[6] is < 'A' or > 'Z') return false;
+        baseNumber = t[..6];
+        letter = t.Length == 7 ? t[6] : null;
+        return true;
     }
 }
 

@@ -17,6 +17,7 @@ import { exec } from 'node:child_process';
 import { createCore } from './core/core.mjs';
 import { seedState } from './core/seed.mjs';
 import { readSheet } from './core/sheets.mjs';
+import { decodeInstrumentText } from './core/bloodwork.mjs';
 import { readSlideFile, FOLDER_EXTENSIONS, afiChannelFiles } from './core/wsi.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -122,11 +123,13 @@ async function readInstrumentFolders() {
       try {
         const bytes = readFileSync(full);
         const body = kind === 'chemistry' || /\.(txt|log)$/i.test(name)
-          ? { fileName: name, text: bytes.toString('utf8'), source: 'folder' }
+          ? { fileName: name, text: decodeInstrumentText(new Uint8Array(bytes)), source: 'folder' }
           : { fileName: name, grid: (await readSheet(new Uint8Array(bytes), name)).grid, source: 'folder' };
         result = core.handle('POST', '/api/bloodwork/import', {}, body);
       } catch (e) { result = { status: 400, json: { error: e.message } }; }
       if (result.status !== 200) { files.push({ name, error: result.json.error }); continue; }
+      // A printout that could not be read stays in the folder (and is kept under Captures, to look at or read again).
+      if (result.json.error && !result.json.imported && !result.json.duplicates) { files.push({ name, ...result.json, error: `${result.json.error} It was left in the folder.` }); continue; }
       // A file that was only partly read stays where it is, so nothing in it is lost.
       if (result.json.truncated) { files.push({ name, ...result.json, error: 'Only part of this file was read (it is larger than the pilot accepts), so it was left in the folder.' }); continue; }
       try {

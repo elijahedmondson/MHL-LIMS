@@ -69,14 +69,77 @@ function findTime(line) {
   return `${pad(h)}:${m[2]}`;
 }
 
+// ---------- text as the analyzer sent it ----------
+// Bytes from a serial port or a PuTTY log: UTF-8 if they are valid UTF-8, otherwise Windows-1252 (which maps every byte
+// to a character, so nothing is lost and µ, 0xB5, reads as µ). The same in the browser and on the server.
+const CP1252 = { 0x80: 0x20ac, 0x82: 0x201a, 0x83: 0x192, 0x84: 0x201e, 0x85: 0x2026, 0x86: 0x2020, 0x87: 0x2021, 0x88: 0x2c6, 0x89: 0x2030, 0x8a: 0x160, 0x8b: 0x2039,
+  0x8c: 0x152, 0x8e: 0x17d, 0x91: 0x2018, 0x92: 0x2019, 0x93: 0x201c, 0x94: 0x201d, 0x95: 0x2022, 0x96: 0x2013, 0x97: 0x2014, 0x98: 0x2dc, 0x99: 0x2122, 0x9a: 0x161,
+  0x9b: 0x203a, 0x9c: 0x153, 0x9e: 0x17e, 0x9f: 0x178 };
+export function decodeInstrumentText(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { /* not UTF-8 */ }
+  let out = '';
+  for (let i = 0; i < b.length; i += 8192) out += String.fromCharCode(...Array.from(b.subarray(i, i + 8192), (x) => CP1252[x] || x));
+  return out;
+}
+
+// Analyzers drive a printer, and what they send can carry printer commands and padding that a person never sees:
+// ESC sequences (bold, initialise, line feed), NUL fill, backspace overstrike for bold, form feeds, XON/XOFF. Removed
+// before reading, so "Patient ID" and analyte names are found wherever they start. The capture keeps the original.
+const NAMES = { 0: 'NUL', 1: 'SOH', 2: 'STX', 3: 'ETX', 4: 'EOT', 5: 'ENQ', 6: 'ACK', 7: 'BEL', 8: 'BS', 9: 'TAB', 10: 'LF', 11: 'VT', 12: 'FF', 13: 'CR', 14: 'SO', 15: 'SI',
+  16: 'DLE', 17: 'XON', 18: 'DC2', 19: 'XOFF', 20: 'DC4', 21: 'NAK', 22: 'SYN', 23: 'ETB', 24: 'CAN', 25: 'EM', 26: 'SUB', 27: 'ESC', 28: 'FS', 29: 'GS', 30: 'RS', 31: 'US', 127: 'DEL' };
+export function cleanPrintout(text) {
+  let t = String(text || '');
+  t = t.replace(/\x1b\[[0-9;?]*[@-~]/g, '');                         // ANSI (VT100) sequences
+  t = t.replace(/[\x1b\x1c\x1d][\s\S]([\x00-\x08\x0e-\x1f\x80-\xff](?=[\s\S]))?/g, '');   // ESC/FS/GS, its command and a binary parameter
+  while (/[^\n\x08]\x08/.test(t)) t = t.replace(/[^\n\x08]\x08/g, '');   // overstrike: "P<BS>P" prints a bold P
+  t = t.replace(/\r\n?/g, '\n').replace(/[\f\v]/g, '\n');
+  t = t.replace(/[\x00-\x08\x0e-\x1f\x7f\x80-\x9f\ufffd]/g, '').replace(/\u00a0/g, ' ');
+  return t;
+}
+// Invisible characters made visible, for looking at a capture: <ESC>, <NUL> ... (tabs and line ends are kept).
+export function showControls(text) {
+  return String(text || '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, (c) => `<${NAMES[c.charCodeAt(0)]}>`).replace(/\r\n?/g, (m) => (m === '\r\n' ? '<CR>\n' : '<CR>\n'));
+}
+// What a capture holds, to tell a settings problem (wrong speed or parity gives mostly unreadable characters) from a
+// format problem (readable text the LIMS does not recognize).
+export function captureStats(text) {
+  const t = String(text || '');
+  const counts = {};
+  let unreadable = 0; let printable = 0;
+  for (const ch of t) {
+    const c = ch.codePointAt(0);
+    if (c === 10 || c === 13 || c === 9) continue;
+    if (c < 32 || c === 127) { const n = NAMES[c]; counts[n] = (counts[n] || 0) + 1; continue; }
+    if ((c >= 0x80 && c <= 0x9f) || c === 0xfffd || (c > 0x7e && !/[µ°±·²³×÷äöüéèàçñ€]/i.test(ch))) unreadable++;
+    else printable++;
+  }
+  const crlf = (t.match(/\r\n/g) || []).length;
+  const cr = (t.match(/\r(?!\n)/g) || []).length;
+  const lf = (t.match(/(?<!\r)\n/g) || []).length;
+  const lineEnds = crlf && !cr && !lf ? 'CR LF' : cr && !crlf && !lf ? 'CR only' : lf && !crlf && !cr ? 'LF only' : crlf + cr + lf ? 'mixed' : 'none';
+  const share = printable + unreadable ? unreadable / (printable + unreadable) : 0;
+  return { length: t.length, controls: counts, unreadable, lineEnds, garbled: t.length >= 40 && share > 0.2 };
+}
+
 // ---------- Abaxis chemistry printouts ----------
 const PUTTY = /=~=~=~=~/;
 const HEADER = /\b(VETSCAN|VS2|PICCOLO)\b/i;
+const ID_LINE = /^(?:patient|sample|animal|pt\.?)\s*id\b/i;
+// A capture that begins part way through a printout: before its first analyzer header (or in all of it) it has lines,
+// but no sample ID. Sent by the listener when the analyzer paused for longer than it waits; joined to the capture before.
+export function startsMidPrintout(text) {
+  const lines = cleanPrintout(text).split('\n').map((l) => l.trim()).filter((l) => l && !PUTTY.test(l));
+  if (!lines.length) return false;
+  const h = lines.findIndex((l) => HEADER.test(l));
+  const before = h < 0 ? lines : lines.slice(0, h);
+  return before.length > 0 && !before.some((l) => ID_LINE.test(l));
+}
 const analyteLine = (l) => { const tok = l.trim().split(/\s+/)[0]; return !!chemCode(tok) && /\d|~|\*/.test(l.slice(l.indexOf(tok) + tok.length)); };
 
 // A PuTTY log can hold several printouts. Splits on PuTTY's log header and on each analyzer header that follows results.
 export function splitPrintouts(text) {
-  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  const lines = cleanPrintout(text).split('\n');
   const out = []; let cur = [];
   const push = () => { if (cur.some(analyteLine)) out.push(cur.join('\n')); cur = []; };
   for (const l of lines) {
@@ -98,13 +161,14 @@ function parseValueTokens(rest) {
     else if (r.value == null && !r.text && /^(~+|\*+|-{2,}|HEM|LIP|ICT|RRR|HHH|LLL|N\/A|INS)$/i.test(tok)) r.text = tok;
     else if ((m = tok.match(/^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)$/))) r.range = { low: Number(m[1]), high: Number(m[2]) };
     else if (/^[HL*]$/.test(tok) && (r.value != null || r.text) && !r.flag) r.flag = tok;
-    else if (!r.unit && /[A-Za-z%µ/]/.test(tok) && (r.value != null || r.text)) r.unit = tok.replace(/^u/, 'µ');
+    // µ arrives as "u", or as "æ" from a printer using code page 437 (where µ is byte 0xE6).
+    else if (!r.unit && /[A-Za-z%µæ/]/.test(tok) && (r.value != null || r.text)) r.unit = tok.replace(/^[uæ]/, 'µ');
   }
   return r;
 }
 
 export function parseAbaxis(text) {
-  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  const lines = cleanPrintout(text).split('\n');
   const header = lines.find((l) => HEADER.test(l)) || '';
   const instrument = /PICCOLO/i.test(header) ? 'PICCOLO' : header ? 'VS2' : 'ABAXIS';
   const res = { instrument, instrumentStated: !!header, kind: 'CHEMISTRY', panel: '', sampleId: '', testedOn: '', testedAt: '', rotorLot: '', serial: '', qc: '', indices: null, analytes: [], raw: String(text || '').slice(0, 6000) };
@@ -237,6 +301,30 @@ export function rangeFor(code, species, ranges, printed) {
 }
 
 // Normalizes an MHL number the way staff key it on the analyzer: upper case, no spaces.
+// MHL numbers close to a sample ID that matched none: one digit different, two digits swapped, a digit missing or one
+// too many, or the animal ID typed instead of the MHL number. candidates: [{ phl, label, ... }]; best first.
+export function nearIds(sampleId, candidates, limit = 5) {
+  const id = normalizeSampleId(sampleId);
+  if (id.length < 4) return [];
+  const why = (phl) => {
+    if (phl.length === id.length) {
+      const diff = [...phl].map((c, i) => (c === id[i] ? -1 : i)).filter((i) => i >= 0);
+      if (diff.length === 1) return 'one digit different';
+      if (diff.length === 2 && diff[1] === diff[0] + 1 && phl[diff[0]] === id[diff[1]] && phl[diff[1]] === id[diff[0]]) return 'two digits swapped';
+      return '';
+    }
+    const [long, short] = phl.length > id.length ? [phl, id] : [id, phl];
+    if (long.length - short.length !== 1) return '';
+    for (let i = 0; i < long.length; i++) if (long.slice(0, i) + long.slice(i + 1) === short) return phl.length > id.length ? 'a digit missing' : 'an extra digit';
+    return '';
+  };
+  const out = [];
+  for (const c of candidates) {
+    const reason = c.label && c.label.length >= 2 && c.label.toUpperCase().replace(/\s+/g, '') === id ? 'the animal ID, not the MHL number' : why(String(c.phl).toUpperCase());
+    if (reason) out.push({ ...c, reason });
+  }
+  return out.slice(0, limit);
+}
 export const normalizeSampleId = (s) => String(s || '').toUpperCase().replace(/\s+/g, '').replace(/^(?:PHL|MHL)#?/, '');   // labels may still carry the old PHL prefix
 
 // ---------- cytology ----------

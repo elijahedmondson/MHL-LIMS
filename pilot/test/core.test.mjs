@@ -28,7 +28,7 @@ function setup() {
 
 test('seed data is consistent', () => {
   const { state } = setup();
-  assert.equal(state.requests.length, 10);   // all from NAS intake; three of them are IHC requests
+  assert.equal(state.requests.length, 11);   // all from NAS intake; four of them are IHC requests, one a follow-on (260097A)
   assert.equal(state.studies.length, 2);
   assert.equal(state.batches.length, 1);
   const b = state.batches[0];
@@ -36,10 +36,11 @@ test('seed data is consistent', () => {
   assert.equal(released.length, b.lineCount);
   assert.ok(released.every((c) => c.batchId === b.id));
   assert.equal(Math.round(released.reduce((a, c) => a + c.amount, 0) * 100) / 100, b.total);
-  const phls = state.subjects.map((s) => s.phl);
-  assert.equal(new Set(phls).size, phls.length, 'MHL numbers are unique');
+  const phls = state.subjects.filter((s) => !s.originId).map((s) => s.phl);
+  assert.equal(new Set(phls).size, phls.length, 'MHL numbers are unique (a follow-on repeats its first request\'s)');
+  assert.ok(state.subjects.filter((s) => s.originId).every((s) => state.subjects.find((x) => x.id === s.originId).phl === s.phl));
   assert.ok(phls.every((p) => /^\d{8}$/.test(p)), 'MHL numbers are eight digits, with no letter');
-  assert.ok(state.requests.filter((r) => r.lab === 'HP' && !r.numberEnteredByHand).every((r) => /^26\d{4}$/.test(r.number)), 'MHL request numbers have no HP in front');
+  assert.ok(state.requests.every((r) => (r.followOf ? /^26\d{4}[A-Z]$/ : /^26\d{4}$/).test(r.number)), 'request numbers are six digits with no lab code (a letter for a follow-on)');
   assert.equal(Object.values(state.necropsies).filter((n) => n.status === 'APPROVED').length, 12);
   assert.equal(state.nas.filter((n) => !n.requestId).length, 3);
 });
@@ -243,7 +244,7 @@ test('reset restores fresh test data and keeps initials', () => {
   ok('PUT', '/api/settings', { initials: 'ZZ' });
   state.requests.pop();
   ok('POST', '/api/reset', {});
-  assert.equal(state.requests.length, 10);
+  assert.equal(state.requests.length, 11);
   assert.equal(state.assays.filter((a) => !/^RNAscope /.test(a.name)).length, ihcCatalog.assays.length, 'the catalog, plus the example RNAscope probes');
   assert.equal(state.settings.initials, 'ZZ');
 });

@@ -39,8 +39,9 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
   const state = emptyState(today);
   state.assays = loadAssays(ihcCatalog);
   const years = [...new Set([addDays(today, -60), today].map((d) => d.slice(2, 4)))];
-  state.counters = { id: 1000, PHL: {}, 'REQ-HP': {}, 'REQ-PA': {}, NAS: {}, ZAP: {}, MH: {} };
-  for (const yy of years) { state.counters.PHL[yy] = 280; state.counters['REQ-HP'][yy] = 96; state.counters['REQ-PA'][yy] = 8; state.counters.MH[yy] = 150; }
+  // One request counter for both labs: request numbers are six digits with no lab code (260096).
+  state.counters = { id: 1000, PHL: {}, REQ: {}, NAS: {}, ZAP: {}, MH: {} };
+  for (const yy of years) { state.counters.PHL[yy] = 280; state.counters.REQ[yy] = 96; state.counters.MH[yy] = 150; }
 
   let minute = 0;
   const clock = { day: today };
@@ -479,6 +480,21 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
   {
     const lung = state.protocols.necropsy.find((p) => p.id === breStudy.necropsyProtocolId);
     lung.collections = PROT.collectionsOf({ cbc: true, chemistry: true, tailSnip: true });
+  }
+
+  // ---- A follow-on request: Ki-67 on the lung tumors of six of Okafor's ZAP2215 mice, on the same MHL numbers as their
+  // first request (so it is numbered after it, with A), paid from a NAS request of its own. Made last, so nothing
+  // above changes. ----
+  const ki67 = state.assays.find((a) => a.status === 'Active' && a.name === 'Ki-67' && a.species === 'Mouse' && a.fixative === '10% NBF');
+  if (ki67) {
+    on(-1, 'BA');
+    const nasKi = nas('okafor', `${yy(-1)}-0486`, { project: '25X0012345.01', authorized: 1500, type: 'MOLEC', n: 6, species: 'MOUSE', description: 'Ki-67 on the lung tumors of six ZAP2215 mice already at MHL (two from each group), scanned at 20x.' });
+    const ihc = { tissue: 'Lungs', sampleType: 'BLOCK', addOn: false, he: { on: false, perBlock: 1 }, unstained: { on: false, perBlock: 1 }, scan: { x20: true, x40: false },
+      stains: [{ assayId: ki67.id, chromogen: 'DAB' }], notes: 'Lung blocks from the ZAP2215 necropsies (block 1).', reagentAtCost: true };
+    const est = call('POST', '/api/requests/ihc-estimate', { n: 6, species: 'MOUSE', fixative: '10%NBF', priority: 'R', ihc }).estimate;
+    const picks = subjectsOf(ids.oka).filter((s, i) => i % 2 === 0);
+    call('POST', '/api/requests', { nasId: nasKi.id, type: 'MOLEC', followOf: ids.oka, subjectIds: picks.map((s) => s.id), priority: 'R', areas: est.areas,
+      lines: est.lines.map((l) => ({ section: l.section, code: l.code, units: l.units })), ihc });
   }
 
   state.settings.initials = '';

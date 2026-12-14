@@ -10,7 +10,8 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 
 | Legacy column | Target | Rule | Basis |
 |---|---|---|---|
-| `r_lab`, `r_req_id` | `LabCode`, `RequestNumber`, crosswalk key `lab|req` | Request number = legacy id; second lab with the same id gets `-<lab>` | Known (rule: open question 8) |
+| `r_lab`, `r_req_id` | `LabCode`, `RequestNumber`, crosswalk key `lab|req` | Request number = legacy id; second lab with the same id gets `-<lab>` (new numbers have no lab code for either lab, so the two labs share one series) | Known (rule: open questions 8, 85) |
+| `r_req_id` with a letter (270333A) | `FollowOfRequestId` | **Not loaded yet**: a follow-on (daughter letter) could point at the request with the same six digits; see open question 91 | Planned |
 | `r_inves_no` | `InvestigatorId` | via `lims.Investigator.LegacySsgInvesNo`; none → placeholder investigator | Known |
 | `r_inves_last/first_mi/title/institute` | `legacy.RequestSource.InvestigatorNameAsEntered`; creates the investigator when missing from the registry | | Known |
 | `r_inves_disp` | `TissueDisposition` | code kept as is | Known |
@@ -30,7 +31,7 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 
 | Legacy column | Target | Rule | Basis |
 |---|---|---|---|
-| `p_phl_no`, `p_req_id`, `p_lab` | `PhlNumber`, `RequestId`, crosswalk key `lab|req|phl` | `IsLegacy = 1`, so repeated PHL numbers are allowed | Known |
+| `p_phl_no`, `p_req_id`, `p_lab` | `PhlNumber`, `RequestId`, crosswalk key `lab|req|phl` | `IsLegacy = 1`, so repeated PHL numbers are allowed. `OriginSubjectId` (a follow-on's line pointing at the first request's) is left empty for now (open question 91) | Known |
 | `p_priority` | `PriorityCode` | R/S/P, anything else → R | Known |
 | `p_alt_id`, `p_an_no` | `AltId`, `AnimalNumber` | | Known |
 | `p_cenrep_no` (ACUC#), `p_comment` (shown as ZAPNbr), `p_study_no`, `p_group` | `legacy.SubjectSource` | used to match Zaphod animals | Known |

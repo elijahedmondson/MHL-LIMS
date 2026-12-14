@@ -22,7 +22,7 @@ import { renderCalendar } from './views/calendarviews.js';
 import { renderReport, renderReportSet } from './views/reports.js';
 import { renderProtocols, renderProtocol } from './views/protocolviews.js';
 import { renderTerminology } from './views/terms.js';
-import { renderBloodwork, renderBloodResult, renderCytology, renderBloodReport } from './views/bloodviews.js';
+import { renderBloodwork, renderBloodResult, renderCytology, renderBloodReport, renderCapture } from './views/bloodviews.js';
 
 const app = $('#app');
 
@@ -41,7 +41,7 @@ async function route() {
     // IHC requests are no longer reviewed here (the web form is gone); an old link opens the IHC request under Molecular.
     if (parts[0] === 'new' && parts[1] === 'ihc') { location.replace(`#/molecular/request/${Number(parts[2])}`); return undefined; }
     if (parts[0] === 'new' && parts[1] === 'created') { setTab('new'); return await renderCreatedPage(app, Number(parts[2]), { another: params.get('nas') != null }); }
-    if (parts[0] === 'new') { setTab('new'); return await renderIntake(app); }
+    if (parts[0] === 'new') { setTab('new'); return await renderIntake(app, { followOn: params.get('followon') }); }
     if (parts[0] === 'studyreport') { setTab(parts[2] === 'pathology' ? 'pathology' : 'necropsy'); return await renderStudyReport(app, Number(parts[1]), parts[2] === 'pathology' ? 'pathology' : 'necropsy'); }
     if (parts[0] === 'necropsy' && parts[1]) { setTab('necropsy'); return await renderNecropsy(app, Number(parts[1])); }
     if (parts[0] === 'necropsy') { setTab('necropsy'); return await renderWorklist(app); }
@@ -56,6 +56,7 @@ async function route() {
     if (parts[0] === 'protocol') { setTab('necropsy'); return await renderProtocol(app, parts[1] === 'trim' ? 'trim' : 'necropsy', Number(parts[2])); }
     if (parts[0] === 'terminology') { setTab('pathology'); return await renderTerminology(app); }
     if (parts[0] === 'bloodwork' && parts[1] === 'result') { setTab('bloodwork'); return await renderBloodResult(app, Number(parts[2])); }
+    if (parts[0] === 'bloodwork' && parts[1] === 'capture' && parts[2]) { setTab('bloodwork'); return await renderCapture(app, Number(parts[2])); }
     if (parts[0] === 'bloodwork' && parts[1] === 'cytology' && parts[2]) { setTab('bloodwork'); return await renderCytology(app, Number(parts[2])); }
     if (parts[0] === 'bloodwork') { setTab('bloodwork'); return await renderBloodwork(app, parts[1] || 'review'); }
     if (parts[0] === 'report' && parts[2] === 'bloodwork') { setTab('bloodwork'); return await renderBloodReport(app, Number(parts[1])); }

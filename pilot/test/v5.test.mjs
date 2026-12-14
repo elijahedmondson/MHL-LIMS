@@ -37,14 +37,14 @@ async function readSample(name) {
 test('Lookup lists show charged so far against the NAS estimate, and flag overruns', () => {
   const { state, call } = fresh();
   const { requests } = call('GET', '/api/requests', null, { status: 'Open' });
-  const oka = requests.find((r) => r.zap === 'ZAP2215');
+  const oka = requests.find((r) => r.zap === 'ZAP2215' && /^\d{6}$/.test(r.number));   // not its follow-on
   const req = state.requests.find((r) => r.id === oka.id);
   const live = state.charges.filter((c) => c.requestId === req.id && c.status !== 'VOID').reduce((n, c) => n + c.amount, 0);
   assert.equal(oka.billing.charged, Math.round(live * 100) / 100);
   assert.equal(oka.billing.estimate, req.estimateTotal);
   assert.equal(oka.billing.authorized, state.nas.find((n) => n.id === req.nasId).authorized);
   assert.equal(oka.billing.state, oka.billing.charged > oka.billing.authorized ? 'OVER_AUTHORIZED' : oka.billing.charged > oka.billing.estimate ? 'OVER_ESTIMATE' : 'OK');
-  const hit = call('GET', '/api/search', null, { q: 'ZAP2215' }).hits[0];
+  const hit = call('GET', '/api/search', null, { q: 'ZAP2215' }).hits.find((h) => h.id === oka.id);
   assert.deepEqual(hit.billing, oka.billing);
   const fresh2 = requests.find((r) => r.billing.charged === 0);
   assert.deepEqual([fresh2.billing.pctOfEstimate, fresh2.billing.state], [0, 'OK']);
@@ -197,7 +197,7 @@ test('saved data from version 4 gets whole-slide imaging', () => {
   const old = structuredClone(state);
   delete old.wsi; old.version = 4;
   createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
-  assert.equal(old.version, 13);   // versions 6 (estimates), 7 to 12 run after it
+  assert.equal(old.version, 14);   // versions 6 (estimates), 7 to 12 run after it
   assert.deepEqual(old.wsi.scanners.map((s) => s.id), ['AT2', 'GT450', 'FL', 'PHENOHT']);
   assert.equal(upgradeToV5(old), false);
 });

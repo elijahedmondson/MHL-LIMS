@@ -112,7 +112,7 @@ test('IHC requests are assigned and worked: Start takes on work nobody was given
   assert.match(t.fails('POST', '/api/ihc/requests/assign', { ids: [987654], to: 'JM' }), /not found/);
   const w2 = t.state.ihcRequests.find((w) => w.requester.last === 'Ferreira');
   assert.deepEqual([list().find((r) => r.id === w2.id).workStatus, w2.assignedTo], ['Not started', undefined]);
-  assert.equal(t.call('GET', '/api/meta').ihc.unassigned, 2, 'Ferreira\'s and Whitcombe\'s are not assigned yet');
+  assert.equal(t.call('GET', '/api/meta').ihc.unassigned, 3, 'Ferreira\'s, Whitcombe\'s and Okafor\'s (on the follow-on 260097A) are not assigned yet');
   assert.equal(t.call('POST', '/api/ihc/requests/assign', { ids: [varga.id, w2.id], to: 'jm' }).changed, 2);
   assert.deepEqual([varga, w2].map((w) => t.state.ihcRequests.find((x) => x.id === w.id).assignedTo), ['JM', 'JM']);
   // Starting work nobody was given takes it on; Done records the day.
@@ -184,7 +184,7 @@ test('a failed Xenium run returns its sections to the queue; panels are checked 
 // ---------- request tabs ----------
 test('every request has a Necropsy tab summary: status, prosector, weights and findings for each MHL number', () => {
   const t = fresh();
-  const bre = t.state.requests.find((r) => r.number === '260101');
+  const bre = t.state.requests.find((r) => r.number === '260102');
   const n = t.call('GET', `/api/requests/${bre.id}/necropsy`);
   assert.deepEqual([n.animals.length, n.approved, n.drafts, n.groups], [6, 0, 1, true]);
   assert.deepEqual([n.animals[0].status, n.animals[0].bodyWeight, n.animals[1].status], ['DRAFT', 26.4, null]);
@@ -254,7 +254,7 @@ test('saved data from version 6 upgrades: NAS requests open, Xenium runs, study 
   for (const s of old.studies) delete s.reportNotes;
   for (const w of old.ihcRequests) { delete w.workStatus; delete w.assignedTo; }
   createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
-  assert.equal(old.version, 13);
+  assert.equal(old.version, 14);
   assert.deepEqual(old.xenium, { runs: [] });
   // A NAS request whose requests are all complete has served its purpose and is closed; the rest stay open.
   const done = (n) => { const reqs = old.requests.filter((r) => r.nasId === n.id); return reqs.length > 0 && reqs.every((r) => r.status === 'Complete'); };

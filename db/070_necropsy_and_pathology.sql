@@ -327,6 +327,7 @@ FROM lims.Subject AS s
 JOIN lims.Request AS r ON r.RequestId = s.RequestId AND r.Status = N'OPEN'
 JOIN lims.RequestArea AS pa ON pa.RequestId = r.RequestId AND pa.AreaCode = N'PATHO'
 LEFT JOIN lims.Study AS st ON st.StudyId = r.StudyId
-LEFT JOIN path.Necropsy AS n ON n.SubjectId = s.SubjectId
-LEFT JOIN path.PathologyCase AS c ON c.SubjectId = s.SubjectId;
+-- A follow-on's line shares the animal's necropsy and case, kept on its first line (OriginSubjectId).
+LEFT JOIN path.Necropsy AS n ON n.SubjectId = COALESCE(s.OriginSubjectId, s.SubjectId)
+LEFT JOIN path.PathologyCase AS c ON c.SubjectId = COALESCE(s.OriginSubjectId, s.SubjectId);
 GO

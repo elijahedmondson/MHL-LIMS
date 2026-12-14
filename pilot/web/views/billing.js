@@ -68,6 +68,7 @@ async function queue(box, meta, reload) {
       if (!p.lines.length) { out.innerHTML = `<p class="note">No approved ${lab} charges between ${fmtDate(start)} and ${fmtDate(end)}. Approve charges in the QC list first.</p>`; return; }
       out.innerHTML = `
         <p><strong>${p.lines.length} approved charges, ${money(p.total)}</strong>, from ${new Set(p.lines.map((l) => l.requestNumber)).size} requests.</p>
+        ${(p.warnings || []).map((w) => `<p class="note">${esc(w)}</p>`).join('')}
         <table class="t"><thead><tr><th>Request</th><th>Date</th><th>Code</th><th class="n">Units</th><th class="n">Amount</th></tr></thead><tbody>
           ${p.lines.slice(0, 40).map((l) => `<tr><td>${esc(l.requestNumber)}</td><td>${fmtDate(l.date)}</td><td class="code">${esc(l.code)}</td><td class="n">${l.units}</td><td class="n">${money(l.amount)}</td></tr>`).join('')}
         </tbody></table>${p.lines.length > 40 ? `<p class="small muted">and ${p.lines.length - 40} more lines.</p>` : ''}

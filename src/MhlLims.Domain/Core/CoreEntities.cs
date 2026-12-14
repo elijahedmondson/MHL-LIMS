@@ -116,6 +116,8 @@ public class Request : IHasModifiedBy
     public string? FixativeCode { get; set; }
     public int? AssignedPathologistUserId { get; set; }
     public string? TissueDisposition { get; set; }
+    /// <summary>A follow-on request (270123A) on MHL numbers of its first request (270123): that request's id.</summary>
+    public int? FollowOfRequestId { get; set; }
     public bool IsLegacy { get; set; }
     public string ModifiedBy { get; set; } = string.Empty;
     public byte[]? RowVer { get; set; }
@@ -193,6 +195,11 @@ public class Subject : IHasModifiedBy
     public DateOnly? DeathDate { get; set; }
     public string PriorityCode { get; set; } = "R";   // R, P, S
     public int? ParentSubjectId { get; set; }
+    /// <summary>
+    /// On a follow-on request: the same MHL number's line on its first request. The animal's necropsy, pathology case and
+    /// details are kept on that line; this one is tracked and charged for the follow-on's work.
+    /// </summary>
+    public int? OriginSubjectId { get; set; }
     public int? PassageNumber { get; set; }
     public string? HostStrain { get; set; }
     public SubjectStatus Status { get; set; } = SubjectStatus.Active;

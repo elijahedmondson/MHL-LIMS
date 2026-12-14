@@ -173,10 +173,25 @@ export function formatPhlNumbers(firstValue, count, format, receivedIso, suffix 
     return yy + String(n).padStart(6, '0') + suffix;
   });
 }
-// Two-digit year and a counter of at least four digits. MHL (the HP lab) numbers have no prefix (260107), like PHL.exe
-// request IDs; another lab's keep its code in front (PA260107), so the two labs' numbers never collide.
-export const UNPREFIXED_LABS = ['HP'];
-export const formatRequestNumber = (lab, receivedIso, n) => (UNPREFIXED_LABS.includes(lab.toUpperCase()) ? '' : lab.toUpperCase()) + receivedIso.slice(2, 4) + String(n).padStart(4, '0');
+// A request number is six digits: two-digit year and a four-digit counter (260107), like PHL.exe request IDs, for
+// every lab (since December 2026 neither "HP" nor "PA" goes in front, so the labs share one counter). A follow-on
+// request on the same MHL numbers (the same animals, blocks or tissues) is its first request's number with a letter:
+// 260107A, 260107B ... (PHL.exe's "daughter letter").
+export const UNPREFIXED_LABS = ['HP', 'PA'];
+export function formatRequestNumber(lab, receivedIso, n) {
+  if (!(n >= 1 && n <= 9999)) throw new DomainError('More than 9,999 requests in one year: a request number has six digits.');
+  return receivedIso.slice(2, 4) + String(n).padStart(4, '0');
+}
+export const parseRequestNumber = (text) => {
+  const m = String(text ?? '').trim().toUpperCase().match(/^(\d{6})([A-Z]?)$/);
+  return m ? { number: m[0], base: m[1], letter: m[2] } : null;
+};
+// The next follow-on letter after those already used (A when there are none); null after Z.
+export function nextFollowOnLetter(usedLetters) {
+  const top = [...usedLetters].filter((l) => /^[A-Z]$/.test(l)).sort().at(-1);
+  if (!top) return 'A';
+  return top === 'Z' ? null : String.fromCharCode(top.charCodeAt(0) + 1);
+}
 export const blockBarcode = (phl, b) => `${phl}-B${b}`;
 export const slideBarcode = (phl, b, s) => `${phl}-B${b}-S${String(s).padStart(2, '0')}`;
 export const zplSmall = (barcode, l1, l2, l3) => {

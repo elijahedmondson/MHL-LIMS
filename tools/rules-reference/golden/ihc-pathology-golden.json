@@ -22394,6 +22394,94 @@
    "summary": "IHC request: CD8; H&E x1; unstained x1 on 2 block(s) (Liver); scan at 20x."
   },
   {
+   "name": "Seed MH26-0153",
+   "today": "2026-11-03",
+   "draft": {
+    "species": "Mouse",
+    "fixativeUsed": "10% NBF",
+    "dateIntoFixative": null,
+    "importance": "Routine",
+    "hePerBlock": 0,
+    "unstainedPerBlock": 0,
+    "scan20x": true,
+    "scan40x": false,
+    "samples": [
+     {
+      "tissue": "Lungs",
+      "type": "BLOCK"
+     },
+     {
+      "tissue": "Lungs",
+      "type": "BLOCK"
+     },
+     {
+      "tissue": "Lungs",
+      "type": "BLOCK"
+     },
+     {
+      "tissue": "Lungs",
+      "type": "BLOCK"
+     },
+     {
+      "tissue": "Lungs",
+      "type": "BLOCK"
+     },
+     {
+      "tissue": "Lungs",
+      "type": "BLOCK"
+     }
+    ],
+    "stains": [
+     {
+      "assayId": 342,
+      "newAntibody": null
+     }
+    ]
+   },
+   "assays": [
+    {
+     "id": 342,
+     "name": "Ki-67",
+     "kind": "IHC",
+     "plex": 1,
+     "status": "Active",
+     "speciesTags": [
+      "Mouse"
+     ],
+     "fixTags": [
+      "NBF"
+     ],
+     "chromogen": "DAB"
+    }
+   ],
+   "lines": [
+    {
+     "section": "MICROTOMY",
+     "code": "HP004001",
+     "units": 6
+    },
+    {
+     "section": "STAIN",
+     "code": "HP006004",
+     "units": 6
+    },
+    {
+     "section": "IMAGE",
+     "code": "HP001006",
+     "units": 6
+    }
+   ],
+   "assumptions": [],
+   "blocks": 6,
+   "areas": [
+    "MICRO",
+    "STAIN",
+    "IMAGE"
+   ],
+   "warnings": [],
+   "summary": "IHC request: Ki-67 on 6 block(s) (Lungs); scan at 20x."
+  },
+  {
    "name": "Mixed sample types with TUNEL, beta-gal and a triplex",
    "today": "2026-11-04",
    "draft": {
@@ -25485,7 +25573,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1478s20",
+        "id": "d1479s20",
         "term": "Nephropathy, chronic progressive",
         "neoplasm": false,
         "modifier": "",
@@ -25504,7 +25592,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1478s30",
+        "id": "d1479s30",
         "term": "Ulcer",
         "neoplasm": false,
         "modifier": "",
@@ -25516,7 +25604,7 @@
         "correlates": []
        },
        {
-        "id": "d1478s31",
+        "id": "d1479s31",
         "term": "Inflammation, chronic",
         "neoplasm": false,
         "modifier": "dermal",
@@ -25551,7 +25639,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1480s10",
+        "id": "d1481s10",
         "term": "Adenoma, hepatocellular",
         "neoplasm": true,
         "modifier": "",
@@ -25563,7 +25651,7 @@
         "correlates": []
        },
        {
-        "id": "d1480s11",
+        "id": "d1481s11",
         "term": "Vacuolation, hepatocellular",
         "neoplasm": false,
         "modifier": "",
@@ -27405,7 +27493,7 @@
    "name": "Submitted slides, one group",
    "cases": [
     {
-     "subjectId": 1478,
+     "subjectId": 1479,
      "phl": "26000319",
      "label": "1",
      "groupKey": "All",
@@ -27424,7 +27512,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1478s20",
+          "id": "d1479s20",
           "term": "Nephropathy, chronic progressive",
           "neoplasm": false,
           "modifier": "",
@@ -27443,7 +27531,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1478s30",
+          "id": "d1479s30",
           "term": "Ulcer",
           "neoplasm": false,
           "modifier": "",
@@ -27455,7 +27543,7 @@
           "correlates": []
          },
          {
-          "id": "d1478s31",
+          "id": "d1479s31",
           "term": "Inflammation, chronic",
           "neoplasm": false,
           "modifier": "dermal",
@@ -27477,7 +27565,7 @@
      }
     },
     {
-     "subjectId": 1480,
+     "subjectId": 1481,
      "phl": "26000320",
      "label": "2",
      "groupKey": "All",
@@ -27490,7 +27578,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1480s10",
+          "id": "d1481s10",
           "term": "Adenoma, hepatocellular",
           "neoplasm": true,
           "modifier": "",
@@ -27502,7 +27590,7 @@
           "correlates": []
          },
          {
-          "id": "d1480s11",
+          "id": "d1481s11",
           "term": "Vacuolation, hepatocellular",
           "neoplasm": false,
           "modifier": "",
@@ -27625,14 +27713,14 @@
    },
    "animals": [
     {
-     "id": 1478,
+     "id": 1479,
      "phl": "26000319",
      "label": "1",
      "group": "All",
      "sex": ""
     },
     {
-     "id": 1480,
+     "id": 1481,
      "phl": "26000320",
      "label": "2",
      "group": "All",
@@ -27643,20 +27731,20 @@
     {
      "organ": "Liver",
      "status": {
-      "1478": "-",
-      "1480": "+"
+      "1479": "-",
+      "1481": "+"
      },
      "diagnoses": [
       {
        "term": "Adenoma, hepatocellular",
        "cells": {
-        "1480": "B"
+        "1481": "B"
        }
       },
       {
        "term": "Vacuolation, hepatocellular",
        "cells": {
-        "1480": "2"
+        "1481": "2"
        }
       }
      ]
@@ -27664,14 +27752,14 @@
     {
      "organ": "Kidneys",
      "status": {
-      "1478": "+",
-      "1480": "-"
+      "1479": "+",
+      "1481": "-"
      },
      "diagnoses": [
       {
        "term": "Nephropathy, chronic progressive",
        "cells": {
-        "1478": "1"
+        "1479": "1"
        }
       }
      ]
@@ -27679,20 +27767,20 @@
     {
      "organ": "Skin",
      "status": {
-      "1478": "+",
-      "1480": "-"
+      "1479": "+",
+      "1481": "-"
      },
      "diagnoses": [
       {
        "term": "Ulcer",
        "cells": {
-        "1478": "3"
+        "1479": "3"
        }
       },
       {
        "term": "Inflammation, chronic",
        "cells": {
-        "1478": "3"
+        "1479": "3"
        }
       }
      ]
@@ -27710,7 +27798,7 @@
   "kindLabel": 10,
   "applyDetection": 7,
   "assayFit": 588,
-  "ihcRequests": 7,
+  "ihcRequests": 8,
   "necropsy": 7,
   "dxText": 8,
   "diagnosesFor": 4,

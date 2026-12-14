@@ -61,10 +61,24 @@ public class PhlNumberTests
         Assert.Throws<DomainException>(() => PhlNumberGenerator.Format(999_999, 2, PhlNumberFormat.YearPrefixed, new DateOnly(2027, 2, 1)));
 
     [Fact]
-    public void Request_numbers_combine_lab_year_and_counter()
+    public void Request_numbers_are_six_digits_for_every_lab_from_one_counter()
     {
-        Assert.Equal("270123", RequestNumberGenerator.Format("hp", new DateOnly(2027, 5, 1), 123));   // MHL numbers have no lab code
-        Assert.Equal("PA2712345", RequestNumberGenerator.Format("PA", new DateOnly(2027, 5, 1), 12345));
+        Assert.Equal("270123", RequestNumberGenerator.Format("hp", new DateOnly(2027, 5, 1), 123));
+        Assert.Equal("279999", RequestNumberGenerator.Format("PA", new DateOnly(2027, 5, 1), 9999));   // no lab code for PA either
+        Assert.Throws<DomainException>(() => RequestNumberGenerator.Format("HP", new DateOnly(2027, 5, 1), 10_000));
+        Assert.Equal(RequestNumberGenerator.CounterName("HP"), RequestNumberGenerator.CounterName("PA"));
+    }
+
+    [Fact]
+    public void Follow_on_requests_take_the_next_letter_after_the_highest_used()
+    {
+        Assert.Equal('A', RequestNumberGenerator.NextFollowOnLetter(Array.Empty<char>()));
+        Assert.Equal('D', RequestNumberGenerator.NextFollowOnLetter(new[] { 'A', 'C' }));
+        Assert.Null(RequestNumberGenerator.NextFollowOnLetter(new[] { 'Z' }));
+        Assert.True(RequestNumberGenerator.TryParse(" 270123a ", out var b, out var l));
+        Assert.Equal(("270123", (char?)'A'), (b, l));
+        Assert.False(RequestNumberGenerator.TryParse("PA270123", out _, out _));
+        Assert.False(RequestNumberGenerator.TryParse("270123AB", out _, out _));
     }
 
     [Fact]

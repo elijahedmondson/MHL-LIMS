@@ -123,6 +123,8 @@ CREATE TABLE lims.Request (
     FixativeCode               nvarchar(20)  NULL CONSTRAINT FK_Request_Fixative REFERENCES ref.Fixative (FixativeCode),
     AssignedPathologistUserId  int           NULL CONSTRAINT FK_Request_Pathologist REFERENCES sec.AppUser (UserId),
     TissueDisposition          nvarchar(200) NULL,
+    -- A follow-on request (270123A) on MHL numbers of its first request (270123): that request.
+    FollowOfRequestId          int           NULL CONSTRAINT FK_Request_FollowOf REFERENCES lims.Request (RequestId),
     IsLegacy                   bit           NOT NULL CONSTRAINT DF_Request_IsLegacy DEFAULT (0),
     ModifiedBy                 nvarchar(100) NOT NULL CONSTRAINT DF_Request_ModifiedBy DEFAULT (SUSER_SNAME()),
     RowVer                     rowversion    NOT NULL,
@@ -136,6 +138,7 @@ CREATE INDEX IX_Request_Investigator ON lims.Request (InvestigatorId);
 CREATE INDEX IX_Request_Nas ON lims.Request (NasRequestId) WHERE NasRequestId IS NOT NULL;
 CREATE INDEX IX_Request_Study ON lims.Request (StudyId) WHERE StudyId IS NOT NULL;
 CREATE INDEX IX_Request_Open ON lims.Request (Status, DueDate) INCLUDE (RequestNumber, InvestigatorId);
+CREATE INDEX IX_Request_FollowOf ON lims.Request (FollowOfRequestId) WHERE FollowOfRequestId IS NOT NULL;
 GO
 
 -- Work areas requested for a request (replaces PHL's r_necro / r_trimm / ... check boxes).
@@ -167,6 +170,9 @@ CREATE TABLE lims.Subject (
     PriorityCode      nchar(1)      NOT NULL CONSTRAINT DF_Subject_Priority DEFAULT (N'R')
                       CONSTRAINT FK_Subject_Priority REFERENCES ref.Priority (PriorityCode),
     ParentSubjectId   int           NULL CONSTRAINT FK_Subject_Parent REFERENCES lims.Subject (SubjectId),
+    -- On a follow-on request: the same MHL number's line on its first request, which keeps the animal's necropsy,
+    -- pathology case and details; this line is tracked and charged for the follow-on's work.
+    OriginSubjectId   int           NULL CONSTRAINT FK_Subject_Origin REFERENCES lims.Subject (SubjectId),
     PassageNumber     int           NULL CONSTRAINT CK_Subject_Passage CHECK (PassageNumber IS NULL OR PassageNumber >= 0),
     HostStrain        nvarchar(100) NULL,
     Status            nvarchar(20)  NOT NULL CONSTRAINT DF_Subject_Status DEFAULT (N'ACTIVE')
@@ -180,8 +186,10 @@ CREATE TABLE lims.Subject (
     CONSTRAINT CK_Subject_Dates CHECK (DeathDate IS NULL OR BirthDate IS NULL OR DeathDate >= BirthDate),
     CONSTRAINT CK_Subject_NotOwnParent CHECK (ParentSubjectId IS NULL OR ParentSubjectId <> SubjectId)
 ) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = history.Subject));
--- New PHL numbers are unique. Migrated legacy rows may repeat (PHL allowed reuse across requests).
-CREATE UNIQUE INDEX UX_Subject_PhlNumber_New ON lims.Subject (PhlNumber) WHERE IsLegacy = 0;
+-- New MHL numbers are unique on their first request. A follow-on request repeats them (OriginSubjectId set), and
+-- migrated legacy rows may repeat (PHL.exe copied numbers to other requests).
+CREATE UNIQUE INDEX UX_Subject_PhlNumber_New ON lims.Subject (PhlNumber) WHERE IsLegacy = 0 AND OriginSubjectId IS NULL;
+CREATE INDEX IX_Subject_Origin ON lims.Subject (OriginSubjectId) WHERE OriginSubjectId IS NOT NULL;
 CREATE INDEX IX_Subject_PhlNumber ON lims.Subject (PhlNumber) INCLUDE (RequestId, StudyId);
 CREATE INDEX IX_Subject_Request ON lims.Subject (RequestId);
 CREATE INDEX IX_Subject_Study ON lims.Subject (StudyId) WHERE StudyId IS NOT NULL;

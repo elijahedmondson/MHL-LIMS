@@ -244,7 +244,8 @@ export function parseLabelBarcode(text) {
   else if (n < 20) v.problems.push(`it ends after ${n} of the 20 fields (cut short?)`);
   v.phl = v.phl.toUpperCase();
   if (v.phl && !isGuid(v.phl)) { v.problems.push(`the GUID "${v.phl}" is not an 8-digit MHL number`); v.phl = ''; }
-  // MHL requests: 6 digits and an optional daughter letter (270333A); another lab's keep their code (PA260008).
+  // Requests: 6 digits and, for a follow-on, a letter (270333A, PHL.exe's daughter letter); labels printed before
+  // December 2026 may carry a lab code in front (PA260008).
   if (v.requestNumber && !/^\d{6}[A-Z]?$/i.test(v.requestNumber) && !/^[A-Z]{2}\d{6}$/i.test(v.requestNumber)) v.problems.push(`the request "${v.requestNumber}" is not a 6-digit request number`);
   if (v.shifted) for (const k of ['block', 'slide', 'fixative', 'stain', 'target1', 'target2', 'target3', 'target4', 'species', 'tissue', 'tissueComment', 'mag']) v[k] = '';
   v.block = v.block.toUpperCase();

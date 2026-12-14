@@ -93,6 +93,7 @@ internal sealed class RequestConfiguration : IEntityTypeConfiguration<Request>
         b.Property(x => x.Id).HasColumnName("RequestId");
         b.Property(x => x.RequestNumber).HasMaxLength(20).IsRequired();
         b.HasIndex(x => x.RequestNumber).IsUnique();
+        b.HasOne<Request>().WithMany().HasForeignKey(x => x.FollowOfRequestId).OnDelete(DeleteBehavior.NoAction);
         b.Property(x => x.LabCode).HasMaxLength(4).IsRequired();
         b.Property(x => x.RequestTypeCode).HasMaxLength(20).IsRequired();
         b.Property(x => x.Status).HasUpperCaseEnumConversion(20);
@@ -147,6 +148,8 @@ internal sealed class SubjectConfiguration : IEntityTypeConfiguration<Subject>
         b.Property(x => x.RowVer).IsRowVersion();
         b.Ignore(x => x.IsStat);
         b.HasOne<Subject>().WithMany().HasForeignKey(x => x.ParentSubjectId).OnDelete(DeleteBehavior.NoAction);
+        b.HasOne<Subject>().WithMany().HasForeignKey(x => x.OriginSubjectId).OnDelete(DeleteBehavior.NoAction);
+        b.HasIndex(x => x.OriginSubjectId).HasFilter("[OriginSubjectId] IS NOT NULL");
     }
 }
 

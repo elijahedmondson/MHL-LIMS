@@ -38,7 +38,7 @@ export function addDays(iso, days) {
 
 export function emptyState(today) {
   return {
-    version: 13,
+    version: 14,
     createdOn: today,
     settings: { initials: '', pricingFrom: '2026-01-01', instrumentFolders: { chemistry: '', hematology: '' } },
     counters: {},
@@ -66,6 +66,40 @@ export const newOutside = () => ({ hpa: { version: '', summary: null, tissue: nu
 // P:\Static holds years of scans, so the AT2 starts reading from the day the LIMS is set up (change it under Scanners).
 const newWsi = (today = '') => ({ scanners: WSIX.SCANNERS.map((s) => ({ ...s, status: 'Available', folder: s.id === 'AT2' ? 'P:\\Static' : '', serials: [], notes: '',
   fileNames: s.id === 'AT2' ? 'number' : 'slide', since: s.id === 'AT2' ? today : '' })), images: [], runs: [] });
+
+// Data saved before version 14: request numbers are six digits for every lab, so the PA lab's lose "PA" too
+// (PA260008 becomes 260008), unless the six digits are already taken (then the number is left as it was); the labs
+// share one counter from now on, carrying on from the higher of the two. Follow-on requests (260097A on 260097's MHL
+// numbers) are new, so nothing else changes: every request and MHL number line saved before is a first one.
+export function upgradeToV14(state, now = null) {
+  if (state.version >= 14) return false;
+  const numbers = new Set((state.requests || []).map((r) => r.number));
+  const renamed = []; const kept = []; const movedBases = new Set();
+  // Six-digit numbers first, then ones with a letter: PA260098A follows PA260098, so it is renamed only if PA260098 was
+  // (or no request has the six digits); otherwise it would look like a follow-on of another lab's 260098.
+  const prefixed = (state.requests || []).map((r) => ({ r, m: String(r.number).match(/^(?:HP|PA)((\d{6})([A-Z]?))$/) })).filter((x) => x.m)
+    .sort((a, b) => a.m[3].localeCompare(b.m[3]));
+  for (const { r, m } of prefixed) {
+    const [, to, six, letter] = m;
+    const blocked = numbers.has(to) || (letter && numbers.has(six) && !movedBases.has(six));
+    if (blocked) { kept.push(r.number); continue; }
+    numbers.delete(r.number); numbers.add(to); renamed.push(`${r.number} is now ${to}`); r.number = to;
+    if (!letter) movedBases.add(six);
+  }
+  if (state.counters) {
+    const shared = (state.counters.REQ ||= {});
+    for (const k of ['REQ-HP', 'REQ-PA']) for (const [yy, n] of Object.entries(state.counters[k] || {})) shared[yy] = Math.max(shared[yy] || 0, n);
+  }
+  if (renamed.length || kept.length) {
+    const ids = (state.audit || []).map((a) => a.id).filter(Number.isFinite);
+    state.audit ||= [];
+    state.audit.push({ id: Math.max(0, ...ids, state.counters?.id || 0) + 1, at: now ? now() : '', by: 'UPGRADE', action: 'NUMBERS_SHORTENED', entity: 'system', entityId: 0,
+      detail: `Request numbers without the lab code: ${renamed.slice(0, 20).join(', ') || 'none'}${renamed.length > 20 ? ` and ${renamed.length - 20} more` : ''}${kept.length ? `; kept as they were because the six digits were taken: ${kept.slice(0, 20).join(', ')}` : ''}` });
+    if (state.counters) state.counters.id = Math.max(state.counters.id || 0, state.audit.at(-1).id);
+  }
+  state.version = 14;
+  return true;
+}
 
 // Data saved before version 13: necropsy protocols get collections (bloodwork with its tubes, tail snip, cytology,
 // biohazard disposal), none ticked. MHL request numbers lose the "HP" in front (HP260097 becomes 260097) and MHL numbers
@@ -299,6 +333,20 @@ const text = (v, max = 500) => (v == null ? '' : String(v).trim().slice(0, max))
 const num = (v) => (v === '' || v == null ? null : Number(v));
 const round2 = (x) => Math.round(x * 100) / 100;
 
+// The serial port settings the bloodwork listener opens a port with. Web Serial offers no XON/XOFF flow control, so a
+// PuTTY session set to XON/XOFF is matched with "none" (the analyzer rarely pauses a printout that way).
+export const SERIAL_DEFAULTS = { baudRate: 9600, dataBits: 8, parity: 'none', stopBits: 1, flowControl: 'none', signals: true, gapSeconds: 10 };
+export const SERIAL_SPEEDS = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200];
+export function readSerialSettings(b = {}) {
+  const pick = (v, list, d) => (list.includes(v) ? v : d);
+  const gap = Math.round(Number(b.gapSeconds));
+  return {
+    baudRate: pick(Number(b.baudRate), SERIAL_SPEEDS, SERIAL_DEFAULTS.baudRate), dataBits: pick(Number(b.dataBits), [7, 8], 8), parity: pick(b.parity, ['none', 'even', 'odd'], 'none'),
+    stopBits: pick(Number(b.stopBits), [1, 2], 1), flowControl: pick(b.flowControl, ['none', 'hardware'], 'none'), signals: b.signals !== false,
+    gapSeconds: Number.isFinite(gap) ? Math.max(3, Math.min(60, gap)) : SERIAL_DEFAULTS.gapSeconds,
+  };
+}
+
 export function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {}, reseed = null }) {
   const catalog = () => R.loadCatalog(priceList, { effectiveFrom: state.settings.pricingFrom });
   const codeInfo = (code) => priceList.items.find((i) => i.code === code);
@@ -330,6 +378,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   if (upgradeToV11(state)) commit();
   if (upgradeToV12(state, () => clock.now())) commit();
   if (upgradeToV13(state, () => clock.now())) commit();
+  if (upgradeToV14(state, () => clock.now())) commit();
 
   function audit(action, entity, entityId, detail = '', who = null) {
     state.audit.push({ id: nextId(), at: clock.now(), by: who || by(), action, entity, entityId, detail });
@@ -350,9 +399,19 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   const getCharge = (id) => state.charges.find((c) => c.id === Number(id)) || (() => { throw new HttpError(404, 'Charge not found.'); })();
   const nasOf = (r) => state.nas.find((n) => n.id === r.nasId) || null;
   const studyOf = (r) => (r.studyId ? state.studies.find((s) => s.id === r.studyId) : null);
-  // A study's requests use the study's groups; a request without a study (slides submitted for pathology, say) keeps its own.
-  const groupsOfRequest = (r) => studyOf(r)?.groups ?? (r.groups || []);
+  // A study's requests use the study's groups; a request without a study (slides submitted for pathology, say) keeps its
+  // own, and a follow-on uses its first request's.
+  const groupsOfRequest = (r) => studyOf(r)?.groups ?? ((r.followOf ? state.requests.find((x) => x.id === r.followOf) || r : r).groups || []);
   const subjectsOf = (r) => state.subjects.filter((s) => s.requestId === r.id).sort((a, b) => a.phl.localeCompare(b.phl));
+  // A study's animals: one line per MHL number, its first (a follow-on's line for the same animal shares its records).
+  const studyAnimals = (s) => state.subjects.filter((x) => x.studyId === s.id && !x.originId);
+  // Of an animal's lines (its first request and its follow-ons), the one being worked: on the newest open request.
+  function workRowOf(s) {
+    const origin = s.originId ? state.subjects.find((x) => x.id === s.originId) || s : s;
+    const rows = [origin, ...state.subjects.filter((x) => x.originId === origin.id)];
+    const open = rows.filter((x) => state.requests.find((r) => r.id === x.requestId)?.status === 'Open');
+    return (open.length ? open : [origin]).sort((a, b) => b.requestId - a.requestId)[0];
+  }
   const chargesOf = (r) => state.charges.filter((c) => c.requestId === r.id);
   // A NAS request can fund several LIMS requests (say a pilot and then the main study); they share its authorization.
   const requestsOfNas = (nas) => state.requests.filter((r) => r.nasId === nas.id).sort((a, b) => a.id - b.id);
@@ -502,17 +561,18 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const t = raw.toUpperCase().replace(/^NAS\s*#?\s*/, '').replace(/^ZAP\s+/, 'ZAP');
     if (t.length < 2) return { hits: [], assays: { count: 0, top: [] } };
     const hits = [];
-    // Numbers as they were written before December 2026: HP260097 is now 260097, and 26000404A is now 26000404.
-    const tReq = t.replace(/^HP(?=\d{2,})/, '');
+    // Numbers as they were written before December 2026: HP260097 and PA260008 are now 260097 and 260008, and 26000404A
+    // is now 26000404.
+    const tReq = t.replace(/^(HP|PA)(?=\d{2,})/, '');
     const tPhl = /^\d{8}[A-Z]$/.test(t) ? t.slice(0, 8) : null;
     // A request number is also the start of a hundred MHL numbers (260003 and 26000300 to 26000399): when the text is a
     // request number, MHL numbers must match it whole.
-    const isRequestNumber = state.requests.some((r) => r.number === t || (r.lab === 'HP' && r.number === tReq));
+    const isRequestNumber = state.requests.some((r) => r.number === t || r.number === tReq);
     for (const r of state.requests) {
       const nas = nasOf(r); const study = studyOf(r);
       const order = r.webRequestId ? state.ihcRequests.find((w) => w.id === r.webRequestId) : null;
       let matched = null;
-      if (r.number.startsWith(t) || (r.lab === 'HP' && tReq !== t && r.number.startsWith(tReq))) matched = `Request ${r.number}`;
+      if (r.number.startsWith(t) || (tReq !== t && r.number.startsWith(tReq))) matched = `Request ${r.number}${r.followOf ? ` (follow-on to ${rootOf(r).number})` : ''}`;
       else if (nas && nas.number.toUpperCase() === t) matched = `NAS# ${nas.number}`;
       else if (study && study.zap.toUpperCase() === t) matched = `ZAP# ${study.zap}`;
       else if (order && order.number.replace('-', '').startsWith(t.replace('-', ''))) matched = `IHC request ${order.number}`;
@@ -543,13 +603,22 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function requestDetail({ params }) {
     const r = getRequest(params[0]);
     const study = studyOf(r);
-    const subjects = subjectsOf(r).map((s) => ({ ...s, necropsy: state.necropsies[s.id]?.status || null, pathology: state.pathology[s.id]?.status || null }));
+    const subjects = subjectsOf(r).map((s) => ({ ...s, necropsy: state.necropsies[mat(s)]?.status || null, pathology: state.pathology[mat(s)]?.status || null,
+      // On a follow-on: the request the animal was first on, and its other follow-ons that have it.
+      alsoOn: [originOf(s), ...copiesOf(originOf(s))].filter((x) => x.id !== s.id).map((x) => requestOf(x)).filter(Boolean).map((x) => x.number) }));
     const track = AREAS.filter((a) => a.code === 'ENTRY' || a.code === 'QC-PA' || r.areas.includes(a.code));
     const order = r.webRequestId ? state.ihcRequests.find((w) => w.id === r.webRequestId) : null;
     return {
       request: { ...r, piName: piName(r.pi), typeName: REQUEST_TYPES[r.type].name },
       nas: nasOf(r) ? nasView(nasOf(r)) : null, study: study ? { id: study.id, zap: study.zap, title: study.title, acuc: study.acuc } : null,
-      groups: groupsOfRequest(r), groupsEditable: !study,
+      groups: groupsOfRequest(r), groupsEditable: !study && !r.followOf,
+      // Follow-ons: the first request and every follow-on made from it (260097, 260097A, 260097B ...), and the next number.
+      family: (() => {
+        const root = rootOf(r);
+        let next = ''; try { next = nextFollowOnNumber(root, REQUEST_TYPES[root.type].lab); } catch { next = ''; }
+        return { root: { id: root.id, number: root.number, status: root.status }, followOns: followOnsOf(root).map((x) => ({ id: x.id, number: x.number, status: x.status, type: REQUEST_TYPES[x.type].name,
+          subjects: subjectsOf(x).length })), isFollowOn: !!r.followOf, next, canFollowOn: root.status !== 'Cancelled' && !!next };
+      })(),
       // The IHC order made with this request (r.webRequestId is its id: a name kept from the old web form).
       ihcOrder: order ? { id: order.id, number: order.number, orderedOn: order.submittedOn, stains: order.stains.length, fromWebForm: order.source !== 'NEW_REQUEST' } : null,
       openNas: r.nasId ? [] : state.nas.filter((n) => !n.closed).map((n) => ({ id: n.id, number: n.number, requester: n.requester, authorized: n.authorized, requests: requestsOfNas(n).length })),
@@ -582,7 +651,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const nas = nasOf(r); const study = studyOf(r);
     const order = r.webRequestId ? state.ihcRequests.find((w) => w.id === r.webRequestId) : null;
     const subjects = subjectsOf(r);
-    const pathologists = [...new Set(subjects.map((s) => state.pathology[s.id]?.pathologist || state.pathAssign[s.id]).filter(Boolean))];
+    const pathologists = [...new Set(subjects.map((s) => state.pathology[mat(s)]?.pathologist || state.pathAssign[mat(s)]).filter(Boolean))];
     const columns = SHEET_COLUMNS.filter(([code]) => code !== 'SPATL' || r.areas.includes('SPATL'))
       .map(([code, label]) => ({ code, label, inRequest: code === 'OTHER' || code === 'QC-PA' || r.areas.includes(code) }));
     // Work already recorded in the LIMS, for a sheet reprinted part way: who moved the MHL number on from each area, and
@@ -687,14 +756,18 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (!nas) fail('Choose an approved NAS request.');
     mustBeOpenNas(nas);
     const earlier = requestsOfNas(nas).length;
-    const species = text(body.species, 20) || 'MOUSE';
+    // A follow-on: MHL numbers of its first request, with that request's species and study (and no new MHL numbers).
+    const follow = body.followOf != null && body.followOf !== '' ? followOnRows(body.followOf, body.subjectIds) : null;
+    if (follow && body.animals != null) fail('A follow-on request keeps the MHL numbers of its first request, so it has no animal list.');
+    if (follow && text(body.requestNumber, 20)) fail(`A follow-on request is numbered after its first request (${follow.root.number}A, B ...); its number cannot be typed.`);
+    const species = follow ? follow.root.species : text(body.species, 20) || 'MOUSE';
     // An animal list from the investigator: one MHL number per animal, in its order.
     const animals = body.animals != null ? readAnimals(body.animals, species) : null;
     if (animals && Number(body.n) !== animals.length) fail(`The request is for ${Number(body.n)} MHL numbers but the animal list has ${animals.length} animals.`);
     const { request, phls } = insertRequest({
-      nas, pi: nas.requester, project: nas.project, description: nas.description, type: text(body.type, 20), n: Number(body.n),
-      species, priority: body.priority, areas: body.areas, lines: body.lines, study: body.study, fixative: body.fixative,
-      requestNumber: body.requestNumber, tissueDisp: body.tissueDisp, labels: animals ? animals.map((a) => a.label) : null,
+      nas, pi: nas.requester, project: nas.project, description: nas.description, type: text(body.type, 20), n: follow ? follow.rows.length : Number(body.n),
+      species, priority: body.priority, areas: body.areas, lines: body.lines, study: follow ? null : body.study, fixative: follow ? follow.root.fixative : body.fixative,
+      requestNumber: body.requestNumber, tissueDisp: body.tissueDisp, labels: animals ? animals.map((a) => a.label) : null, follow,
     });
     if (animals) applyAnimals(request, animals, text(body.animalFile, 200));
     const phase = text(body.estimatePhase, 60);
@@ -705,9 +778,26 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       const add = IHC.ihcAreas(order).filter((a) => !(order.addOn && (a === 'TRIMM' || a === 'EMBED')));
       request.areas = AREA_ORDER.filter((x) => request.areas.includes(x) || add.includes(x));
     }
-    audit('REQUEST_CREATED', 'request', request.id, `${request.number}${request.numberEnteredByHand ? ' (number entered by hand)' : ''} from NAS# ${nas.number}${earlier ? ` (request ${earlier + 1} on it)` : ''}${request.estimatePhase ? `, estimate phase "${request.estimatePhase}"` : ''}, ${phls.length} MHL numbers${request.animalList ? ` from the animal list${request.animalList.fileName ? ` ${request.animalList.fileName}` : ''}` : ''}${order ? `, with IHC order ${order.number}` : ''}`);
+    audit('REQUEST_CREATED', 'request', request.id, `${request.number}${request.numberEnteredByHand ? ' (number entered by hand)' : ''}${follow ? `, follow-on to ${follow.root.number}` : ''} from NAS# ${nas.number}${earlier ? ` (request ${earlier + 1} on it)` : ''}${request.estimatePhase ? `, estimate phase "${request.estimatePhase}"` : ''}, ${phls.length} MHL numbers${follow ? ` of ${follow.root.number}` : ''}${request.animalList ? ` from the animal list${request.animalList.fileName ? ` ${request.animalList.fileName}` : ''}` : ''}${order ? `, with IHC order ${order.number}` : ''}`);
+    if (follow) audit('FOLLOW_ON_CREATED', 'request', follow.root.id, `${request.number}: ${phls.length} of its MHL numbers, ${REQUEST_TYPES[request.type].name}, NAS# ${nas.number}`);
     commit();
-    return { id: request.id, number: request.number, phls, ihcNumber: order?.number || null };
+    return { id: request.id, number: request.number, phls, ihcNumber: order?.number || null, followOf: follow?.root.number || null };
+  }
+
+  // The MHL numbers chosen for a follow-on: lines of its first request (a line of another follow-on stands for its animal).
+  function followOnRows(requestId, subjectIds) {
+    const root = rootOf(getRequest(requestId));
+    if (root.status === 'Cancelled') fail(`Request ${root.number} is cancelled.`);
+    const ids = [...new Set((Array.isArray(subjectIds) ? subjectIds : []).map(Number))];
+    const rows = [];
+    for (const id of ids) {
+      const s = state.subjects.find((x) => x.id === id);
+      const o = s ? originOf(s) : null;
+      if (!o || o.requestId !== root.id) fail(`Only MHL numbers of request ${root.number} can go on its follow-on.`);
+      if (!rows.includes(o)) rows.push(o);
+    }
+    if (!rows.length) fail(`Choose at least one MHL number of request ${root.number} for the follow-on.`);
+    return { root, rows: rows.sort((a, b) => a.phl.localeCompare(b.phl)) };
   }
 
   // The animals as the browser sends them, checked again here: the same rules as reading the spreadsheet.
@@ -750,34 +840,42 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     request.animalList = { fileName, animals: animals.length, by: by(), at: clock.now() };
   }
 
-  // Issues the request number and MHL numbers and accessions them, for New request (and, before version 10, IHC requests
-  // accepted from the web form).
   // ---------- request numbers ----------
-  // Automatic: two-digit year + counter (260103), skipping any number already used; MHL (HP lab) numbers have no
-  // prefix, another lab's keep its code (PA260103). By hand: a number such as a legacy PHL request ID (270333, 270333A);
-  // "HP" typed in front of an MHL number is dropped. The Rpt080 billing extract identifies a request by its lab letter
-  // and the last five characters of its number, so those must not match another request of the same lab.
+  // Six digits, the same for every lab since December 2026 (no "HP" or "PA" in front): two-digit year + a counter the
+  // labs share (260103), skipping any number in use, or with follow-ons in use. By hand: a number such as a PHL.exe
+  // request ID (270333, or 270333A for one of its follow-ons); "HP" or "PA" typed in front is dropped. A follow-on
+  // request on the same MHL numbers is its first request's number with the next letter (260103A, 260103B ...).
+  // The Rpt080 billing extract knows a request by its lab letter and the last five characters of its number (H60103,
+  // H0103A). Those repeat over the years (250103A and 260103A; 160103 and 260103), so a new number must not match one of
+  // the same lab that could go into the same extract: a request still open, or with charges not yet released. The
+  // billing preview warns if two requests in one extract share a trans ID all the same.
   const transIdOf = (lab, number) => R.transId(lab, number);
-  const typedRequestNumber = (lab, v) => { const n = text(v, 20).toUpperCase(); return R.UNPREFIXED_LABS.includes(lab) ? n.replace(new RegExp(`^${lab}(?=\\d{6,}[A-Z]?$)`), '') : n; };
-  function requestNumberProblem(lab, number) {
+  const typedRequestNumber = (v) => text(v, 20).toUpperCase().replace(/\s+/g, '').replace(/^(HP|PA)(?=\d{6}[A-Z]?$)/, '');
+  const billableTest = () => {
+    const unreleased = new Set(state.charges.filter((c) => c.status === 'PENDING' || c.status === 'APPROVED').map((c) => c.requestId));
+    return (r) => r.status === 'Open' || unreleased.has(r.id);
+  };
+  function requestNumberProblem(lab, number, { followOn = false, billable = billableTest() } = {}) {
     const n = String(number || '');
-    // Letters and digits, optionally in parts joined by single hyphens; the last five (the billing trans ID) letters and digits only.
-    if (n.length < 4 || n.length > 12 || !/^[A-Z0-9]+(-[A-Z0-9]+)*$/.test(n) || !/[1-9]/.test(n) || /-/.test(n.slice(-5))) {
-      return 'A request number is 4 to 12 letters and digits (hyphens allowed between parts, but not in the last five characters), with at least one digit that is not zero.';
-    }
-    const other = n.match(/^([A-Z]{2})\d{6}$/);
-    if (other && other[1] !== lab && Object.values(REQUEST_TYPES).some((d) => d.lab === other[1])) return `${n} looks like a ${other[1]} request number, but this request belongs to the ${lab} lab.`;
+    const p = R.parseRequestNumber(n);
+    // A follow-on takes its first request's number, which may be an older form kept from before (PA260008).
+    if (!followOn && (!p || !/[1-9]/.test(p.base))) return 'A request number is six digits (260107), with a letter after it only for a follow-on request (260107A).';
     if (state.requests.some((r) => r.number === n)) return `Request ${n} already exists.`;
-    const clash = state.requests.find((r) => r.lab === lab && transIdOf(lab, r.number) === transIdOf(lab, n));
-    if (clash) return `The billing extract (Rpt080) knows a request by its last five characters, and ${n} ends like ${clash.number}. Choose another number.`;
+    if (!followOn && p.letter && state.requests.some((r) => r.number === p.base)) {
+      return `Request ${p.base} is in the LIMS: make ${n} from it with "Follow-on request" on its page, so it keeps the same MHL numbers.`;
+    }
+    const clash = state.requests.find((r) => r.lab === lab && r.number !== n && transIdOf(lab, r.number) === transIdOf(lab, n) && billable(r));
+    if (clash) return `The billing extract (Rpt080) knows a request by its lab letter and last five characters, and ${n} would be ${transIdOf(lab, n)}, like ${clash.number}, which is ${clash.status === 'Open' ? 'open' : 'not fully billed'}.${followOn ? '' : ' Choose another number.'}`;
     return '';
   }
   function nextRequestNumber(lab, today, { take = false } = {}) {
     const yy = today.slice(2, 4);
-    const key = `REQ-${lab}`;
-    let n = state.counters[key]?.[yy] || 1;
-    while (requestNumberProblem(lab, R.formatRequestNumber(lab, today, n))) n++;
-    if (take) (state.counters[key] ||= {})[yy] = n + 1;   // only a create writes the counter; a peek leaves state alone
+    // One counter for every lab ('REQ'); data from before version 14 had one per lab, and the shared one carries on from the higher.
+    let n = state.counters.REQ?.[yy] || Math.max(1, ...['REQ-HP', 'REQ-PA'].map((k) => state.counters[k]?.[yy] || 0));
+    const billable = billableTest();
+    const inUse = (num) => state.requests.some((r) => r.number.startsWith(num));   // the number, or a follow-on of it
+    while (inUse(R.formatRequestNumber(lab, today, n)) || requestNumberProblem(lab, R.formatRequestNumber(lab, today, n), { billable })) n++;
+    if (take) (state.counters.REQ ||= {})[yy] = n + 1;   // only a create writes the counter; a peek leaves state alone
     return R.formatRequestNumber(lab, today, n);
   }
   function peekRequestNumber({ query }) {
@@ -786,12 +884,65 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   }
   function checkRequestNumber({ query }) {
     const def = REQUEST_TYPES[text(query.type, 20)] || REQUEST_TYPES['NECRO-FULL'];
-    const number = typedRequestNumber(def.lab, query.number);
+    const number = typedRequestNumber(query.number);
     const problem = requestNumberProblem(def.lab, number);
     return { number, ok: !problem, problem, transId: problem ? '' : transIdOf(def.lab, number) };
   }
 
-  function insertRequest({ nas = null, pi, project, description, type, n, species, priority, areas, lines, study, fixative, labels = null, sources = null, webRequestId = null, requestNumber = '', tissueDisp = '' }) {
+  // ---------- follow-on requests ----------
+  // More work on MHL numbers already in the LIMS (IHC on a study's blocks, recuts, more pathology): a request of its own
+  // (its own NAS request, estimate, work areas and charges), numbered after its first request (260097 -> 260097A), with
+  // the same MHL numbers. Each MHL number gets a line on the follow-on, as PHL.exe listed a copied number on each request
+  // (tracked and charged there), pointing at the animal's line on the first request (originId). What belongs to the
+  // animal is kept once, on that first line, and shared: its necropsy (with its blocks), its pathology case, and its
+  // details (label, group, sex). Follow-ons always hang off the first request, so 260097B is made from 260097 even when
+  // started from 260097A.
+  const rootOf = (r) => (r.followOf ? state.requests.find((x) => x.id === r.followOf) || r : r);
+  const followOnsOf = (root) => state.requests.filter((x) => x.followOf === root.id).sort((a, b) => a.id - b.id);
+  const originOf = (s) => (s.originId ? state.subjects.find((x) => x.id === s.originId) || s : s);
+  const mat = (s) => s.originId || s.id;   // the key of the animal's shared records (necropsy, pathology case, pathologist)
+  const copiesOf = (origin) => state.subjects.filter((x) => x.originId === origin.id);
+  // Every line of the animal: its first, then its follow-ons'.
+  const animalRows = (s) => { const o = originOf(s); return [o, ...copiesOf(o)]; };
+  // The animal (first line's id) of the line with this id, for records kept per line (bloodwork, cytology).
+  const matOfId = (id) => { const x = state.subjects.find((y) => y.id === id); return x ? mat(x) : null; };
+  const ANIMAL_FIELDS = ['label', 'groupCode', 'sex', 'strain', 'genotype', 'dob', 'age', 'cage', 'notes'];
+  // After the animal's details change on its first line, its lines on follow-ons show the same.
+  function syncCopies(origin) {
+    for (const c of copiesOf(origin)) for (const k of ANIMAL_FIELDS) if (origin[k] !== undefined) c[k] = origin[k];
+  }
+  function nextFollowOnNumber(root, lab) {
+    const base = R.parseRequestNumber(root.number)?.base || root.number;
+    const used = state.requests.filter((r) => r.number.length === base.length + 1 && r.number.startsWith(base)).map((r) => r.number.slice(-1));
+    const billable = billableTest();
+    let problem = '';
+    for (let letter = R.nextFollowOnLetter(used); letter; letter = letter === 'Z' ? null : String.fromCharCode(letter.charCodeAt(0) + 1)) {
+      problem = requestNumberProblem(lab, base + letter, { followOn: true, billable });
+      if (!problem) return base + letter;
+    }
+    return fail(problem || `Request ${base} already has follow-ons up to ${base}Z. Start a new request instead.`);
+  }
+  // What New request needs to make a follow-on of a request: its number, and the first request's MHL numbers (ticked if
+  // the request it was started from has them).
+  function followOnPlan({ params, query }) {
+    const from = getRequest(params[0]);
+    const root = rootOf(from);
+    const def = REQUEST_TYPES[text(query.type, 20)] || REQUEST_TYPES[root.type];
+    const study = studyOf(root);
+    const fromOrigins = new Set(subjectsOf(from).map(mat));
+    let number = ''; let problem = '';
+    try { number = nextFollowOnNumber(root, def.lab); } catch (e) { problem = e.message; }
+    return {
+      from: { id: from.id, number: from.number }, base: { id: root.id, number: root.number, status: root.status, type: root.type, typeName: REQUEST_TYPES[root.type].name,
+        piName: piName(root.pi), pi: root.pi, project: root.project, nasId: root.nasId, nasNumber: nasOf(root)?.number || '', species: root.species, fixative: root.fixative,
+        tissueDisp: root.tissueDisp || '', study: study ? { id: study.id, zap: study.zap, title: study.title } : null },
+      number, problem, followOns: followOnsOf(root).map((r) => ({ id: r.id, number: r.number, status: r.status, type: REQUEST_TYPES[r.type].name })),
+      subjects: subjectsOf(root).map((s) => ({ id: s.id, phl: s.phl, label: s.label, groupCode: s.groupCode || '', sex: s.sex || '', restricted: !!s.restricted, area: s.area,
+        necropsy: state.necropsies[mat(s)]?.status || null, onFrom: fromOrigins.has(s.id) })),
+    };
+  }
+
+  function insertRequest({ nas = null, pi, project, description, type, n, species, priority, areas, lines, study, fixative, labels = null, sources = null, webRequestId = null, requestNumber = '', tissueDisp = '', follow = null }) {
     const def = REQUEST_TYPES[type];
     if (!def) fail('Choose a request type.');
     if (!Number.isInteger(n) || n < 1 || n > 500) fail('The number of MHL numbers must be a whole number from 1 to 500.');
@@ -819,18 +970,35 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const today = clock.today();
     const lab = def.lab;
     const yy = today.slice(2, 4);
-    const manual = typedRequestNumber(lab, requestNumber);
+    if (follow) studyId = follow.root.studyId ?? null;
+    const manual = follow ? '' : typedRequestNumber(requestNumber);
     if (manual) { const problem = requestNumberProblem(lab, manual); if (problem) fail(problem); }
-    const number = manual || nextRequestNumber(lab, today, { take: true });
+    const number = follow ? nextFollowOnNumber(follow.root, lab) : manual || nextRequestNumber(lab, today, { take: true });
     const request = {
       id: nextId(), number, lab, type, status: 'Open', received: today, due: addDays(today, def.days), completed: null,
       pi: { ...pi }, nasId: nas?.id ?? null, project: text(project, 40), studyId, priority: prio, species, fixative: text(fixative, 20) || '10%NBF',
       areas: workAreas, description: text(description, 1000), chargeType: 'C', estimateLines, estimateTotal: R.sumMoney(estimateLines.map((l) => l.amount)),
       webRequestId, createdBy: by(), createdAt: clock.now(), numberEnteredByHand: !!manual, tissueDisp: text(tissueDisp, 20).toUpperCase(),
+      followOf: follow ? follow.root.id : null,
     };
     state.requests.push(request);
-    const phls = R.formatPhlNumbers(allocate('PHL', yy, n), n, 'YearPrefixed', today);
     const sp = SPECIES[species];
+    // A follow-on gives each chosen MHL number a line of its own, pointing at the animal's first line; no new numbers.
+    if (follow) {
+      for (const o of follow.rows) {
+        const subject = {
+          id: nextId(), requestId: request.id, phl: o.phl, label: o.label, groupCode: o.groupCode ?? null, sex: o.sex ?? null,
+          priority: prio, species: o.species, subjectType: o.subjectType, restricted: o.restricted, area: null, since: today, studyId: o.studyId ?? studyId, sampleIndex: null,
+          sourceSubjectId: null, originId: o.id,
+        };
+        for (const k of ['strain', 'genotype', 'dob', 'age', 'cage', 'notes']) if (o[k] !== undefined) subject[k] = o[k];
+        state.subjects.push(subject);
+        move(subject, 'ENTRY', `Accessioned on follow-on ${number} (first on ${follow.root.number})`);
+      }
+      if (nas && !nas.requestId) nas.requestId = request.id;
+      return { request, phls: follow.rows.map((o) => o.phl) };
+    }
+    const phls = R.formatPhlNumbers(allocate('PHL', yy, n), n, 'YearPrefixed', today);
     phls.forEach((phl, i) => {
       const subject = {
         id: nextId(), requestId: request.id, phl, label: labels?.[i] || (sp.restricted ? `Case ${i + 1}` : String(i + 1)), groupCode: null, sex: null,
@@ -1009,12 +1177,22 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     });
   }
 
+  // Two requests that the extract would show with the same trans ID (lab letter + last five characters).
+  function transIdWarnings(records, lines) {
+    const byTrans = new Map();
+    for (const l of extractLines(lines)) {
+      const k = transIdOf(l.lab, l.requestNumber);
+      byTrans.set(k, new Set([...(byTrans.get(k) || []), l.requestNumber]));
+    }
+    return [...byTrans].filter(([, nums]) => nums.size > 1).map(([k, nums]) => `${[...nums].sort().join(' and ')} both appear as ${k} in the extract (the lab letter and the last five characters). Release one of them in another period, or tell C&SS which is which.`);
+  }
+
   function billingPreview({ query }) {
     const lines = eligible(text(query.lab, 4), query.start, query.end);
     const records = R.rpt080Records(extractLines(lines), query.end);
     return {
       lines: lines.map(chargeView).map((c) => ({ ...c, requestNumber: state.requests.find((r) => r.id === c.requestId).number })),
-      total: R.sumMoney(lines.map((c) => c.amount)), records, file: R.rpt080Write(records),
+      total: R.sumMoney(lines.map((c) => c.amount)), records, file: R.rpt080Write(records), warnings: transIdWarnings(records, lines),
     };
   }
 
@@ -1079,9 +1257,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function listStudies() {
     return {
       studies: state.studies.map((s) => {
-        const animals = state.subjects.filter((x) => x.studyId === s.id);
+        const animals = studyAnimals(s);
         return { id: s.id, zap: s.zap, title: s.title, pi: piName(s.pi), protocol: necProtocol(s.necropsyProtocolId)?.name || '', trimProtocol: trimProtocol(s.trimProtocolId)?.name || '', animals: animals.length,
-          necropsied: animals.filter((a) => state.necropsies[a.id]?.status === 'APPROVED').length, createdOn: s.createdOn };
+          necropsied: animals.filter((a) => state.necropsies[mat(a)]?.status === 'APPROVED').length, createdOn: s.createdOn };
       }).sort((a, b) => b.zap.localeCompare(a.zap)),
     };
   }
@@ -1125,10 +1303,12 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   }
 
   function editSubject({ params, body }) {
-    const subj = getSubject(params[0]);
+    const row = getSubject(params[0]);
+    // The animal's details are kept on its first line and shown on its follow-ons' lines; priority belongs to each request.
+    const subj = originOf(row);
     const study = subj.studyId ? state.studies.find((s) => s.id === subj.studyId) : null;
     if (body.groupCode !== undefined) {
-      const groups = study ? study.groups : (requestOf(subj).groups || []);
+      const groups = study ? study.groups : groupsOfRequest(requestOf(subj));
       const typed = text(body.groupCode, 20);
       const g = typed ? groups.find((x) => x.code.toUpperCase() === typed.toUpperCase()) : null;
       if (typed && !g) fail(`Group ${typed} is not defined for this ${study ? 'study' : 'request'}.`);
@@ -1138,11 +1318,12 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     }
     if (body.sex !== undefined) subj.sex = ['M', 'F', 'U'].includes(body.sex) ? body.sex : null;
     if (body.label !== undefined) subj.label = text(body.label, 40) || subj.label;
-    if (body.priority !== undefined && ['R', 'P', 'S'].includes(body.priority)) subj.priority = body.priority;
+    if (body.priority !== undefined && ['R', 'P', 'S'].includes(body.priority)) row.priority = body.priority;
     if (body.dob !== undefined) subj.dob = isDate(body.dob) ? body.dob : null;
-    audit('SUBJECT_EDITED', 'request', subj.requestId, subj.phl);
+    syncCopies(subj);
+    audit('SUBJECT_EDITED', 'request', row.requestId, row.phl);
     commit();
-    return { subject: subj };
+    return { subject: row };
   }
 
   // ---------- groups for a request without a study ----------
@@ -1165,10 +1346,10 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const study = studyOf(r);
     return {
       request: { id: r.id, number: r.number, piName: piName(r.pi), type: REQUEST_TYPES[r.type].name, status: r.status, areas: r.areas, species: SPECIES[r.species]?.name || r.species },
-      study: study ? { id: study.id, zap: study.zap, title: study.title } : null, editable: !study, groups: groupsOfRequest(r),
+      study: study ? { id: study.id, zap: study.zap, title: study.title } : null, editable: !study && !r.followOf, followOf: r.followOf ? { id: rootOf(r).id, number: rootOf(r).number } : null, groups: groupsOfRequest(r),
       animals: subjectsOf(r).map((s) => ({ id: s.id, phl: s.phl, label: s.label, restricted: !!s.restricted, groupCode: s.groupCode || '', sex: s.sex || '', priority: s.priority,
-        strain: s.strain || '', genotype: s.genotype || '', notes: s.notes || '', necropsy: state.necropsies[s.id]?.status || null,
-        pathology: r.areas.includes('PATHO') ? caseStatus(s) : null, signed: state.pathology[s.id]?.status === 'SIGNED' })),
+        strain: s.strain || '', genotype: s.genotype || '', notes: s.notes || '', necropsy: state.necropsies[mat(s)]?.status || null,
+        pathology: r.areas.includes('PATHO') ? caseStatus(s) : null, signed: state.pathology[mat(s)]?.status === 'SIGNED' })),
     };
   }
 
@@ -1177,6 +1358,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const r = getRequest(params[0]);
     const study = studyOf(r);
     if (study) fail(`Request ${r.number} belongs to study ${study.zap}; its groups are set on the study page.`);
+    if (r.followOf) fail(`Request ${r.number} is a follow-on to ${rootOf(r).number} and uses its groups; set them on ${rootOf(r).number}.`);
     const groups = readGroups(body.groups);
     const byCode = new Map(groups.map((g) => [g.code.toUpperCase(), g]));
     const subjects = subjectsOf(r);
@@ -1210,6 +1392,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const was = (r.groups || []).map((g) => g.code).join(', ');
     const now = groups.map((g) => g.code).join(', ');
     r.groups = groups;
+    for (const s of subjects) syncCopies(s);   // the animals' lines on follow-ons show the same groups
     audit('REQUEST_GROUPS_SET', 'request', r.id, `${r.number}: groups ${now || 'none'}${was !== now ? ` (were ${was || 'none'})` : ''}; ${changed} animal${changed === 1 ? '' : 's'} changed`);
     commit();
     return { groups, changed };
@@ -1218,8 +1401,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function studyDetail({ params }) {
     const s = getStudy(params[0]);
     const protocol = studyProtocol(s);
-    const animals = state.subjects.filter((x) => x.studyId === s.id).sort((a, b) => a.phl.localeCompare(b.phl));
-    const nx = animals.map((a) => ({ a, n: state.necropsies[a.id] }));
+    const animals = studyAnimals(s).sort((a, b) => a.phl.localeCompare(b.phl));
+    const nx = animals.map((a) => ({ a, n: state.necropsies[mat(a)] }));
     const approved = nx.filter(({ n }) => n?.status === 'APPROVED');
     const groupName = (code) => s.groups.find((g) => g.code === code)?.name || '';
     const groupKeys = [...s.groups.map((g) => g.code), ...(animals.some((a) => !a.groupCode) ? ['(none)'] : [])];
@@ -1257,7 +1440,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const incidenceRows = [...incidence.values()].map((r) => ({ ...r, byGroup: Object.fromEntries(Object.entries(r.byGroup).map(([g, set]) => [g, set.size])) }))
       .sort((x, y) => x.organ.localeCompare(y.organ) || x.morphology.localeCompare(y.morphology));
 
-    const requests = [...new Set(animals.map((a) => a.requestId))].map((id) => state.requests.find((r) => r.id === id)).map((r) => ({ id: r.id, number: r.number }));
+    // The study's requests, its follow-ons too (their lines are not listed as animals: they are the same animals).
+    const reqIds = new Set(animals.map((a) => a.requestId));
+    const requests = state.requests.filter((r) => reqIds.has(r.id) || (r.followOf && reqIds.has(r.followOf))).sort((x, y) => x.id - y.id).map((r) => ({ id: r.id, number: r.number }));
     return {
       study: { ...s, piName: piName(s.pi), protocolName: protocol.name, trimProtocolName: protocol.trimName }, protocol, requests, groupKeys, examined,
       animals: nx.map(({ a, n }) => ({ id: a.id, phl: a.phl, label: a.label, groupCode: a.groupCode, sex: a.sex, priority: a.priority, area: a.area,
@@ -1272,8 +1457,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const weighed = protocol.organs.filter((o) => o.weigh).map((o) => o.organ);
     const esc = csvEsc;
     const header = ['MHL', 'Animal', 'Group', 'Sex', 'Necropsy status', 'Necropsy date', 'Body weight (g)', ...weighed.map((o) => `${o} (g)`), 'Gross findings'];
-    const rows = state.subjects.filter((x) => x.studyId === s.id).sort((a, b) => a.phl.localeCompare(b.phl)).map((a) => {
-      const n = state.necropsies[a.id];
+    const rows = studyAnimals(s).sort((a, b) => a.phl.localeCompare(b.phl)).map((a) => {
+      const n = state.necropsies[mat(a)];
       const findings = n ? n.organs.flatMap((o) => o.findings.map((f) => `${o.organ}: ${findingText(f)}`)).join('; ') : '';
       return [a.phl, a.label, a.groupCode, a.sex, n?.status || 'Not started', n?.date, n?.bodyWeight,
         ...weighed.map((o) => n?.organs.find((x) => x.organ === o && !x.notCollected)?.weight ?? ''), findings];
@@ -1295,7 +1480,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const study = subject.studyId ? state.studies.find((s) => s.id === subject.studyId) : null;
     const protocol = studyProtocol(study, subject.sex || '');
     return {
-      subjectId: subject.id, status: 'DRAFT', protocolId: protocol.necropsyId, necropsyProtocolId: protocol.necropsyId, trimProtocolId: protocol.trimId,
+      subjectId: mat(subject), status: 'DRAFT', protocolId: protocol.necropsyId, necropsyProtocolId: protocol.necropsyId, trimProtocolId: protocol.trimId,
       date: clock.today(), prosector: by(), fate: lists().fates[0],
       condition: lists().conditions[0], physicalId: lists().physicalIds[0], matchesCageCard: false, bodyWeight: null, partial: false,
       organs: protocol.organs.map((o) => ({ organ: o.organ, weigh: o.weigh, weight: null, block: o.block === '' ? null : (/^\d+$/.test(o.block) ? Number(o.block) : o.block),
@@ -1312,23 +1497,39 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const rows = [];
     for (const r of state.requests.filter((x) => x.status === 'Open' && x.areas.includes('NECRO'))) {
       const study = studyOf(r);
-      const subjects = subjectsOf(r);
-      const todo = subjects.filter((s) => state.necropsies[s.id]?.status !== 'APPROVED');
+      // An animal on two open requests with Necropsy (a first request and a follow-on) is listed once, on the first.
+      const subjects = subjectsOf(r).filter((s) => necropsyLineOf(s) === s);
+      const todo = subjects.filter((s) => state.necropsies[mat(s)]?.status !== 'APPROVED');
       if (!todo.length) continue;
       rows.push({
         requestId: r.id, number: r.number, pi: piName(r.pi), zap: study?.zap || null, studyId: study?.id || null, studyTitle: study?.title || '',
-        subjects: todo.map((s) => ({ id: s.id, phl: s.phl, label: s.label, groupCode: s.groupCode, sex: s.sex, priority: s.priority, area: s.area, status: state.necropsies[s.id]?.status || null })),
+        subjects: todo.map((s) => ({ id: s.id, phl: s.phl, label: s.label, groupCode: s.groupCode, sex: s.sex, priority: s.priority, area: s.area, status: state.necropsies[mat(s)]?.status || null })),
         done: subjects.length - todo.length, total: subjects.length,
       });
     }
     return { requests: rows };
   }
 
+  // The line an animal's (single, shared) necropsy is recorded on: of its lines on open requests that include Necropsy,
+  // the first; if none is open, the first that includes it; if none does, its first line. Its charges go to that line's
+  // request, so they are paid from the NAS request that ordered the necropsy.
+  function necropsyLineOf(s) {
+    const rows = animalRows(s);
+    if (rows.length === 1) return s;
+    const withNecro = rows.filter((x) => requestOf(x)?.areas.includes('NECRO'));
+    const open = withNecro.filter((x) => requestOf(x).status === 'Open');
+    return (open.length ? open : withNecro.length ? withNecro : [rows[0]]).sort((a, b) => a.requestId - b.requestId)[0];
+  }
+  function mustBeNecropsyLine(subject) {
+    const line = necropsyLineOf(subject);
+    if (line !== subject) fail(`${subject.phl} is on more than one request; record its necropsy on ${requestOf(line).number}${requestOf(subject).areas.includes('NECRO') ? ', where it was ordered first' : `, which includes necropsy (${requestOf(subject).number} does not)`}.`);
+  }
+
   function getNecropsy({ params }) {
     const subject = getSubject(params[0]);
     const request = state.requests.find((r) => r.id === subject.requestId);
     const study = studyOf(request);
-    const n = state.necropsies[subject.id] || blankNecropsy(subject);
+    const n = state.necropsies[mat(subject)] || blankNecropsy(subject);
     const siblings = subjectsOf(request);
     const i = siblings.findIndex((s) => s.id === subject.id);
     return {
@@ -1380,11 +1581,12 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
 
   function saveNecropsy({ params, body }) {
     const subject = getSubject(params[0]);
-    const existing = state.necropsies[subject.id];
+    mustBeNecropsyLine(subject);
+    const existing = state.necropsies[mat(subject)];
     if (existing?.status === 'APPROVED') fail('This necropsy is approved. Unapprove it (with a reason) before editing.');
     const n = cleanNecropsy(subject, body || {}, existing);
     n.history = [...(existing?.history || []), { at: clock.now(), by: by(), action: 'Saved draft' }].slice(-50);
-    state.necropsies[subject.id] = n;
+    state.necropsies[mat(subject)] = n;
     if (subject.area === 'ENTRY') move(subject, 'NECRO', 'Necropsy started');
     commit();
     return getNecropsy({ params });
@@ -1392,8 +1594,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
 
   function approveNecropsy({ params, body }) {
     const subject = getSubject(params[0]);
+    mustBeNecropsyLine(subject);
     const request = state.requests.find((r) => r.id === subject.requestId);
-    const existing = state.necropsies[subject.id];
+    const existing = state.necropsies[mat(subject)];
     if (existing?.status === 'APPROVED') fail('This necropsy is already approved.');
     const n = cleanNecropsy(subject, body || {}, existing);
     const protocol = necropsyProtocolOf(n, subject);
@@ -1406,9 +1609,11 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       : [];
     n.status = 'APPROVED'; n.approvedBy = by(); n.approvedAt = clock.now(); n.chargeIds = charges.map((c) => c.id);
     n.history = [...n.history, { at: clock.now(), by: by(), action: `Approved; ${charges.length} charges created` }];
-    state.necropsies[subject.id] = n;
+    state.necropsies[mat(subject)] = n;
     if (subject.area === 'ENTRY') move(subject, 'NECRO', 'Necropsy');
     move(subject, nextAreaAfter(request, 'NECRO'), 'Necropsy approved');
+    // The animal's other lines waiting at Necropsy (on a follow-on that also listed it) move on too: it is necropsied once.
+    for (const o of animalRows(subject)) if (o !== subject && o.area === 'NECRO' && requestOf(o)?.status === 'Open') move(o, nextAreaAfter(requestOf(o), 'NECRO'), `Necropsy approved on ${request.number}`);
     audit('NECROPSY_APPROVED', 'request', request.id, `${subject.phl}: ${charges.map((c) => c.code).join(', ') || 'no charges'}`);
     commit();
     return getNecropsy({ params });
@@ -1416,13 +1621,14 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
 
   function unapproveNecropsy({ params, body }) {
     const subject = getSubject(params[0]);
-    const n = state.necropsies[subject.id];
+    mustBeNecropsyLine(subject);
+    const n = state.necropsies[mat(subject)];
     if (n?.status !== 'APPROVED') fail('This necropsy is not approved.');
     const reason = text(body.reason, 300);
     if (!reason) fail('Give a reason for unapproving the necropsy.');
     const linked = n.chargeIds.map((id) => state.charges.find((c) => c.id === id)).filter(Boolean);
     if (linked.some((c) => c.status === 'RELEASED')) fail('Its charges have already been released for billing. Correct them with adjustments in the request\'s charges, then unapprove.');
-    if (state.pathology[subject.id]?.status === 'SIGNED') fail('The pathology report for this animal is signed out. Amend the pathology report first, then unapprove the necropsy.');
+    if (state.pathology[mat(subject)]?.status === 'SIGNED') fail('The pathology report for this animal is signed out. Amend the pathology report first, then unapprove the necropsy.');
     for (const c of linked) if (c.status !== 'VOID') { c.status = 'VOID'; c.voidReason = `Necropsy unapproved: ${reason}`; }
     n.status = 'DRAFT'; n.approvedBy = null; n.approvedAt = null; n.chargeIds = [];
     n.history = [...n.history, { at: clock.now(), by: by(), action: `Unapproved: ${reason}` }];
@@ -1439,11 +1645,11 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   const RESULT_KEYS = PATH.RESULTS.map(([k]) => k);
   const isPaired = (organ) => state.library.organs.some((o) => o.paired && o.name === organ) || PATH.PAIRED.has(organ);
   const needsNecropsy = (r) => r.areas.includes('NECRO');
-  const necropsyDone = (subject) => state.necropsies[subject.id]?.status === 'APPROVED';
+  const necropsyDone = (subject) => state.necropsies[mat(subject)]?.status === 'APPROVED';
   const requestOf = (subject) => state.requests.find((r) => r.id === subject.requestId);
 
   function grossFindingsOf(subject) {
-    const n = state.necropsies[subject.id];
+    const n = state.necropsies[mat(subject)];
     if (n?.status !== 'APPROVED') return [];
     return n.organs.flatMap((o) => o.findings.map((f) => ({ id: f.id, organ: o.organ, block: o.block, text: findingText(f) })));
   }
@@ -1451,15 +1657,17 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function waitingReason(subject) {
     const r = requestOf(subject);
     if (!r.areas.includes('PATHO')) return 'This request does not include pathology. Add a pathology review to the request first.';
-    if (needsNecropsy(r) && !necropsyDone(subject)) return 'The necropsy for this animal is not approved yet. Pathology starts from the approved necropsy.';
+    // On a follow-on, the animal's necropsy may have been ordered on its first request: pathology still starts from it.
+    const necropsyOrdered = needsNecropsy(r) || animalRows(subject).some((x) => requestOf(x)?.areas.includes('NECRO'));
+    if (necropsyOrdered && !necropsyDone(subject)) return 'The necropsy for this animal is not approved yet. Pathology starts from the approved necropsy.';
     return null;
   }
 
   function blankCase(subject) {
-    const n = state.necropsies[subject.id];
+    const n = state.necropsies[mat(subject)];
     const fromNecropsy = n?.status === 'APPROVED';
     return {
-      subjectId: subject.id, status: 'DRAFT', version: 1, pathologist: state.pathAssign[subject.id] || by(),
+      subjectId: mat(subject), status: 'DRAFT', version: 1, pathologist: state.pathAssign[mat(subject)] || by(),
       tissues: fromNecropsy ? n.organs.map((o, i) => ({ id: `n${i + 1}`, organ: o.organ, block: o.block == null ? null : String(o.block), fromNecropsy: true,
         result: o.notCollected ? 'NOT_PRESENT' : 'PENDING', diagnoses: [], comment: '', recut: false, recutNote: '' })) : [],
       grossNoCorrelate: {}, causeOfDeath: { kind: fromNecropsy && n.fate === 'Scheduled euthanasia' ? 'NA' : '', dxId: null, comment: '' },
@@ -1504,9 +1712,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     };
   }
 
-  const needCauseOfDeath = (subject) => ['Found dead', 'Moribund euthanasia'].includes(state.necropsies[subject.id]?.fate) && necropsyDone(subject);
+  const needCauseOfDeath = (subject) => ['Found dead', 'Moribund euthanasia'].includes(state.necropsies[mat(subject)]?.fate) && necropsyDone(subject);
   const caseStatus = (subject) => {
-    const c = state.pathology[subject.id];
+    const c = state.pathology[mat(subject)];
     if (c) return c.status === 'SIGNED' ? 'SIGNED' : 'DRAFT';
     return waitingReason(subject) ? 'WAITING' : 'NOT_STARTED';
   };
@@ -1518,14 +1726,14 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       const study = studyOf(r);
       const subjects = subjectsOf(r).map((s) => ({
         id: s.id, phl: s.phl, label: s.label, groupCode: s.groupCode, sex: s.sex, priority: s.priority, area: s.area, status: caseStatus(s),
-        assigned: state.pathology[s.id]?.pathologist || state.pathAssign[s.id] || null, version: state.pathology[s.id]?.version || null,
+        assigned: state.pathology[mat(s)]?.pathologist || state.pathAssign[mat(s)] || null, version: state.pathology[mat(s)]?.version || null,
         slidesReady: AREA_ORDER.indexOf(s.area) >= AREA_ORDER.indexOf('PATHO'),
       })).filter((s) => !mine || s.assigned === by());
       if (!subjects.length) continue;
       rows.push({
         requestId: r.id, number: r.number, type: REQUEST_TYPES[r.type].name, pi: piName(r.pi), due: r.due, zap: study?.zap || null, studyId: study?.id || null,
         studyTitle: study?.title || '', subjects, signed: subjects.filter((s) => s.status === 'SIGNED').length,
-        groups: groupsOfRequest(r).length, groupsEditable: !study,
+        groups: groupsOfRequest(r).length, groupsEditable: !study && !r.followOf,
       });
     }
     // Requests with cases a pathologist can read come first; then STAT; then by due date.
@@ -1534,7 +1742,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     rows.sort((a, b) => actionable(b) - actionable(a) || stat(b) - stat(a) || (a.due || '').localeCompare(b.due || ''));
     const recuts = [];
     for (const [sid, c] of Object.entries(state.pathology)) for (const t of c.tissues) if (t.recut) {
-      const s = state.subjects.find((x) => x.id === Number(sid));
+      const first = state.subjects.find((x) => x.id === Number(sid));
+      const s = first ? workRowOf(first) : null;   // the animal's line on its newest open request (a follow-on, say)
       if (s) recuts.push({ subjectId: s.id, phl: s.phl, organ: t.organ, block: t.block, note: t.recutNote, requestNumber: requestOf(s).number, status: c.status });
     }
     return { requests: rows, recuts, me: by() };
@@ -1544,9 +1753,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const subject = getSubject(params[0]);
     const request = requestOf(subject);
     const study = studyOf(request);
-    const existing = state.pathology[subject.id];
+    const existing = state.pathology[mat(subject)];
     const c = existing || blankCase(subject);
-    const nec = state.necropsies[subject.id];
+    const nec = state.necropsies[mat(subject)];
     const siblings = subjectsOf(request);
     const i = siblings.findIndex((s) => s.id === subject.id);
     const gross = grossFindingsOf(subject);
@@ -1565,13 +1774,13 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
 
   function saveCase({ params, body }) {
     const subject = getSubject(params[0]);
-    const existing = state.pathology[subject.id];
+    const existing = state.pathology[mat(subject)];
     if (existing?.status === 'SIGNED') fail('This report is signed out. Amend it (with a reason) before editing.');
     if (!existing) { const why = waitingReason(subject); if (why) fail(why); }
     const c = cleanCase(subject, body || {}, existing || blankCase(subject));
     c.startedAt ||= clock.now(); c.updatedAt = clock.now();
     c.history = [...(c.history || []), { at: clock.now(), by: by(), action: 'Saved draft' }].slice(-60);
-    state.pathology[subject.id] = c;
+    state.pathology[mat(subject)] = c;
     commit();
     return getCase({ params });
   }
@@ -1579,7 +1788,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function signOutCase({ params, body }) {
     const subject = getSubject(params[0]);
     const request = requestOf(subject);
-    const existing = state.pathology[subject.id];
+    const existing = state.pathology[mat(subject)];
     if (existing?.status === 'SIGNED') fail('This report is already signed out.');
     if (!existing) { const why = waitingReason(subject); if (why) fail(why); }
     const c = cleanCase(subject, body || {}, existing || blankCase(subject));
@@ -1588,7 +1797,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
 
     // The work drives billing: one PA001002 per glass slide read, plus any extra pathologist time.
     // After an amendment, only slides or time beyond what was already billed are charged.
-    const kept = c.chargeIds.map((id) => state.charges.find((x) => x.id === id)).filter((x) => x && x.status === 'RELEASED');
+    // A case shared with another request of the animal (a first request and its follow-on) keeps that request's charges too:
+    // they are not voided by an amendment here, and count as billed.
+    const kept = c.chargeIds.map((id) => state.charges.find((x) => x.id === id)).filter((x) => x && (x.status === 'RELEASED' || (x.status !== 'VOID' && x.requestId !== request.id)));
     const billed = (code) => kept.filter((x) => x.code === code).reduce((a, x) => a + x.units, 0)
       + state.charges.filter((x) => x.adjustsId && kept.some((k) => k.id === x.adjustsId) && x.code === code && x.status !== 'VOID').reduce((a, x) => a + x.units, 0);
     const slides = PATH.slidesRead(c);
@@ -1601,7 +1812,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     c.chargeIds = [...kept.map((x) => x.id), ...created.map((x) => x.id)];
     c.versions = [...(c.versions || []), { version: c.version, signedBy: c.signedBy, signedAt: now, tissues: structuredClone(c.tissues), causeOfDeath: { ...c.causeOfDeath }, comment: c.comment }];
     c.history = [...(c.history || []), { at: now, by: by(), action: `Signed out${c.version > 1 ? ` (version ${c.version})` : ''}; ${slides} slide${slides === 1 ? '' : 's'}; ${created.length} charge${created.length === 1 ? '' : 's'} created` }];
-    state.pathology[subject.id] = c;
+    state.pathology[mat(subject)] = c;
     if (!TERMINAL_AREAS.includes(subject.area)) move(subject, nextAreaAfter(request, 'PATHO'), 'Pathology signed out');
     const dxCount = c.tissues.reduce((a, t) => a + t.diagnoses.length, 0);
     audit('PATHOLOGY_SIGNED', 'request', request.id, `${subject.phl}: v${c.version}, ${slides} slides, ${dxCount} diagnoses${created.length ? `, ${created.map((x) => `${x.code} x ${x.units}`).join(', ')}` : ''}`);
@@ -1611,13 +1822,13 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
 
   function amendCase({ params, body }) {
     const subject = getSubject(params[0]);
-    const c = state.pathology[subject.id];
+    const c = state.pathology[mat(subject)];
     if (c?.status !== 'SIGNED') fail('Only a signed-out report can be amended.');
     const reason = text(body.reason, 300);
     if (!reason) fail('Give a reason for amending the report. It appears on the amended report.');
     for (const id of c.chargeIds) {
       const ch = state.charges.find((x) => x.id === id);
-      if (ch && !['RELEASED', 'VOID'].includes(ch.status)) { ch.status = 'VOID'; ch.voidReason = `Pathology report amended: ${reason}`; }
+      if (ch && !['RELEASED', 'VOID'].includes(ch.status) && ch.requestId === subject.requestId) { ch.status = 'VOID'; ch.voidReason = `Pathology report amended: ${reason}`; }
     }
     c.status = 'DRAFT'; c.version += 1; c.signedBy = null; c.signedAt = null;
     c.amendments = [...(c.amendments || []), { version: c.version, at: clock.now(), by: by(), reason }];
@@ -1634,8 +1845,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const subjects = (body.subjectIds || []).map(Number).map((id) => state.subjects.find((s) => s.id === id)).filter(Boolean);
     if (!subjects.length) fail('Choose at least one case.');
     for (const s of subjects) {
-      if (ini) state.pathAssign[s.id] = ini; else delete state.pathAssign[s.id];
-      const c = state.pathology[s.id];
+      if (ini) state.pathAssign[mat(s)] = ini; else delete state.pathAssign[mat(s)];
+      const c = state.pathology[mat(s)];
       if (c && c.status === 'DRAFT' && ini) c.pathologist = ini;
     }
     for (const rid of new Set(subjects.map((s) => s.requestId))) audit('PATHOLOGIST_ASSIGNED', 'request', rid, `${subjects.filter((s) => s.requestId === rid).length} cases to ${ini || 'nobody'}`);
@@ -1658,7 +1869,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const r = getRequest(params[0]);
     const study = studyOf(r);
     const animals = subjectsOf(r).map((s) => {
-      const n = state.necropsies[s.id];
+      const n = state.necropsies[mat(s)];
       const organs = n ? n.organs : [];
       return { id: s.id, phl: s.phl, label: s.label, groupCode: s.groupCode, sex: s.sex, priority: s.priority, status: n?.status || null, date: n?.date || null,
         prosector: n?.prosector || '', fate: n?.fate || '', bodyWeight: n?.bodyWeight ?? null, organsTotal: organs.length, organsCollected: organs.filter((o) => !o.notCollected).length,
@@ -1674,8 +1885,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const request = requestOf(subject);
     const study = studyOf(request);
     const group = groupsOfRequest(request).find((g) => g.code === subject.groupCode) || null;
-    const n = state.necropsies[subject.id];
-    const c = state.pathology[subject.id] || null;
+    const n = state.necropsies[mat(subject)];
+    const c = state.pathology[mat(subject)] || null;
     const necropsy = n ? {
       status: n.status, date: n.date, prosector: n.prosector, fate: n.fate, condition: n.condition, physicalId: n.physicalId, matchesCageCard: n.matchesCageCard,
       bodyWeight: n.bodyWeight, partial: n.partial, perfusion: n.perfusion, observations: n.observations, approvedBy: n.approvedBy, approvedAt: n.approvedAt,
@@ -1710,18 +1921,18 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   }
 
   function pathologySummaryFor(subjects, groupKeys, keyOf) {
-    const signed = subjects.filter((s) => state.pathology[s.id]?.status === 'SIGNED').map((s) => ({ subject: s, groupKey: keyOf(s), c: state.pathology[s.id] }));
+    const signed = subjects.filter((s) => state.pathology[mat(s)]?.status === 'SIGNED').map((s) => ({ subject: s, groupKey: keyOf(s), c: state.pathology[mat(s)] }));
     const usedKeys = groupKeys.filter((g) => subjects.some((s) => keyOf(s) === g));
     return {
       groupKeys: usedKeys, ...PATH.summarizePathology(signed, usedKeys),
-      cases: subjects.map((s) => ({ id: s.id, phl: s.phl, label: s.label, group: keyOf(s), sex: s.sex, status: caseStatus(s), version: state.pathology[s.id]?.version || null,
-        signedAt: state.pathology[s.id]?.signedAt || null, pathologist: state.pathology[s.id]?.pathologist || state.pathAssign[s.id] || null })),
+      cases: subjects.map((s) => ({ id: s.id, phl: s.phl, label: s.label, group: keyOf(s), sex: s.sex, status: caseStatus(s), version: state.pathology[mat(s)]?.version || null,
+        signedAt: state.pathology[mat(s)]?.signedAt || null, pathologist: state.pathology[mat(s)]?.pathologist || state.pathAssign[mat(s)] || null })),
     };
   }
 
   function studyPathology({ params }) {
     const s = getStudy(params[0]);
-    const animals = state.subjects.filter((x) => x.studyId === s.id).sort((a, b) => a.phl.localeCompare(b.phl));
+    const animals = studyAnimals(s).sort((a, b) => a.phl.localeCompare(b.phl));
     const keys = [...s.groups.map((g) => g.code), '(none)'];
     return { groups: s.groups, ...pathologySummaryFor(animals, keys, (a) => a.groupCode || '(none)') };
   }
@@ -1732,7 +1943,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const study = studyOf(r);
     // By the study's groups; for a request without a study, by its own groups if it has any, otherwise all together.
     if (study) return { groups: study.groups, ...pathologySummaryFor(subjects, [...study.groups.map((g) => g.code), '(none)'], (a) => a.groupCode || '(none)') };
-    const groups = r.groups || [];
+    const groups = groupsOfRequest(r);
     if (!groups.length) return { groups, ...pathologySummaryFor(subjects, ['All'], () => 'All') };
     return { groups, ...pathologySummaryFor(subjects, [...groups.map((g) => g.code), '(none)'], (a) => a.groupCode || '(none)') };
   }
@@ -1744,7 +1955,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const label = Object.fromEntries(PATH.RESULTS);
     const rows = [];
     for (const s of subjects) {
-      const c = state.pathology[s.id];
+      const c = state.pathology[mat(s)];
       if (!c) continue;
       const gross = new Map(grossFindingsOf(s).map((g) => [g.id, `${g.organ}: ${g.text}`]));
       const base = [s.phl, s.label, s.groupCode, s.sex, c.status === 'SIGNED' ? 'Signed out' : 'Draft', c.version, c.signedBy, c.signedAt];
@@ -2731,8 +2942,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function studySendMi({ params }) {
     const s = getStudy(params[0]);
     const rows = [['STUDYID', 'USUBJID', 'MHL', 'GROUP', 'SEX', 'MISEQ', 'MISPEC', 'MIORRES', 'MISTRESC', 'MIRESCAT', 'MISEV', 'MILAT', 'MIDISTR (not SEND)', 'Coded against SEND CT']];
-    for (const a of state.subjects.filter((x) => x.studyId === s.id).sort((x, y) => x.phl.localeCompare(y.phl))) {
-      const c = state.pathology[a.id];
+    for (const a of studyAnimals(s).sort((x, y) => x.phl.localeCompare(y.phl))) {
+      const c = state.pathology[mat(a)];
       if (c?.status !== 'SIGNED') continue;
       let seq = 0;
       for (const t of c.tissues) {
@@ -2976,21 +3187,41 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
 
   // ---------- bloodwork ----------
   const BWS = () => state.bloodwork;
+  // How the browser listens to an analyzer's serial port: as PuTTY was set up (Connection > Serial), saved with the data.
+  const serialSettings = () => ({ ...SERIAL_DEFAULTS, ...(state.settings.serialListener || {}) });
   const getResult = (id) => BWS().results.find((r) => r.id === Number(id)) || (() => { throw new HttpError(404, 'Result not found.'); })();
   const getCytology = (id) => BWS().cytology.find((c) => c.id === Number(id)) || (() => { throw new HttpError(404, 'Cytology record not found.'); })();
   const instrumentName = (code) => BW.INSTRUMENTS[code]?.name || code;
 
   // The sample ID typed on the analyzer is the MHL number; also accept it without the letter when only one MHL# fits.
-  function subjectByPhl(sampleId) {
+  // An MHL number on a follow-on has a line on each request: see pickRow.
+  function subjectByPhl(sampleId, { requestNumber = '', area = '' } = {}) {
     const n = BW.normalizeSampleId(sampleId);
     if (n.length < 6) return null;
-    const exact = state.subjects.find((s) => s.phl === n);
-    if (exact) return exact;
+    const exact = state.subjects.filter((s) => s.phl === n);
+    if (exact.length) return pickRow(exact, { requestNumber, area });
     // A label from before December 2026 has a letter after the eight digits (26000404A); the number is now 26000404.
     const digits = (n.match(/^(\d{8})[A-Z]$/) || [])[1];
-    if (digits) { const d = state.subjects.find((s) => s.phl === digits); if (d) return d; }
+    if (digits) { const d = state.subjects.filter((s) => s.phl === digits); if (d.length) return pickRow(d, { requestNumber, area }); }
     const loose = state.subjects.filter((s) => s.phl.slice(0, 8) === n);
-    return loose.length === 1 ? loose[0] : null;
+    return new Set(loose.map((s) => s.phl)).size === 1 ? pickRow(loose, { requestNumber, area }) : null;
+  }
+  // Of the lines one MHL number has (its first request and its follow-ons): the one on the request named (the request
+  // field of a slide label), else one on an open request (one that includes the work area, if given), the newest; else
+  // its first line.
+  function pickRow(rows, { requestNumber = '', area = '' } = {}) {
+    if (rows.length === 1) return rows[0];
+    const raw = String(requestNumber || '').trim().toUpperCase();
+    const want = [raw, raw.replace(/^(HP|PA)(?=\d)/, '')].filter(Boolean);
+    const named = want.length ? rows.find((x) => want.includes(requestOf(x)?.number)) : null;
+    if (named) return named;
+    const open = rows.filter((x) => requestOf(x)?.status === 'Open');
+    // A line already in that area (a slide being scanned), else one whose request includes it.
+    const inArea = area ? open.filter((x) => x.area === area) : [];
+    const withArea = area ? open.filter((x) => requestOf(x).areas.includes(area)) : [];
+    const firsts = rows.filter((x) => !x.originId);
+    const pool = inArea.length ? inArea : withArea.length ? withArea : open.length ? open : firsts.length ? firsts : rows;
+    return [...pool].sort((a, b) => b.requestId - a.requestId)[0];
   }
 
   function analyteView(r, subject) {
@@ -3015,31 +3246,91 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       analytes: r.analytes.length, flagged, runId: r.runId, fileName: BWS().runs.find((x) => x.id === r.runId)?.fileName || '', rejectReason: r.rejectReason };
   }
 
+  // ---------- importing: printouts and sheets ----------
+  // Every printout text that reaches the LIMS (from the listener, pasted, or a PuTTY log) is first kept as it arrived:
+  // a capture. Nothing is lost when it cannot be read, a person can see exactly what the analyzer sent (invisible
+  // characters shown), and it can be read again once the reader is improved. Hemavet sheets are read as before.
   function importBloodwork({ body }) {
     const fileName = text(body.fileName, 200) || 'Pasted text';
-    let parsed; let layout = '';
-    let truncated = false;
     if (Array.isArray(body.grid)) {
-      truncated = body.grid.length > 300 || body.grid.some((r) => Array.isArray(r) && r.length > 500);
+      const truncated = body.grid.length > 300 || body.grid.some((r) => Array.isArray(r) && r.length > 500);
       const grid = body.grid.slice(0, 300).map((r) => (Array.isArray(r) ? r.slice(0, 500).map((c) => text(c, 80)) : []));
       const h = BW.parseHemavetGrid(grid, text(body.layout, 20));
-      parsed = h.results; layout = h.layout;
-    } else if (typeof body.text === 'string') {
-      truncated = body.text.length > 1_000_000;
-      parsed = BW.splitPrintouts(body.text.slice(0, 1_000_000)).map(BW.parseAbaxis);
-      // A printout without its header line (for example a capture that started mid-print) does not say which analyzer it
-      // came from; the rest of the file, or the choice on the import page, decides.
-      const stated = parsed.find((p) => p.instrumentStated)?.instrument;
-      parsed.forEach((p) => { if (['VS2', 'PICCOLO'].includes(body.instrument)) p.instrument = body.instrument; else if (!p.instrumentStated) p.instrument = stated || 'ABAXIS'; });
-    } else fail('Choose a file to import.');
+      const parsed = h.results.filter((p) => p.analytes.length);
+      if (!parsed.length) fail('No results were found in this file. It should be a VetScan VS2 or Piccolo printout captured by PuTTY, or a Hemavet DMS export.');
+      const out = storeParsed(parsed, { fileName, source: text(body.source, 20) || 'file', layout: h.layout, truncated });
+      commit();
+      return out;
+    }
+    if (typeof body.text !== 'string') fail('Choose a file to import.');
+    const source = ['serial', 'paste', 'file', 'folder'].includes(body.source) ? body.source : 'file';
+    const instrument = ['VS2', 'PICCOLO'].includes(body.instrument) ? body.instrument : '';
+    // The same unreadable file read again from the instrument folder (it stays there) uses the capture it made before.
+    const again = source !== 'serial' ? capturesRead().find((c) => c.status === 'NOT_READ' && c.source === source && c.fileName === fileName && c.length === body.text.length && c.text === body.text.slice(0, CAPTURE_MAX)) : null;
+    if (again) { if (instrument) again.instrument = instrument; const out = readCapture(again, { instrument, again: true }); pruneCaptures(); commit(); return out; }
+    const cap = saveCapture({ source, fileName, raw: body.text, session: text(body.session, 60), instrument });
+    // A capture from the listener that starts part way through a printout (the analyzer paused for longer than the
+    // listener waits) is read together with the one before it from the same listening session, if that came in the
+    // last two minutes and nobody has touched its results yet; they are replaced by the whole printout's.
+    if (source === 'serial' && cap.session && BW.startsMidPrintout(body.text)) {
+      const prev = capturesRead().filter((c) => c.id !== cap.id && c.session === cap.session && !c.joinedInto).at(-1);
+      if (prev && !prev.textDropped && msBetween(prev.at, cap.at) <= JOIN_WINDOW_MS && resultsOfCaptures(chainOf(prev)).every(untouched)) {
+        cap.joinedTo = prev.id; prev.joinedInto = cap.id; prev.statusBeforeJoin = prev.status; prev.status = 'JOINED';
+      }
+    }
+    const out = readCapture(cap, { instrument });
+    pruneCaptures();
+    commit();
+    return out;
+  }
+
+  // Reads a capture (with any it was joined to): its results replace the untouched ones of its earlier reads.
+  function readCapture(cap, { instrument = '', again = false } = {}) {
+    const chain = chainOf(cap);
+    if (chain.some((c) => c.textDropped)) fail('Part of this capture was removed to save space, so it cannot be read again.');
+    const all = chain.map((c) => c.text).join('\n');
+    let parsed = BW.splitPrintouts(all.slice(0, 1_000_000)).map(BW.parseAbaxis);
+    // A printout without its header line (a capture that started mid-print) does not say which analyzer it came from;
+    // the rest of the text, or the choice on the import page, decides.
+    const stated = parsed.find((p) => p.instrumentStated)?.instrument;
+    parsed.forEach((p) => { if (['VS2', 'PICCOLO'].includes(instrument)) p.instrument = instrument; else if (!p.instrumentStated) p.instrument = stated || 'ABAXIS'; });
     parsed = parsed.filter((p) => p.analytes.length);
-    if (!parsed.length) fail('No results were found in this file. It should be a VetScan VS2 or Piccolo printout captured by PuTTY, or a Hemavet DMS export.');
-    const run = { id: nextId(), fileName, kind: parsed[0].kind, instrument: parsed[0].instrument, layout, importedAt: clock.now(), importedBy: by(), source: text(body.source, 20) || 'file', count: 0 };
+    if (!parsed.length) {
+      // Not read: kept (with what it holds) so a person can look at it; a join that read nothing is undone.
+      if (cap.joinedTo) {
+        const prev = capturesRead().find((c) => c.id === cap.joinedTo);
+        if (prev) { prev.joinedInto = null; prev.status = prev.statusBeforeJoin || 'READ'; delete prev.statusBeforeJoin; }
+        cap.joinedTo = null;
+      }
+      const stats = BW.captureStats(cap.text);
+      cap.status = cap.runIds.length ? cap.status : 'NOT_READ';
+      cap.error = stats.garbled ? 'Mostly unreadable characters: check that the speed, data bits, parity and stop bits match the analyzer.'
+        : !cap.text.trim() ? 'Nothing but blank lines or invisible characters arrived.'
+          : 'No results were found in it. It should be a VetScan VS2 or Piccolo printout; open the capture to see what the analyzer sent.';
+      audit('BLOODWORK_NOT_READ', 'bloodwork', cap.id, `${cap.fileName}: ${cap.error}`);
+      return { imported: 0, matched: 0, unmatched: 0, duplicates: 0, truncated: false, results: [], replaced: 0, captureId: cap.id, joinedTo: null, error: cap.error };
+    }
+    const replaced = resultsOfCaptures(chain).filter(untouched);
+    const gone = new Set(replaced.map((r) => r.id));
+    BWS().results = BWS().results.filter((r) => !gone.has(r.id));
+    const out = storeParsed(parsed, { fileName: cap.fileName, source: cap.source, truncated: chain.some((c) => c.cut) || all.length > 1_000_000, captureId: cap.id,
+      note: [again ? 'read again' : '', cap.joinedTo ? `joined to capture ${cap.joinedTo}` : '', replaced.length ? `${replaced.length} earlier result${replaced.length === 1 ? '' : 's'} replaced` : ''].filter(Boolean).join(', ') });
+    cap.runIds.push(out.runId);
+    cap.status = out.truncated ? 'PARTIAL' : 'READ';
+    cap.error = '';
+    cap.imported = out.imported; cap.duplicates = out.duplicates;
+    return { ...out, replaced: replaced.length, captureId: cap.id, joinedTo: cap.joinedTo || null };
+  }
+
+  // Results of parsed printouts or sheets, matched to MHL numbers; one already imported (same analyzer, animal or sample
+  // ID, date, time and values) is skipped.
+  function storeParsed(parsed, { fileName, source, layout = '', truncated = false, captureId = null, note = '' }) {
+    const run = { id: nextId(), fileName, kind: parsed[0].kind, instrument: parsed[0].instrument, layout, importedAt: clock.now(), importedBy: by(), source, count: 0, captureId };
     if (parsed.length > 500) truncated = true;
     const out = { imported: 0, matched: 0, unmatched: 0, duplicates: 0, truncated, results: [] };
     const valuesKey = (analytes) => analytes.map((a) => `${a.code}=${a.value ?? a.text}`).join(';');
     for (const p of parsed.slice(0, 500)) {
-      const subject = subjectByPhl(p.sampleId);
+      const subject = subjectByPhl(p.sampleId, { area: 'BLOOD' });
       const sampleId = text(p.sampleId, 40);
       const testedOn = isDate(p.testedOn) ? p.testedOn : clock.today();
       const sameInstrument = (x) => x.instrument === p.instrument || p.instrument === 'ABAXIS' || x.instrument === 'ABAXIS';
@@ -3053,7 +3344,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
         analytes: p.analytes.slice(0, 80).map((a) => ({ code: a.code, value: Number.isFinite(a.value) ? a.value : null, text: text(a.text, 20), prefix: ['<', '>'].includes(a.prefix) ? a.prefix : '',
           unit: text(a.unit, 20), flag: text(a.flag, 3).toUpperCase(), range: a.range && Number.isFinite(a.range.low) ? { low: a.range.low, high: a.range.high } : null })),
         raw: text(p.raw, 8000), status: subject ? 'TO_REVIEW' : 'UNMATCHED', comment: '', reviewedBy: null, reviewedAt: null, chargeId: null, rejectReason: '',
-        history: [{ at: clock.now(), by: by(), action: `Imported from ${fileName}` }],
+        history: [{ at: clock.now(), by: by(), action: `Imported from ${fileName}${note ? ` (${note})` : ''}` }],
       };
       BWS().results.push(r);
       out.imported++; if (subject) out.matched++; else out.unmatched++;
@@ -3061,9 +3352,90 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     }
     run.count = out.imported;
     BWS().runs.push(run);
-    audit('BLOODWORK_IMPORTED', 'bloodwork', run.id, `${fileName}: ${out.imported} results (${out.unmatched} unmatched${out.duplicates ? `, ${out.duplicates} already imported` : ''})`);
-    commit();
+    audit('BLOODWORK_IMPORTED', 'bloodwork', run.id, `${fileName}${note ? ` (${note})` : ''}: ${out.imported} results (${out.unmatched} unmatched${out.duplicates ? `, ${out.duplicates} already imported` : ''})`);
     return { runId: run.id, layout, ...out };
+  }
+
+  // ---------- analyzer captures ----------
+  const CAPTURE_MAX = 200_000;        // characters kept of one capture
+  const CAPTURE_BUDGET = 1_000_000;   // of all captures together (the standalone keeps everything in the browser)
+  const CAPTURE_KEEP = 300;           // capture records kept
+  const JOIN_WINDOW_MS = 120_000;
+  const capturesRead = () => BWS().captures || [];   // for reading: a GET changes nothing
+  const getCapture = (id) => capturesRead().find((c) => c.id === Number(id)) || (() => { throw new HttpError(404, 'Capture not found.'); })();
+  const msBetween = (a, b) => Math.abs(new Date(b).getTime() - new Date(a).getTime());
+  // Its results nobody has looked at since (to review or unmatched, never assigned, edited or reopened).
+  const untouched = (r) => (r.status === 'TO_REVIEW' || r.status === 'UNMATCHED') && (r.history || []).length <= 1;
+  // The capture and those joined to it before, oldest first.
+  function chainOf(c) {
+    const out = []; const seen = new Set();
+    for (let x = c; x && !seen.has(x.id); x = x.joinedTo ? capturesRead().find((y) => y.id === x.joinedTo) : null) { seen.add(x.id); out.unshift(x); }
+    return out;
+  }
+  const resultsOfCaptures = (caps) => { const runs = new Set(caps.flatMap((c) => c.runIds || [])); return BWS().results.filter((r) => runs.has(r.runId)); };
+  function saveCapture({ source, fileName, raw, session, instrument }) {
+    const c = { id: nextId(), at: clock.now(), by: by(), source, fileName, session: session || '', instrument, length: raw.length, text: raw.slice(0, CAPTURE_MAX), cut: raw.length > CAPTURE_MAX,
+      textDropped: false, status: 'NOT_READ', error: '', runIds: [], imported: 0, duplicates: 0, joinedTo: null, joinedInto: null };
+    (BWS().captures ||= []).push(c);
+    return c;
+  }
+  // Read captures (oldest first) give up their text when all of them together pass the budget, and their record past
+  // the count; ones not read are kept until a person removes them.
+  function pruneCaptures() {
+    const list = BWS().captures || [];
+    const done = (c) => c.status === 'READ' || (c.status === 'JOINED' && list.find((x) => x.id === c.joinedInto)?.textDropped);
+    let total = list.reduce((n, c) => n + c.text.length, 0);
+    for (const c of list) {
+      if (total <= CAPTURE_BUDGET) break;
+      if (!c.textDropped && c.status === 'READ' && c !== list.at(-1)) {
+        for (const x of chainOf(c)) { total -= x.text.length; x.text = ''; x.textDropped = true; }
+      }
+    }
+    while (list.length > CAPTURE_KEEP) { const i = list.findIndex(done); if (i < 0) break; list.splice(i, 1); }
+  }
+  const captureSummary = (c) => ({ id: c.id, at: c.at, by: c.by, source: c.source, fileName: c.fileName, length: c.length, cut: c.cut, textDropped: c.textDropped,
+    status: c.status, error: c.error, imported: c.imported, duplicates: c.duplicates, joinedTo: c.joinedTo, joinedInto: c.joinedInto, instrument: c.instrument });
+  function listCaptures() {
+    return { captures: capturesRead().slice(-100).reverse().map(captureSummary) };
+  }
+  function captureDetail({ params }) {
+    const c = getCapture(params[0]);
+    const chain = chainOf(c);
+    return { capture: captureSummary(c), text: c.text.slice(0, 60_000), visible: BW.showControls(c.text.slice(0, 60_000)), readable: BW.cleanPrintout(c.text).slice(0, 60_000),
+      stats: BW.captureStats(c.text), chain: chain.map(captureSummary), results: resultsOfCaptures(c.joinedInto ? chainOf(getCapture(c.joinedInto)) : chain).map(resultSummary) };
+  }
+  function readCaptureAgain({ params, body }) {
+    const c = getCapture(params[0]);
+    if (c.joinedInto) fail(`This capture was read together with capture ${c.joinedInto}, which came in after it; read that one again.`);
+    const out = readCapture(c, { instrument: ['VS2', 'PICCOLO'].includes(body.instrument) ? body.instrument : c.instrument, again: true });
+    pruneCaptures();
+    commit();
+    return out;
+  }
+  function removeCapture({ params }) {
+    const c = getCapture(params[0]);
+    if (c.joinedInto) fail(`This capture is part of capture ${c.joinedInto}; remove that one.`);
+    const ids = new Set(chainOf(c).map((x) => x.id));
+    BWS().captures = capturesRead().filter((x) => !ids.has(x.id));
+    audit('CAPTURE_REMOVED', 'bloodwork', c.id, `${c.fileName}${ids.size > 1 ? ` (with ${ids.size - 1} joined to it)` : ''}; its results stay`);
+    commit();
+    return { ok: true };
+  }
+  function captureFile({ params }) {
+    const c = getCapture(params[0]);
+    if (c.textDropped) fail('The text of this capture was removed to save space.');
+    return { __file: { name: `analyzer-capture-${c.id}.txt`, type: 'text/plain; charset=utf-8', content: c.text } };
+  }
+
+  // MHL numbers on open requests close to a sample ID that matched none (requests with Bloodwork first).
+  function nearMhlNumbers(sampleId) {
+    const open = new Map(state.requests.filter((r) => r.status === 'Open').map((r) => [r.id, r]));
+    const byPhl = new Map();
+    for (const s of state.subjects) if (open.has(s.requestId)) { if (!byPhl.has(s.phl)) byPhl.set(s.phl, []); byPhl.get(s.phl).push(s); }
+    const list = [...byPhl.values()].map((rows) => pickRow(rows, { area: 'BLOOD' }))
+      .map((s) => ({ subjectId: s.id, phl: s.phl, label: s.label, requestNumber: open.get(s.requestId).number, blood: open.get(s.requestId).areas.includes('BLOOD') }))
+      .sort((a, b) => Number(b.blood) - Number(a.blood) || a.phl.localeCompare(b.phl));
+    return BW.nearIds(sampleId, list);
   }
 
   function cytologySummary(c) {
@@ -3078,12 +3450,14 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const sum = (rows) => rows.map(resultSummary);
     return {
       toReview: sum(all.filter((r) => r.status === 'TO_REVIEW')).sort((a, b) => (a.phl || '').localeCompare(b.phl || '') || a.kind.localeCompare(b.kind)),
-      unmatched: sum(all.filter((r) => r.status === 'UNMATCHED')),
+      unmatched: sum(all.filter((r) => r.status === 'UNMATCHED')).map((r) => ({ ...r, suggestion: nearMhlNumbers(r.sampleId)[0] || null })),
       recent: sum(all.filter((r) => r.status === 'RELEASED' || r.status === 'REJECTED').slice(-40).reverse()),
       runs: BWS().runs.slice(-15).reverse(),
       cytology: BWS().cytology.map(cytologySummary).sort((a, b) => (a.status === 'DRAFT' ? 0 : 1) - (b.status === 'DRAFT' ? 0 : 1) || b.collectedOn.localeCompare(a.collectedOn)),
       ranges: Object.fromEntries(Object.entries(BWS().ranges).map(([k, v]) => [k, Object.keys(v).length])),
       folders: state.settings.instrumentFolders || { chemistry: '', hematology: '' },
+      serialListener: serialSettings(),
+      captures: { notRead: capturesRead().filter((c) => c.status === 'NOT_READ').length, recent: capturesRead().slice(-12).reverse().map(captureSummary) },
     };
   }
 
@@ -3099,6 +3473,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       request: req ? { id: req.id, number: req.number, piName: piName(req.pi), chargeType: req.chargeType } : null,
       study: study ? { id: study.id, zap: study.zap } : null,
       others: subject ? BWS().results.filter((x) => x.subjectId === subject.id && x.id !== r.id).map(resultSummary) : [],
+      suggestions: r.status === 'UNMATCHED' ? nearMhlNumbers(r.sampleId) : [],
+      captureId: BWS().runs.find((x) => x.id === r.runId)?.captureId || null,
       charge: r.chargeId ? chargeView(state.charges.find((c) => c.id === r.chargeId)) : null,
     };
   }
@@ -3106,7 +3482,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function assignResult({ params, body }) {
     const r = getResult(params[0]);
     if (!['UNMATCHED', 'TO_REVIEW'].includes(r.status)) fail('Only results that are not yet released can be assigned to an MHL number.');
-    const subject = subjectByPhl(body.phl);
+    const subject = subjectByPhl(body.phl, { area: 'BLOOD' });
     if (!subject) fail(`${text(body.phl, 20) || 'That'} is not an MHL number in the LIMS.`);
     r.subjectId = subject.id; r.status = 'TO_REVIEW';
     r.history.push({ at: clock.now(), by: by(), action: `Assigned to ${subject.phl} (analyzer ID "${r.sampleId}")` });
@@ -3190,7 +3566,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   }
 
   function createCytology({ body }) {
-    const subject = body.subjectId ? getSubject(body.subjectId) : subjectByPhl(body.phl);
+    const subject = body.subjectId ? getSubject(body.subjectId) : subjectByPhl(body.phl, { area: 'BLOOD' });
     if (!subject) fail(`${text(body.phl, 20) || 'That'} is not an MHL number in the LIMS.`);
     if (!BW.CYTOLOGY_SPECIMENS.includes(body.specimen)) fail('Choose the specimen.');
     const c = { id: nextId(), subjectId: subject.id, specimen: body.specimen, stain: BW.CYTOLOGY_STAINS[0], collectedOn: clock.today(), counts: {}, rbc: {}, nrbc: null, platelets: '',
@@ -3210,7 +3586,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return { cytology: c, summary: BW.differentialSummary(c.counts, c.specimen), cells: BW.DIFFERENTIALS[BW.differentialKind(c.specimen)],
       subject: { id: subject.id, phl: subject.phl, label: subject.label, sex: subject.sex, groupCode: subject.groupCode },
       request: { id: req.id, number: req.number, piName: piName(req.pi) }, study: study ? { id: study.id, zap: study.zap } : null,
-      bloodwork: BWS().results.filter((r) => r.subjectId === subject.id && r.status === 'RELEASED').map(resultSummary) };
+      bloodwork: BWS().results.filter((r) => matOfId(r.subjectId) === mat(subject) && r.status === 'RELEASED').map(resultSummary) };
   }
 
   function saveCytology({ params, body }) {
@@ -3272,10 +3648,11 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const subject = getSubject(params[0]);
     const req = requestOf(subject);
     const study = studyOf(req);
-    const results = BWS().results.filter((r) => r.subjectId === subject.id && r.status === 'RELEASED')
+    // The animal's results on any of its lines (its first request and follow-ons).
+    const results = BWS().results.filter((r) => matOfId(r.subjectId) === mat(subject) && r.status === 'RELEASED')
       .sort((a, b) => a.kind.localeCompare(b.kind) || a.testedOn.localeCompare(b.testedOn))
       .map((r) => ({ ...resultSummary(r), qc: r.qc, indices: r.indices, comment: r.comment, reviewedBy: r.reviewedBy, reviewedAt: r.reviewedAt, analytes: analyteView(r, subject) }));
-    const cytology = BWS().cytology.filter((c) => c.subjectId === subject.id && c.status === 'SIGNED')
+    const cytology = BWS().cytology.filter((c) => matOfId(c.subjectId) === mat(subject) && c.status === 'SIGNED')
       .map((c) => ({ ...c, summary: BW.differentialSummary(c.counts, c.specimen), cells: BW.DIFFERENTIALS[BW.differentialKind(c.specimen)] }));
     return { subject: { id: subject.id, phl: subject.phl, label: subject.label, sex: subject.sex, groupCode: subject.groupCode, species: subject.species },
       request: { id: req.id, number: req.number, piName: piName(req.pi) }, study: study ? { id: study.id, zap: study.zap, title: study.title } : null, results, cytology };
@@ -3284,9 +3661,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   // Group means by analyte for a study, from the latest released result of each kind per animal.
   function studyBloodwork({ params }) {
     const s = getStudy(params[0]);
-    const animals = state.subjects.filter((x) => x.studyId === s.id).sort((a, b) => a.phl.localeCompare(b.phl));
+    const animals = studyAnimals(s).sort((a, b) => a.phl.localeCompare(b.phl));
     const groupKeys = [...s.groups.map((g) => g.code), ...(animals.some((a) => !a.groupCode) ? ['(none)'] : [])];
-    const latest = (a, kind) => BWS().results.filter((r) => r.subjectId === a.id && r.kind === kind && r.status === 'RELEASED')
+    const latest = (a, kind) => BWS().results.filter((r) => matOfId(r.subjectId) === a.id && r.kind === kind && r.status === 'RELEASED')
       .sort((x, y) => `${y.testedOn}${y.testedAt}`.localeCompare(`${x.testedOn}${x.testedAt}`))[0];
     const tables = ['HEMATOLOGY', 'CHEMISTRY'].map((kind) => {
       const rows = animals.map((a) => ({ a, r: latest(a, kind) })).filter((x) => x.r);
@@ -3308,14 +3685,14 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       }) };
     });
     return { study: { id: s.id, zap: s.zap, title: s.title }, groupKeys, groups: s.groups, tables,
-      cytology: BWS().cytology.filter((c) => animals.some((a) => a.id === c.subjectId)).map(cytologySummary) };
+      cytology: BWS().cytology.filter((c) => animals.some((a) => a.id === matOfId(c.subjectId))).map(cytologySummary) };
   }
 
   function studyBloodworkCsv({ params }) {
     const s = getStudy(params[0]);
     const rows = [['ZAP', 'MHL', 'Animal', 'Group', 'Sex', 'Kind', 'Instrument', 'Date', 'Time', 'Analyte', 'Value', 'Unit', 'Instrument flag', 'Range low', 'Range high', 'Range source', 'Flag']];
-    for (const a of state.subjects.filter((x) => x.studyId === s.id).sort((x, y) => x.phl.localeCompare(y.phl))) {
-      for (const r of BWS().results.filter((x) => x.subjectId === a.id && x.status === 'RELEASED')) {
+    for (const a of studyAnimals(s).sort((x, y) => x.phl.localeCompare(y.phl))) {
+      for (const r of BWS().results.filter((x) => matOfId(x.subjectId) === a.id && x.status === 'RELEASED')) {
         for (const v of analyteView(r, a)) rows.push([s.zap, a.phl, a.label, a.groupCode, a.sex, r.kind, instrumentName(r.instrument), r.testedOn, r.testedAt,
           v.code, v.value ?? `${v.prefix}${v.text}`, v.unit, v.flag, v.range?.low, v.range?.high, v.range?.source, v.labFlag]);
       }
@@ -3329,7 +3706,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   // pathology report: incidence of microscopic findings, neoplasm tables and each animal's findings by group. Incidences
   // are compared with the first group listed by Fisher's exact test (two-sided, not adjusted for multiple comparisons).
   function studyReportBase(s) {
-    const animals = state.subjects.filter((x) => x.studyId === s.id).sort((a, b) => a.phl.localeCompare(b.phl));
+    const animals = studyAnimals(s).sort((a, b) => a.phl.localeCompare(b.phl));
     const keyOf = (a) => a.groupCode || '(none)';
     const groupKeys = [...s.groups.map((g) => g.code), ...(animals.some((a) => !a.groupCode) ? ['(none)'] : [])];
     const groups = groupKeys.map((code) => {
@@ -3356,7 +3733,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const det = studyDetail({ params });
     const { keyOf, ...rest } = base;
     const animals = base.animals.map((a) => {
-      const n = state.necropsies[a.id];
+      const n = state.necropsies[mat(a)];
       const ok = n?.status === 'APPROVED';
       return { id: a.id, phl: a.phl, label: a.label, group: keyOf(a), sex: a.sex || '', necropsy: n?.status || null, date: n?.date || null, prosector: n?.prosector || '',
         fate: n?.fate || '', condition: n?.condition || '', bodyWeight: n?.bodyWeight ?? null, observations: ok ? n.observations || '' : '',
@@ -3381,11 +3758,11 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       const cells = keys.map((g) => ({ group: g, ...r.byGroup[g] }));
       return { organ: r.organ, term: r.term, neoplasm: r.neoplasm, cells, p: pVersusReference(cells) };
     });
-    const signed = base.animals.filter((a) => state.pathology[a.id]?.status === 'SIGNED');
+    const signed = base.animals.filter((a) => state.pathology[mat(a)]?.status === 'SIGNED');
     // Neoplasms by organ: animals with each neoplasm, benign or malignant primary, or metastatic.
     const neo = new Map();
     for (const a of signed) {
-      for (const t of state.pathology[a.id].tissues) for (const dx of t.diagnoses.filter((x) => x.neoplasm)) {
+      for (const t of state.pathology[mat(a)].tissues) for (const dx of t.diagnoses.filter((x) => x.neoplasm)) {
         const kind = dx.origin === 'Metastatic' ? 'Metastatic' : dx.behavior || 'Uncertain';
         const k = `${t.organ}|${dx.term}|${kind}`;
         if (!neo.has(k)) neo.set(k, { organ: t.organ, term: dx.term, kind, animals: {} });
@@ -3398,7 +3775,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       return { organ: r.organ, term: r.term, kind: r.kind, cells, p: pVersusReference(cells) };
     }).sort((x, y) => x.organ.localeCompare(y.organ) || x.kind.localeCompare(y.kind) || x.term.localeCompare(y.term));
     const animals = base.animals.map((a) => {
-      const c = state.pathology[a.id];
+      const c = state.pathology[mat(a)];
       const rep = c?.status === 'SIGNED' ? animalReport({ params: [a.id] }).pathology : null;
       return { id: a.id, phl: a.phl, label: a.label, group: keyOf(a), sex: a.sex || '', status: c?.status || null, signedBy: c?.signedBy || '', signedAt: c?.signedAt || null,
         version: c?.version || null, causeOfDeath: rep?.causeOfDeath || '', comment: rep?.comment || '',
@@ -3406,7 +3783,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
         nsl: rep ? rep.tissues.filter((t) => t.result === 'NSL').map((t) => t.organ) : [],
         notExamined: rep ? rep.tissues.filter((t) => ['NOT_EXAMINED', 'NOT_PRESENT'].includes(t.result)).map((t) => t.organ) : [] };
     });
-    return { ...rest, keys, animals, signed: signed.length, pathologists: [...new Set(signed.map((a) => state.pathology[a.id].signedBy).filter(Boolean))],
+    return { ...rest, keys, animals, signed: signed.length, pathologists: [...new Set(signed.map((a) => state.pathology[mat(a)].signedBy).filter(Boolean))],
       incidence, neoplasmSummary: sum.neoplasms, neoplasms, tabulated: sum.tabulated, tabAnimals: sum.animals, notRead: sum.notRead };
   }
 
@@ -4160,7 +4537,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       const conflict = chosen && scanner.id !== chosen.id ? `Read from the ${chosen.name} folder or choice, but the file says ${scanner.name}.` : '';
       // A label barcode holds about twenty fields, so it is kept whole.
       const info = { fileName, barcode: text(f.barcode, 400), slideId: text(f.slideId, 80), internalName: text(f.internalName, 120) };
-      const phlOf = (id) => subjectByPhl(id.hasLetter ? id.phl : id.digits);
+      // The label's request field (260097A) picks the MHL number's line on that request when it is on a follow-on too.
+      const label = WSIX.parseLabelBarcode(info.barcode);
+      const phlOf = (id) => subjectByPhl(id.hasLetter ? id.phl : id.digits, { requestNumber: label?.requestNumber || '', area: 'IMAGE' });
       // Image-number file names: the scanner's setting, or (when the file does not say which scanner it is) the setting
       // of the model it looks like, so choosing another scanner on the page does not let an AT2 number through. A plain
       // TIFF exported by hand is not a scanner's own file.
@@ -4168,7 +4547,6 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       const numberNames = f.format !== 'TIFF' && (fileNamesOf(scanner) === 'number' || (guessed && fileNamesOf(guessed) === 'number'));
       const id = WSIX.slideIdOf(info, phlOf, { numberNames });
       const subject = id ? phlOf(id) : null;
-      const label = WSIX.parseLabelBarcode(info.barcode);
       const labelMatched = !!(subject && id?.from === 'slide label barcode');
       const notes = [];
       if (!subject && numberNames && !info.barcode && !info.slideId) notes.push(`The ${scanner.name} names its files with its own image numbers, so the slide can only be found from a barcode in the file, and this file has none. Assign it by hand.`);
@@ -4177,10 +4555,11 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
         if (!label.phl) notes.push('The slide label barcode has no GUID (MHL number).');
         else if (!labelMatched) notes.push(`The slide label names ${label.phl}, which is not an MHL number in the LIMS (or matches more than one)${subject ? `; the image was matched from the ${id.from} instead` : ''}.`);
       }
-      // PHL.exe request numbers (270333, 270333A) are compared only with requests numbered the same way.
+      // Request numbers are compared by their six digits, when both are written that way: a follow-on's letter (270333A)
+      // is the same animals, and the label's request picked the MHL number's line on it above if it is in the LIMS.
       if (labelMatched && label.requestNumber) {
-        const legacy = (v) => (String(v || '').toUpperCase().match(/^(\d{6})[A-Z]?$/) || [])[1];
-        const onLabel = legacy(label.requestNumber); const onRequest = legacy(requestOf(subject).number);
+        const six = (v) => R.parseRequestNumber(v)?.base;
+        const onLabel = six(label.requestNumber); const onRequest = six(requestOf(subject).number);
         if (onLabel && onRequest && onLabel !== '000000' && onLabel !== onRequest) notes.push(`The slide label says request ${label.requestNumber}, but ${subject.phl} is on request ${requestOf(subject).number}.`);
       }
       const x = {
@@ -4247,7 +4626,10 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const x = getImage(params[0]);
     if (x.status === 'REMOVED') fail('This image was removed from the LIMS. Restore it first.');
     const id = WSIX.parseSlideId(body.phl);
-    const subject = id ? subjectByPhl(id.hasLetter ? id.phl : id.digits) : subjectByPhl(body.phl);
+    // On a follow-on the MHL number has a line on each request: the one chosen (requestId), else as for an import.
+    const chosen = body.requestId ? state.subjects.filter((s) => s.requestId === Number(body.requestId)) : null;
+    const typedPhl = id ? (id.hasLetter ? id.phl : id.digits) : text(body.phl, 30).toUpperCase();
+    const subject = chosen?.find((s) => s.phl === typedPhl) || (id ? subjectByPhl(typedPhl, { area: 'IMAGE' }) : subjectByPhl(body.phl, { area: 'IMAGE' }));
     if (!subject) fail(`${text(body.phl, 30) || 'That'} is not an MHL number in the LIMS.`);
     if (x.subjectId && x.subjectId !== subject.id) refuseIfCharged(x, 'moving the image to another MHL number');
     const was = x.subjectId ? state.subjects.find((s) => s.id === x.subjectId)?.phl : null;
@@ -4381,6 +4763,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (body.instrumentFolders) {
       state.settings.instrumentFolders = { chemistry: text(body.instrumentFolders.chemistry, 400), hematology: text(body.instrumentFolders.hematology, 400) };
     }
+    if (body.serialListener) state.settings.serialListener = readSerialSettings(body.serialListener);
     commit();
     return { settings: state.settings };
   }
@@ -4520,6 +4903,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['POST', /^\/api\/requests$/, createRequest],
     ['GET', /^\/api\/requests\/next-number$/, peekRequestNumber],
     ['GET', /^\/api\/requests\/check-number$/, checkRequestNumber],
+    ['GET', /^\/api\/requests\/(\d+)\/follow-on$/, followOnPlan],
     ['GET', /^\/api\/requests\/(\d+)\/tracking-sheet$/, trackingSheet],
     ['POST', /^\/api\/requests\/(\d+)\/move$/, moveSubjects],
     ['POST', /^\/api\/requests\/(\d+)\/complete$/, completeRequest],
@@ -4573,7 +4957,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['GET', /^\/api\/studies\/(\d+)\/report\/necropsy$/, studyNecropsyReport],
     ['GET', /^\/api\/studies\/(\d+)\/report\/pathology$/, studyPathologyReport],
     ['PUT', /^\/api\/studies\/(\d+)\/report-notes$/, saveReportNotes],
-    ['GET', /^\/api\/studies\/(\d+)\/pathology\.csv$/, ({ params }) => { const s = getStudy(params[0]); return pathologyCsv(state.subjects.filter((x) => x.studyId === s.id).sort((a, b) => a.phl.localeCompare(b.phl)), `${s.zap}-pathology.csv`); }],
+    ['GET', /^\/api\/studies\/(\d+)\/pathology\.csv$/, ({ params }) => { const s = getStudy(params[0]); return pathologyCsv(studyAnimals(s).sort((a, b) => a.phl.localeCompare(b.phl)), `${s.zap}-pathology.csv`); }],
     ['GET', /^\/api\/requests\/(\d+)\/pathology$/, requestPathology],
     ['GET', /^\/api\/requests\/(\d+)\/pathology\.csv$/, ({ params }) => { const r = getRequest(params[0]); return pathologyCsv(subjectsOf(r), `${r.number}-pathology.csv`); }],
     ['POST', /^\/api\/requests\/(\d+)\/add-pathology$/, addPathologyArea],
@@ -4634,6 +5018,11 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['POST', /^\/api\/protocols\/(necropsy|trim)\/(\d+)\/restore$/, setProtocolFlag('restore')],
     ['GET', /^\/api\/bloodwork$/, bloodworkHome],
     ['POST', /^\/api\/bloodwork\/import$/, importBloodwork],
+    ['GET', /^\/api\/bloodwork\/captures$/, listCaptures],
+    ['GET', /^\/api\/bloodwork\/captures\/(\d+)$/, captureDetail],
+    ['GET', /^\/api\/bloodwork\/captures\/(\d+)\/file$/, captureFile],
+    ['POST', /^\/api\/bloodwork\/captures\/(\d+)\/read$/, readCaptureAgain],
+    ['POST', /^\/api\/bloodwork\/captures\/(\d+)\/remove$/, removeCapture],
     ['GET', /^\/api\/bloodwork\/results\/(\d+)$/, bloodworkResult],
     ['POST', /^\/api\/bloodwork\/results\/(\d+)\/assign$/, assignResult],
     ['POST', /^\/api\/bloodwork\/results\/(\d+)\/release$/, releaseResult],

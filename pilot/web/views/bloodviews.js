@@ -2,6 +2,7 @@
 // analyzer's serial port directly), reviewing and releasing them, cytology, reference ranges, and the printable report.
 import { $, $$, api, esc, fmtDate, fmtDateTime, getMeta, act, pageTop, options, navigate, toast, download } from '../ui.js';
 import { readSheet, sniff } from '../lib/sheets.mjs';
+import { decodeInstrumentText, showControls } from '../lib/bloodwork.mjs';
 
 const KIND = { HEMATOLOGY: 'Hematology', CHEMISTRY: 'Chemistry' };
 const STATUS = { TO_REVIEW: ['warn', 'To review'], UNMATCHED: ['warn', 'Unmatched'], RELEASED: ['complete', 'Released'], REJECTED: ['muted', 'Rejected'] };
@@ -14,7 +15,7 @@ function resultsTable(rows, { assign = false } = {}) {
   if (!rows.length) return '<p class="empty">None.</p>';
   return `<table class="t"><thead><tr><th>${assign ? 'Sample ID on the analyzer' : 'MHL#'}</th><th>${assign ? 'File' : 'Animal'}</th><th>Kind</th><th>Instrument</th><th>Tested</th><th class="n">Flags</th><th>Status</th><th></th></tr></thead><tbody>
     ${rows.map((r) => `<tr class="click" data-href="#/bloodwork/result/${r.id}">
-      <td class="code">${assign ? esc(r.sampleId || '(blank)') : `${esc(r.phl || '')}${r.zap ? `<br><span class="small muted">${esc(r.zap)}</span>` : ''}`}</td>
+      <td class="code">${assign ? `${esc(r.sampleId || '(blank)')}${r.suggestion ? `<br><span class="small" style="font-family:var(--body)">Did you mean <b>${esc(r.suggestion.phl)}</b>? <span class="muted">${esc(r.suggestion.reason)}</span></span>` : ''}` : `${esc(r.phl || '')}${r.zap ? `<br><span class="small muted">${esc(r.zap)}</span>` : ''}`}</td>
       <td class="small">${assign ? esc(r.fileName) : `${esc(r.label)}${r.groupCode ? `, ${esc(r.groupCode)}` : ''}${r.requestNumber ? `<br><span class="muted">${esc(r.requestNumber)}</span>` : ''}`}</td>
       <td>${KIND[r.kind]}${r.panel ? `<br><span class="small muted">${esc(r.panel)}</span>` : ''}</td><td class="small">${esc(r.instrumentName)}</td>
       <td class="small">${fmtDate(r.testedOn)} ${esc(r.testedAt)}</td><td class="n">${r.flagged ? `<span class="badge warn">${r.flagged}</span>` : ''}</td><td>${badge(r.status)}</td>
@@ -24,7 +25,8 @@ function resultsTable(rows, { assign = false } = {}) {
 
 export async function renderBloodwork(app, tab = 'review') {
   const [home, meta] = await Promise.all([api('GET', '/api/bloodwork'), getMeta()]);
-  const tabs = [['review', `To review (${home.toReview.length + home.unmatched.length})`], ['import', 'Import results'], ['cytology', `Cytology (${home.cytology.length})`], ['ranges', 'Reference ranges'], ['recent', 'Released']];
+  const tabs = [['review', `To review (${home.toReview.length + home.unmatched.length})`], ['import', 'Import results'], ['captures', `Analyzer captures${home.captures.notRead ? ` (${home.captures.notRead} not read)` : ''}`],
+    ['cytology', `Cytology (${home.cytology.length})`], ['ranges', 'Reference ranges'], ['recent', 'Released']];
   app.innerHTML = `
     <h1>Bloodwork</h1>
     <p class="muted">Hematology from the Genesis analyzer, chemistry from the VetScan VS2 and Piccolo, and cytology. Results are matched to animals by the MHL number typed on the analyzer, reviewed, then released, which creates the charge.</p>
@@ -33,6 +35,7 @@ export async function renderBloodwork(app, tab = 'review') {
   pageTop(app);
   const box = $('#bw');
   if (tab === 'import') importTab(box, home);
+  else if (tab === 'captures') capturesTab(box, (await api('GET', '/api/bloodwork/captures')).captures);
   else if (tab === 'cytology') cytologyTab(box, home, meta);
   else if (tab === 'ranges') await rangesTab(box, meta);
   else if (tab === 'recent') {
@@ -52,16 +55,22 @@ export async function renderBloodwork(app, tab = 'review') {
 }
 
 // ---------- import ----------
-let serial = null;
+const SPEEDS = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200];
+const CAPTURE_STATUS = { READ: ['complete', 'Read'], PARTIAL: ['warn', 'Partly read'], NOT_READ: ['warn', 'Not read'], JOINED: ['muted', 'Joined to the next'] };
+const captureBadge = (s) => `<span class="badge ${CAPTURE_STATUS[s]?.[0] || ''}">${CAPTURE_STATUS[s]?.[1] || esc(s)}</span>`;
+const SOURCE = { serial: 'Listener', paste: 'Pasted', file: 'File', folder: 'Instrument folder' };
+
 function importTab(box, home) {
   const server = !window.MHL_LOCAL;
   const canSerial = 'serial' in navigator;
+  const st = serial?.settings || home.serialListener;
+  const on = !!serial;
   box.innerHTML = `
     <div class="split even">
       <div class="panel">
         <h2>Import files</h2>
-        <p class="small">Choose the PuTTY logs from the VS2 or Piccolo (.txt or .log) and the Hemavet DMS export (.xls, .xlsx or .csv). You can choose several at once. The files are read on this computer; a file imported twice is skipped.</p>
-        <div class="field"><label for="inst">Chemistry analyzer</label><select id="inst">${options([['', 'Work it out from the printout'], ['VS2', 'VetScan VS2'], ['PICCOLO', 'Piccolo Xpress']], '')}</select></div>
+        <p class="small">Choose the PuTTY logs from the VS2 or Piccolo (.txt or .log) and the Hemavet DMS export (.xls, .xlsx or .csv). You can choose several at once. The files are read on this computer; a file imported twice is skipped. Printout text is kept under <a href="#/bloodwork/captures">Analyzer captures</a> as it arrived, so one that cannot be read is not lost.</p>
+        <div class="field"><label for="inst">Chemistry analyzer</label><select id="inst">${options([['', 'Work it out from the printout'], ['VS2', 'VetScan VS2'], ['PICCOLO', 'Piccolo Xpress']], serial?.instrument || '')}</select></div>
         <div class="field"><label for="layout">Hemavet sheet layout</label><select id="layout">${options([['', 'Work it out from the sheet'], ['original', 'Original layout (Zaphod: Read files)'], ['extended', 'Newer layout with RDW-SD, PDW and PCT (Zaphod: Read new file format)']], '')}</select></div>
         <input type="file" id="bf" multiple accept=".txt,.log,.xls,.xlsx,.csv,.tsv,.htm,.html" aria-label="Instrument files">
         <div id="bres" class="section" aria-live="polite"></div>
@@ -69,22 +78,33 @@ function importTab(box, home) {
       </div>
       <div>
         <div class="panel">
+          <h2>Listen to an analyzer</h2>
+          ${canSerial ? `<p class="small">Instead of PuTTY: connect the VS2 or Piccolo serial cable to this computer, set the port as PuTTY has it (PuTTY: Connection &gt; Serial), choose the port, and print or resend results on the analyzer. Each printout is read when the analyzer stops sending.</p>
+            <p class="small"><strong>Close PuTTY first.</strong> Windows lets one program at a time use a serial port, so this page and PuTTY cannot listen together. To compare them, capture a printout with PuTTY, close PuTTY, then resend the same result with this page listening.</p>
+            <form class="form" id="sform" style="grid-template-columns:1fr 1fr 1fr" onsubmit="return false">
+              <div class="field"><label for="baud">Speed (baud)</label><select id="baud" ${on ? 'disabled' : ''}>${options(SPEEDS.map(String), String(st.baudRate))}</select></div>
+              <div class="field"><label for="dbits">Data bits</label><select id="dbits" ${on ? 'disabled' : ''}>${options(['8', '7'], String(st.dataBits))}</select></div>
+              <div class="field"><label for="parity">Parity</label><select id="parity" ${on ? 'disabled' : ''}>${options([['none', 'None'], ['even', 'Even'], ['odd', 'Odd']], st.parity)}</select></div>
+              <div class="field"><label for="sbits">Stop bits</label><select id="sbits" ${on ? 'disabled' : ''}>${options(['1', '2'], String(st.stopBits))}</select></div>
+              <div class="field"><label for="flow">Flow control</label><select id="flow" ${on ? 'disabled' : ''}>${options([['none', 'None (also for PuTTY\'s XON/XOFF)'], ['hardware', 'Hardware (RTS/CTS)']], st.flowControl)}</select></div>
+              <div class="field"><label for="gap">Quiet time before a printout is read (seconds)</label><input id="gap" type="number" min="3" max="60" value="${st.gapSeconds}" ${on ? 'disabled' : ''}></div>
+              <div class="field full"><label><input type="checkbox" id="sig" ${st.signals ? 'checked' : ''} ${on ? 'disabled' : ''}> Turn on DTR and RTS (many analyzers send only when these are on, as PuTTY sets them)</label></div>
+            </form>
+            <div class="actions"><button class="btn" type="button" id="listen">${on ? 'Stop listening' : 'Choose port and listen'}</button></div>
+            <p class="small ${serial?.state === 'lost' ? 'fitnote' : 'muted'}" id="sstat" aria-live="polite">${esc(serialStatusText(serial))}</p>
+            <pre class="code" id="slog" style="max-height:160px;overflow:auto" ${serial?.lastText ? '' : 'hidden'}>${esc(serial?.lastText ? showControls(serial.lastText) : '')}</pre>
+            <p class="small muted">Listening goes on while you use other pages of the pilot, but stops if this browser tab is closed or reloaded. A form feed or end-of-text from the analyzer sends the printout at once. If a printout arrives in two parts (the analyzer paused for longer than the quiet time), the second part is read together with the first.</p>`
+          : '<p class="small">This browser cannot talk to serial ports. Open the pilot in Microsoft Edge or Google Chrome to listen to an analyzer directly, or keep capturing with PuTTY and import the log.</p>'}
+        </div>
+        <div class="panel section">
           <h2>Paste a printout</h2>
           <p class="small">Paste what PuTTY captured for one or more VS2 or Piccolo printouts.</p>
           <textarea id="paste" style="min-height:110px;font-family:var(--mono, monospace)" aria-label="Printout text"></textarea>
           <div class="actions"><button class="btn quiet" type="button" id="pastego">Import text</button></div>
         </div>
-        <div class="panel section">
-          <h2>Listen to an analyzer</h2>
-          ${canSerial ? `<p class="small">Instead of PuTTY: connect the VS2 or Piccolo serial cable to this computer, choose its port, and print or resend the results on the analyzer. Each printout is imported when the analyzer stops sending. Edge or Chrome only. Try it alongside PuTTY at first.</p>
-            <div class="form" style="grid-template-columns:1fr 1fr"><div class="field"><label for="baud">Speed (baud)</label><select id="baud">${options(['9600', '19200', '38400', '57600', '115200'], '9600')}</select></div>
-            <div class="field"><span class="lbl">&nbsp;</span><div><button class="btn" type="button" id="listen">${serial ? 'Stop listening' : 'Choose port and listen'}</button></div></div></div>
-            <p class="small muted" id="sstat">${serial ? 'Listening…' : 'Not listening.'}</p><pre class="code" id="slog" style="max-height:160px;overflow:auto" hidden></pre>`
-          : '<p class="small">This browser cannot talk to serial ports. Open the pilot in Microsoft Edge or Google Chrome to listen to an analyzer directly, or keep capturing with PuTTY and import the log.</p>'}
-        </div>
         ${server ? `<div class="panel section">
           <h2>Read the instrument folders</h2>
-          <p class="small">Like Zaphod's Read Files buttons: imports every file in the folders below and moves each one it read into a Processed folder next to it.</p>
+          <p class="small">Like Zaphod's Read Files buttons: imports every file in the folders below and moves each one it read into a Processed folder next to it. A file that cannot be read stays in the folder.</p>
           <p class="small">Chemistry: <code>${esc(home.folders.chemistry || 'not set')}</code><br>Hematology: <code>${esc(home.folders.hematology || 'not set')}</code> <a href="#/settings">Change</a></p>
           <div class="actions"><button class="btn quiet" type="button" id="readdir" ${home.folders.chemistry || home.folders.hematology ? '' : 'disabled'}>Read new files</button></div>
         </div>` : ''}
@@ -92,15 +112,16 @@ function importTab(box, home) {
     </div>`;
   const out = $('#bres');
   const report = (name, res) => {
-    out.insertAdjacentHTML('beforeend', `<p class="small"><strong>${esc(name)}</strong>: ${res.error ? `<span class="fitnote">${esc(res.error)}</span>`
-      : `${res.imported} imported (${res.matched} matched${res.unmatched ? `, <a href="#/bloodwork/review">${res.unmatched} unmatched</a>` : ''})${res.duplicates ? `, ${res.duplicates} already imported` : ''}${res.layout ? `; ${esc(res.layout)} layout` : ''}${res.truncated ? '; <span class="fitnote">only part of the file was read</span>' : ''}`}${res.error && res.imported != null ? ` <span class="fitnote">${esc(res.error)}</span>` : ''}</p>`);
+    out.insertAdjacentHTML('beforeend', `<p class="small"><strong>${esc(name)}</strong>: ${res.error && !res.imported && !res.duplicates
+      ? `<span class="fitnote">${esc(res.error)}</span>${res.captureId ? ` <a href="#/bloodwork/capture/${res.captureId}">See what it holds</a>` : ''}`
+      : `${res.imported} imported (${res.matched} matched${res.unmatched ? `, <a href="#/bloodwork/review">${res.unmatched} unmatched</a>` : ''})${res.duplicates ? `, ${res.duplicates} already imported` : ''}${res.replaced ? `, ${res.replaced} earlier replaced` : ''}${res.layout ? `; ${esc(res.layout)} layout` : ''}${res.truncated ? '; <span class="fitnote">only part of the file was read</span>' : ''}${res.error ? ` <span class="fitnote">${esc(res.error)}</span>` : ''}`}</p>`);
   };
   const importFile = async (f) => {
     try {
       const bytes = new Uint8Array(await f.arrayBuffer());
       const kind = sniff(bytes, f.name);
-      const textLike = /\.(txt|log)$/i.test(f.name) || (kind === 'csv' && !/\.csv$/i.test(f.name) && /VETSCAN|VS2|PICCOLO|Patient ID/i.test(new TextDecoder().decode(bytes.slice(0, 4000))));
-      if (textLike) return await api('POST', '/api/bloodwork/import', { fileName: f.name, text: new TextDecoder().decode(bytes), instrument: $('#inst').value });
+      const textLike = /\.(txt|log)$/i.test(f.name) || (kind === 'csv' && !/\.csv$/i.test(f.name) && /VETSCAN|VS2|PICCOLO|Patient ID/i.test(decodeInstrumentText(bytes.slice(0, 4000))));
+      if (textLike) return await api('POST', '/api/bloodwork/import', { fileName: f.name, text: decodeInstrumentText(bytes), instrument: $('#inst').value, source: 'file' });
       const { grid } = await readSheet(bytes, f.name);
       return await api('POST', '/api/bloodwork/import', { fileName: f.name, grid, layout: $('#layout').value });
     } catch (e) { return { error: e.message }; }
@@ -112,8 +133,8 @@ function importTab(box, home) {
     e.target.value = '';
   });
   $('#pastego').addEventListener('click', (e) => act(e.currentTarget, async () => {
-    const res = await api('POST', '/api/bloodwork/import', { fileName: `Pasted ${new Date().toLocaleString()}`, text: $('#paste').value, instrument: $('#inst').value });
-    report('Pasted text', res); $('#paste').value = '';
+    const res = await api('POST', '/api/bloodwork/import', { fileName: `Pasted ${new Date().toLocaleString()}`, text: $('#paste').value, instrument: $('#inst').value, source: 'paste' });
+    report('Pasted text', res); if (!res.error) $('#paste').value = '';
     return res;
   }));
   $('#readdir')?.addEventListener('click', (e) => act(e.currentTarget, async () => {
@@ -123,51 +144,211 @@ function importTab(box, home) {
     if (!res.files.length) out.innerHTML = '<p class="small muted">No new files in the folders.</p>';
     return res;
   }));
-  $('#listen')?.addEventListener('click', async () => {
-    if (serial) { await stopSerial(); importTab(box, home); return; }
-    try { await startSerial(Number($('#baud').value)); importTab(box, home); } catch (err) { toast(err.message, 'error'); }
+  $('#inst').addEventListener('change', () => { if (serial) serial.instrument = $('#inst').value; });
+  $('#listen')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      if (serial) { await stopSerial(); toast('Stopped listening'); } else {
+        const settings = { baudRate: Number($('#baud').value), dataBits: Number($('#dbits').value), parity: $('#parity').value, stopBits: Number($('#sbits').value),
+          flowControl: $('#flow').value, signals: $('#sig').checked, gapSeconds: Number($('#gap').value) };
+        const saved = (await api('PUT', '/api/settings', { serialListener: settings })).settings.serialListener;
+        await startSerial(saved, $('#inst').value);
+      }
+    } catch (err) { if (err.name !== 'NotFoundError') toast(err.message, 'error'); }   // NotFoundError: no port was chosen
+    importTab(box, home);
   });
 }
 
-async function startSerial(baudRate) {
+// ---------- the serial listener ----------
+// Lives in this browser tab (Web Serial): it keeps listening while other pages of the pilot are open, and says so in a
+// badge at the top. Text is decoded as Windows-1252, which keeps every byte; the LIMS keeps each capture as it arrived.
+let serial = null;
+const PRINTOUT_END = /[\f\x03\x04]/;   // form feed, end of text, end of transmission
+const hhmm = (d) => (d ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
+
+function serialStatusText(sv) {
+  if (!sv) return 'Not listening.';
+  if (sv.state === 'lost') return `Not listening: the analyzer's port was disconnected at ${hhmm(sv.lostAt)}. Listening starts again by itself when the cable or adapter is back (keep this tab open), or press Stop listening.`;
+  const now = sv.buf ? `Receiving: ${sv.buf.length} characters so far, read ${sv.settings.gapSeconds} seconds after the analyzer stops.`
+    : `Listening since ${hhmm(sv.since)}${sv.imported ? `; ${sv.imported} result${sv.imported === 1 ? '' : 's'} imported` : ''}${sv.last ? `; last data at ${hhmm(sv.last)}` : '; nothing received yet'}.`;
+  const errs = sv.errors ? ` ${sv.errors} data error${sv.errors === 1 ? '' : 's'} (last: ${sv.lastError}). If this keeps happening, check that the speed, data bits, parity and stop bits match the analyzer.` : '';
+  return now + errs;
+}
+function showSerial() {
+  const el = document.querySelector('#sstat');
+  if (el) { el.textContent = serialStatusText(serial); el.className = `small ${serial?.state === 'lost' ? 'fitnote' : 'muted'}`; }
+  const log = document.querySelector('#slog');
+  if (log && serial?.lastText) { log.hidden = false; log.textContent = showControls(serial.lastText); }
+  // A badge at the top of every page while listening (red when the port was lost).
+  let pill = document.querySelector('#serialpill');
+  if (!serial) { pill?.remove(); return; }
+  if (!pill) { pill = Object.assign(document.createElement('a'), { id: 'serialpill', href: '#/bloodwork/import' }); document.body.appendChild(pill); }
+  pill.className = serial.state === 'lost' ? 'lost' : serial.buf ? 'busy' : '';
+  pill.textContent = serial.state === 'lost' ? 'Analyzer port lost' : serial.buf ? 'Receiving from analyzer…' : 'Listening to analyzer';
+  pill.title = serialStatusText(serial);
+}
+
+async function openPort(port, st) {
+  try {
+    await port.open({ baudRate: st.baudRate, dataBits: st.dataBits, stopBits: st.stopBits, parity: st.parity, flowControl: st.flowControl, bufferSize: 65536 });
+  } catch (e) {
+    if (e.name === 'InvalidStateError') throw new Error('That port is already open, perhaps in another tab of the pilot. Stop listening there first.');
+    if (e.name === 'NetworkError') throw new Error('Windows would not open that port: another program is probably using it. Close PuTTY (or anything else connected to the analyzer) and try again.');
+    throw e;
+  }
+  if (st.signals && port.setSignals) { try { await port.setSignals({ dataTerminalReady: true, requestToSend: true }); } catch { /* the adapter does not support it */ } }
+}
+
+async function startSerial(settings, instrument) {
   const port = await navigator.serial.requestPort();
-  await port.open({ baudRate, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none' });
-  serial = { port, reader: null, keep: true, buf: '', timer: null, instrument: document.querySelector('#inst')?.value || '' };
-  const decoder = new TextDecoder();
-  const status = (t) => { const el = document.querySelector('#sstat'); if (el) el.textContent = t; };
-  const flush = async () => {
-    const text = serial?.buf || ''; if (serial) serial.buf = '';
-    if (!text.trim()) return;
-    const log = document.querySelector('#slog');
-    if (log) { log.hidden = false; log.textContent = `${text.slice(-1500)}\n`; }
-    try {
-      const res = await api('POST', '/api/bloodwork/import', { fileName: `Serial capture ${new Date().toLocaleString()}`, text, source: 'serial', instrument: serial?.instrument || '' });
-      toast(`Analyzer result imported: ${res.imported} result${res.imported === 1 ? '' : 's'}${res.unmatched ? `, ${res.unmatched} unmatched` : ''}`);
-      status('Listening… last printout imported.');
-    } catch (e) { toast(`The printout could not be read: ${e.message}`, 'error'); status('Listening…'); }
-  };
+  await openPort(port, settings);
+  serial = { port, info: port.getInfo ? port.getInfo() : {}, settings, instrument, session: `listen-${Date.now()}`, reader: null, buf: '', timer: null,
+    state: 'listening', since: new Date(), last: null, lostAt: null, errors: 0, lastError: '', imported: 0, lastText: '' };
+  watchPorts();
+  readLoop(serial);
+  showSerial();
+}
+
+function readLoop(sv) {
+  const decoder = new TextDecoder('windows-1252');
   (async () => {
-    while (serial?.keep && port.readable) {
-      serial.reader = port.readable.getReader();
+    while (serial === sv && sv.state === 'listening' && sv.port.readable) {
+      sv.reader = sv.port.readable.getReader();
       try {
         for (;;) {
-          const { value, done } = await serial.reader.read();
+          const { value, done } = await sv.reader.read();
           if (done) break;
-          serial.buf += decoder.decode(value, { stream: true });
-          status(`Receiving… ${serial.buf.length} characters`);
-          clearTimeout(serial.timer);
-          serial.timer = setTimeout(flush, 3000);
+          const chunk = decoder.decode(value, { stream: true });
+          sv.buf += chunk; sv.last = new Date();
+          clearTimeout(sv.timer);
+          sv.timer = setTimeout(() => flushSerial(sv), PRINTOUT_END.test(chunk) ? 500 : sv.settings.gapSeconds * 1000);
+          showSerial();
         }
-      } catch (e) { status(`Stopped: ${e.message}`); } finally { serial?.reader?.releaseLock(); }
+      } catch (e) {
+        // Framing, parity, break and overrun errors: the browser gives a new stream and listening goes on.
+        // (A lost device, NetworkError, is not a data error: the loop ends below and says the port was disconnected.)
+        if (e.name !== 'NetworkError') { sv.errors++; sv.lastError = e.name && e.name !== 'Error' ? e.name : e.message; }
+        showSerial();
+      } finally { try { sv.reader.releaseLock(); } catch { /* already released */ } }
+    }
+    // The port is gone (unplugged, or the computer slept): read what arrived, and say so.
+    if (serial === sv && sv.state === 'listening') {
+      sv.state = 'lost'; sv.lostAt = new Date();
+      try { await sv.port.close(); } catch { /* already closed */ }
+      await flushSerial(sv);
+      toast('The analyzer\'s port was disconnected. The pilot listens again when it is back.', 'error');
+      showSerial();
     }
   })();
 }
+
+// Sends what arrived to the LIMS, which keeps it as a capture and reads it. If the LIMS cannot be reached, the text is
+// kept and sent with the next printout.
+async function flushSerial(sv) {
+  clearTimeout(sv.timer); sv.timer = null;
+  const text = sv.buf; sv.buf = '';
+  if (!text) return;
+  sv.lastText = text.slice(-1500);
+  try {
+    const res = await api('POST', '/api/bloodwork/import', { fileName: `Analyzer capture ${new Date().toLocaleString()}`, text, source: 'serial', session: sv.session, instrument: sv.instrument || '' });
+    if (res.error && !res.imported && !res.duplicates) toast(`Analyzer capture kept but not read: ${res.error}`, 'error');
+    else {
+      sv.imported += Math.max(0, res.imported - (res.replaced || 0));   // a printout read again with its second part counts once
+      toast(`From the analyzer: ${res.imported} result${res.imported === 1 ? '' : 's'} imported${res.unmatched ? `, ${res.unmatched} unmatched` : ''}${res.duplicates ? `, ${res.duplicates} already imported` : ''}${res.joinedTo ? ', read together with the part before it' : ''}`);
+    }
+    getMeta(true).catch(() => {});
+  } catch (e) {
+    sv.buf = text + sv.buf;
+    toast(`The analyzer capture could not be saved (${e.message}). It is kept and sent again with the next printout.`, 'error');
+  }
+  showSerial();
+}
+
 async function stopSerial() {
-  if (!serial) return;
-  serial.keep = false;
-  try { await serial.reader?.cancel(); } catch { /* already closed */ }
-  try { await serial.port.close(); } catch { /* already closed */ }
+  const sv = serial;
+  if (!sv) return;
+  sv.state = 'stopped';
+  clearTimeout(sv.timer);
+  try { await sv.reader?.cancel(); } catch { /* already closed */ }
+  try { await sv.port.close(); } catch { /* already closed */ }
+  await flushSerial(sv);   // what arrived before Stop is read, not lost
   serial = null;
+  showSerial();
+}
+
+// A USB serial adapter that comes back (after being unplugged, or the computer waking) is opened again; closing or
+// reloading the tab while listening asks first.
+let watching = false;
+function watchPorts() {
+  if (watching || !navigator.serial) return;
+  watching = true;
+  navigator.serial.addEventListener('connect', async (e) => {
+    const sv = serial;
+    if (!sv || sv.state !== 'lost') return;
+    const port = e.target; const info = port.getInfo ? port.getInfo() : {};
+    const same = port === sv.port || (info.usbVendorId && info.usbVendorId === sv.info.usbVendorId && info.usbProductId === sv.info.usbProductId);
+    if (!same) return;
+    try {
+      await openPort(port, sv.settings);
+      Object.assign(sv, { port, state: 'listening', lostAt: null });
+      readLoop(sv);
+      toast('The analyzer\'s port is back: listening again.');
+    } catch (err) { sv.lastError = err.message; }
+    showSerial();
+  });
+  window.addEventListener('beforeunload', (e) => { if (serial) { e.preventDefault(); e.returnValue = ''; } });
+}
+
+// ---------- analyzer captures ----------
+function capturesTab(box, list) {
+  box.innerHTML = `
+    <h2>Analyzer captures</h2>
+    <p class="small muted" style="max-width:900px">Every printout text that reaches the LIMS, from the listener, pasted, or from a PuTTY log, kept as it arrived before it was read. Open one to see exactly what the analyzer sent, with its invisible characters shown, and read it again (for example after choosing the analyzer, or after the reader is improved): results of the earlier read that nobody has touched are replaced. Read captures give up their text after a while to save space; ones not read are kept until removed.</p>
+    ${list.length ? `<table class="t"><thead><tr><th>When</th><th>From</th><th>Name</th><th class="n">Characters</th><th>Status</th><th class="n">Results</th><th></th></tr></thead><tbody>
+      ${list.map((c) => `<tr class="click" data-href="#/bloodwork/capture/${c.id}"><td class="small">${fmtDateTime(c.at)}</td><td class="small">${esc(SOURCE[c.source] || c.source)}</td>
+        <td class="small">${esc(c.fileName)}${c.joinedTo ? `<br><span class="muted">with capture ${c.joinedTo}</span>` : ''}</td><td class="n small">${c.length.toLocaleString()}${c.textDropped ? '<br><span class="muted">text removed</span>' : ''}</td>
+        <td>${captureBadge(c.status)}${c.error ? `<br><span class="small fitnote">${esc(c.error)}</span>` : ''}</td><td class="n">${c.status === 'JOINED' ? '' : c.imported || ''}</td>
+        <td><a class="btn small quiet" href="#/bloodwork/capture/${c.id}">Open</a></td></tr>`).join('')}</tbody></table>`
+      : '<p class="empty">No captures yet. Listen to an analyzer, paste a printout or import a PuTTY log under Import results.</p>'}`;
+}
+
+export async function renderCapture(app, id) {
+  const d = await api('GET', `/api/bloodwork/captures/${id}`);
+  const c = d.capture; const st = d.stats;
+  const controls = Object.entries(st.controls).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${n} ${k}`).join(', ');
+  app.innerHTML = `
+    <p class="crumb"><a href="#/bloodwork/captures">Analyzer captures</a></p>
+    <div class="head"><h1>Capture ${c.id}</h1>${captureBadge(c.status)}</div>
+    <div class="facts"><span>${esc(SOURCE[c.source] || c.source)}: ${esc(c.fileName)}</span><span>${fmtDateTime(c.at)} by ${esc(c.by)}</span><span>${c.length.toLocaleString()} characters${c.cut ? ' (the first 200,000 kept)' : ''}</span>
+      <span>Line ends: ${esc(st.lineEnds)}</span><span>Invisible characters: ${esc(controls || 'none')}</span></div>
+    ${c.error ? `<p class="note">${esc(c.error)}</p>` : ''}
+    ${st.garbled ? '<p class="note">Most of the characters are unreadable. That is what a wrong speed, data bits, parity or stop bits setting looks like: compare them with PuTTY\'s (Connection &gt; Serial) and the analyzer\'s.</p>' : ''}
+    ${c.joinedInto ? `<p class="note info">The next part of this printout arrived later and was read together with it in <a href="#/bloodwork/capture/${c.joinedInto}">capture ${c.joinedInto}</a>.</p>` : ''}
+    ${d.chain.length > 1 ? `<p class="note info">Read together with the part before it: ${d.chain.slice(0, -1).map((x) => `<a href="#/bloodwork/capture/${x.id}">capture ${x.id}</a>`).join(', ')}.</p>` : ''}
+    ${c.textDropped ? '<p class="note">Its text was removed to save space, after it had been read.</p>' : `
+    <div class="row section">
+      ${c.joinedInto ? '' : `<label for="rinst" class="small muted">Analyzer</label><select id="rinst" class="inp" style="width:auto">${options([['', 'Work it out from the printout'], ['VS2', 'VetScan VS2'], ['PICCOLO', 'Piccolo Xpress']], c.instrument || '')}</select>
+      <button class="btn" type="button" id="reread">Read again</button>`}
+      <button class="btn quiet" type="button" id="dl">Download as text</button>
+      ${c.joinedInto ? '' : '<button class="btn quiet" type="button" id="rm">Remove capture</button>'}
+    </div>
+    <div class="split even section">
+      <div><h2>As it arrived</h2><p class="small muted">Invisible characters shown in angle brackets, such as &lt;ESC&gt; or &lt;CR&gt;.</p><pre class="code" style="max-height:520px;overflow:auto">${esc(d.visible)}</pre></div>
+      <div><h2>As the LIMS reads it</h2><p class="small muted">After removing printer commands and padding.</p><pre class="code" style="max-height:520px;overflow:auto">${esc(d.readable)}</pre></div>
+    </div>`}
+    <h2 class="section">Results from it</h2>${resultsTable(d.results)}`;
+  pageTop(app);
+  $$('tr.click', app).forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.href; }));
+  $('#reread')?.addEventListener('click', (e) => act(e.currentTarget, async () => {
+    const res = await api('POST', `/api/bloodwork/captures/${id}/read`, { instrument: $('#rinst').value });
+    await getMeta(true); await renderCapture(app, id);
+    return res;
+  }, (res) => (res ? (res.error ? `Not read: ${res.error}` : `${res.imported} imported${res.duplicates ? `, ${res.duplicates} already imported` : ''}${res.replaced ? `, ${res.replaced} earlier replaced` : ''}`) : '')));
+  $('#dl')?.addEventListener('click', (e) => act(e.currentTarget, () => download(`/api/bloodwork/captures/${id}/file`), (f) => `Downloaded ${f.name}`));
+  $('#rm')?.addEventListener('click', (e) => {
+    if (!window.confirm('Remove this capture? Results already read from it stay.')) return;
+    act(e.currentTarget, async () => { await api('POST', `/api/bloodwork/captures/${id}/remove`, {}); location.hash = '#/bloodwork/captures'; }, 'Capture removed');
+  });
 }
 
 // ---------- one result ----------
@@ -194,11 +375,12 @@ export async function renderBloodResult(app, id) {
             <td class="n small">${rangeText(a.range)}</td><td>${flagCell(a.flag)}</td><td>${flagCell(a.labFlag)}${a.unitNote ? ` <span class="small fitnote">${esc(a.unitNote)}</span>` : ''}</td></tr>`).join('')}
         </tbody></table>
         <p class="small muted">Range: the lab's reference range for the species if one is set under Reference ranges; otherwise the range printed by the analyzer (*). Flag compares the result with that range.</p>
-        ${r.raw ? `<details class="section"><summary>What the analyzer sent</summary><pre class="code">${esc(r.raw)}</pre></details>` : ''}
+        ${r.raw ? `<details class="section"><summary>What the analyzer sent</summary><pre class="code">${esc(r.raw)}</pre>${d.captureId ? `<p class="small"><a href="#/bloodwork/capture/${d.captureId}">The whole capture, as it arrived</a></p>` : ''}</details>` : ''}
       </div>
       <div>
         ${r.status === 'UNMATCHED' || r.status === 'TO_REVIEW' ? `
           <h2>${r.status === 'UNMATCHED' ? 'Assign to an MHL number' : 'Wrong animal?'}</h2>
+          ${d.suggestions?.length ? `<p class="small" style="margin:0 0 6px">Close to <span class="code">${esc(r.sampleId)}</span> on open requests:</p><div class="actions" style="margin:0 0 10px;flex-wrap:wrap">${d.suggestions.map((x) => `<button class="btn small ${x.blood ? '' : 'quiet'}" type="button" data-sug="${esc(x.phl)}" title="${esc(x.reason)}">${esc(x.phl)} <span class="small">(${esc(x.label)}, ${esc(x.requestNumber)}; ${esc(x.reason)})</span></button>`).join('')}</div>` : ''}
           <form class="form" id="assign" style="grid-template-columns:2fr 1fr"><div class="field"><label for="aphl">MHL#</label><input id="aphl" value="${esc(r.status === 'UNMATCHED' ? r.sampleId : d.subject?.phl || '')}" maxlength="20" style="text-transform:uppercase"></div>
             <div class="field"><span class="lbl">&nbsp;</span><div><button class="btn ${r.status === 'UNMATCHED' ? '' : 'quiet'}" type="submit">Assign</button></div></div></form>` : ''}
         ${r.status === 'TO_REVIEW' ? `
@@ -216,6 +398,7 @@ export async function renderBloodResult(app, id) {
   pageTop(app);
   const reload = () => renderBloodResult(app, id);
   $('#assign')?.addEventListener('submit', (e) => { e.preventDefault(); act(e.submitter, async () => { await api('POST', `/api/bloodwork/results/${id}/assign`, { phl: $('#aphl').value }); await reload(); }, 'Assigned'); });
+  $$('[data-sug]', app).forEach((b) => b.addEventListener('click', () => act(b, async () => { await api('POST', `/api/bloodwork/results/${id}/assign`, { phl: b.dataset.sug }); await getMeta(true); await reload(); }, `Assigned to ${b.dataset.sug}`)));
   $('#inst')?.addEventListener('change', (e) => act(null, async () => { if (!e.target.value) return; await api('POST', `/api/bloodwork/results/${id}/instrument`, { instrument: e.target.value }); await reload(); }, 'Analyzer set'));
   $('#release')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/bloodwork/results/${id}/release`, { comment: $('#cmt').value }); await getMeta(true); await reload(); }, 'Released'));
   $('#reject')?.addEventListener('click', (e) => act(e.currentTarget, async () => { const reason = prompt('Why reject this result? For example: QC failed, rerun; duplicate run; not an MHL sample.'); if (!reason) return; await api('POST', `/api/bloodwork/results/${id}/reject`, { reason }); await getMeta(true); await reload(); }, 'Rejected'));

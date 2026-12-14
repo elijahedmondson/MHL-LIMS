@@ -143,7 +143,7 @@ test('IHC requests come only from New request: no review queue, no accept or dec
   const t = fresh();
   for (const p of ['/api/ihc/requests', '/api/ihc/estimate']) assert.equal(t.core.handle('POST', p, {}, {}).status, 404, p);
   const list = t.call('GET', '/api/ihc/requests').requests;
-  assert.deepEqual(list.map((w) => w.investigator.split(',')[0]).sort(), ['Ferreira', 'Varga', 'Whitcombe']);
+  assert.deepEqual(list.map((w) => w.investigator.split(',')[0]).sort(), ['Ferreira', 'Okafor', 'Varga', 'Whitcombe']);   // Okafor's: on the follow-on 260097A
   assert.ok(list.every((w) => w.status === 'Accepted' && w.source === 'NEW_REQUEST' && w.requestId));
   const v = list.find((w) => w.investigator.startsWith('Varga'));
   const d = t.call('GET', `/api/requests/${v.requestId}`);

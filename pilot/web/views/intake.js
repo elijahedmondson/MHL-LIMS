@@ -14,21 +14,34 @@ const STEPS = ['Choose NAS request', 'Request details', 'Stains, IHC and RNAscop
 let wiz = null;
 let showClosed = false;
 
-// A new wizard for a NAS request (n is the NAS request with its usage, from /api/nas).
-function startWizard(n, meta) {
+// A new wizard for a NAS request (n is the NAS request with its usage, from /api/nas). fo: a follow-on being made (the
+// plan from /api/requests/:id/follow-on, with the MHL numbers ticked so far).
+function startWizard(n, meta, fo = null) {
   const def = meta.requestTypes[n.type];
   const firstOk = (list) => (list.find((p) => p.approved && !p.obsolete) || list[0])?.id || '';
   // From an estimate in phases, start from the first phase no request has used yet.
   const usedPhases = new Set(n.usage.requests.map((r) => r.estimatePhase).filter(Boolean));
-  const phase = (n.estimatePhases || []).find((p) => !usedPhases.has(p.name))?.name || n.estimatePhases?.[0]?.name || '';
+  // A follow-on starts from a phase nobody has used, or else from the usual lines for its type (not the whole estimate
+  // again, which its first request already used).
+  const unused = (n.estimatePhases || []).find((p) => !usedPhases.has(p.name))?.name;
+  const phase = unused || (fo ? '(type)' : n.estimatePhases?.[0]?.name || '');
   const ph = (n.estimatePhases || []).find((p) => p.name === phase) || null;
   // From an estimate: its number of animals for the phase sets the MHL numbers, and the stains it priced with "Add IHC and
   // stains" fill in step 3 (they then replace that IHC order's lines rather than being counted twice).
   wiz = { step: 1, nas: n, type: n.type, n: ph?.n || n.n, species: n.species, priority: 'R', fixative: n.fixative || '10%NBF', areas: [...def.areas], lines: null, fromScope: false, phase,
     study: { mode: n.type === 'NECRO-FULL' && !n.usage.requests.length ? 'new' : 'none', studyId: '', zap: '', title: '', acuc: '', necropsyProtocolId: firstOk(meta.protocols.necropsy), trimProtocolId: firstOk(meta.protocols.trim) },
     ihc: null, ihcLines: [], ihcKey: '', ihcSource: null, nAuto: true };   // nAuto: the MHL numbers follow the phase until typed
+  if (fo) {
+    // The follow-on keeps its first request's MHL numbers, species, fixative and study; only the work is new.
+    Object.assign(wiz, { followOf: fo.plan, pick: [...fo.pick], n: fo.pick.length, nAuto: false, species: fo.plan.base.species, fixative: fo.plan.base.fixative || '10%NBF',
+      tissueDisp: fo.plan.base.tissueDisp || '', study: { ...wiz.study, mode: 'none' } });
+    // An animal is necropsied once: from a necropsy NAS request, a follow-on starts as IHC and stains (change it on step 2).
+    if (n.type === 'NECRO-FULL') { wiz.type = 'MOLEC'; wiz.areas = [...meta.requestTypes.MOLEC.areas]; }
+  }
   fillFromEstimate(orderChoices()[0] || null);
 }
+// On a follow-on, stains go on blocks that already exist unless the follow-on trims and embeds tissue itself.
+const onExistingBlocks = () => !!wiz?.followOf && !wiz.areas.some((a) => a === 'TRIMM' || a === 'EMBED');
 
 // The IHC orders of the estimate behind the NAS request that this request can start from: those of the phase it starts
 // from, or of every linked phase when it starts from them all (or there is only one). Each comes with the lines the
@@ -93,16 +106,27 @@ async function computeIhcLines() {
   return res;
 }
 
-export async function renderIntake(app) {
+export async function renderIntake(app, { followOn = null } = {}) {
   const meta = await getMeta();
+  // "Make follow-on request" on a request page: start one (unless that follow-on is already in progress here).
+  if (followOn) {
+    history.replaceState(null, '', '#/new');
+    if (wiz?.followOf?.from.id !== Number(followOn)) {
+      const plan = await api('GET', `/api/requests/${Number(followOn)}/follow-on`);
+      if (plan.problem) throw new Error(plan.problem);
+      wiz = { step: 0, followOf: plan, pick: plan.subjects.filter((s) => s.onFrom).map((s) => s.id) };
+    }
+  }
 
   const step = wiz?.step ?? 0;
+  const fo = wiz?.followOf;
   app.innerHTML = `
-    <h1>New request</h1>
+    <h1>${fo ? `Follow-on request to ${esc(fo.base.number)}` : 'New request'}</h1>
     <ol class="steps">${STEPS.map((s, i) => `<li class="${i === step ? 'on' : i < step ? 'done' : ''}">${s}</li>`).join('')}</ol>
     <div id="step"></div>`;
   const box = $('#step');
   if (step === 0) await stepNas(app, box, meta);
+  else if (step === 1 && fo) await stepFollowOn(app, box, meta);
   else if (step === 1) await stepDetails(app, box, meta);
   else if (step === 2) await stepIhc(app, box, meta);
   else if (step === 3) await stepEstimate(app, box, meta);
@@ -115,6 +139,7 @@ async function stepNas(app, box, meta) {
   const { nas, closed } = await api('GET', `/api/nas${showClosed ? '?all=1' : ''}`);
   const types = Object.entries(meta.requestTypes).map(([k, v]) => [k, v.name]);
   const used = (n) => n.usage.requests;
+  const following = !!wiz?.followOf;
   // NAS requests not used yet come first; those that already fund a request are folded away until wanted.
   const card = (n) => `
       <div class="qitem${n.closed ? ' dim' : ''}">
@@ -125,13 +150,20 @@ async function stepNas(app, box, meta) {
           ${n.closed ? `<div class="small muted">Closed ${fmtDate(n.closedOn)} by ${esc(n.closedBy || '')}</div>` : ''}</div>
         <div class="amt">${money(n.authorized)}<div class="muted small" style="font-family:var(--body)">authorized</div></div>
         <div class="rowbtns" style="flex-direction:column;align-items:stretch">${n.closed ? `<button class="btn small quiet" type="button" data-reopen="${n.id}">Reopen</button>`
-          : `<button class="btn" type="button" data-nas="${n.id}">${used(n).length ? 'Start another request' : 'Start request'}</button>${used(n).length ? `<button class="btn small quiet" type="button" data-close="${n.id}" title="No more requests will be made from this NAS request">Close NAS request</button>` : ''}`}</div>
+          : `<button class="btn" type="button" data-nas="${n.id}">${following ? 'Pay for the follow-on from this' : used(n).length ? 'Start another request' : 'Start request'}</button>${used(n).length ? `<button class="btn small quiet" type="button" data-close="${n.id}" title="No more requests will be made from this NAS request">Close NAS request</button>` : ''}`}</div>
       </div>`;
-  const fresh = nas.filter((n) => !n.closed && !used(n).length);
-  const inUse = nas.filter((n) => !n.closed && used(n).length);
+  const fo = wiz?.followOf || null;
+  // A follow-on: its first request's NAS request (if still open) is offered first.
+  const own = fo ? nas.find((n) => n.id === fo.base.nasId && !n.closed) : null;
+  const fresh = nas.filter((n) => !n.closed && !used(n).length && n !== own);
+  const inUse = nas.filter((n) => !n.closed && used(n).length && n !== own);
   const shut = nas.filter((n) => n.closed);
   box.innerHTML = `
-    <h2>Approved NAS requests</h2>
+    ${fo ? `<div class="note info" style="max-width:900px"><strong>Follow-on request to <a class="idtxt" href="#/request/${fo.base.id}">${esc(fo.base.number)}</a></strong> (${esc(fo.base.piName)}, ${esc(fo.base.typeName)}${fo.base.study ? `, ${esc(fo.base.study.zap)}` : ''}).
+      It will be numbered <strong class="code">${esc(fo.number)}</strong> and keep ${esc(fo.base.number)}'s MHL numbers (you choose which on the next step). Choose the NAS request that pays for the new work${own ? `: ${esc(fo.base.number)}'s own is first` : fo.base.nasNumber ? `; ${esc(fo.base.number)}'s (NAS# ${esc(fo.base.nasNumber)}) is closed` : ''}.
+      <button class="btn small quiet" type="button" id="nofollow">Not a follow-on</button></div>
+      ${own ? `<h2 class="section">NAS request of ${esc(fo.base.number)}</h2><div class="queue">${card(own)}</div>` : ''}` : ''}
+    <h2${fo ? ' class="section"' : ''}>${own ? 'Other approved NAS requests' : 'Approved NAS requests'}</h2>
     <p class="muted" style="max-width:900px">Approved NAS requests for MHL. In production these arrive from NAS automatically; in the pilot you can add one yourself. A NAS request can fund more than one request, for example a pilot and then the main study: it stays here until you close it, and each new request is checked against what is left of its authorization.</p>
     ${fresh.length ? `<div class="queue">${fresh.map(card).join('')}</div>` : '<p class="empty">Every open NAS request already funds a request. Start another request from one below, or add a NAS request.</p>'}
     ${inUse.length ? `<details class="section" ${fresh.length ? '' : 'open'}><summary><strong>NAS requests that already fund a request (${inUse.length})</strong> <span class="small muted">start another request from one, or close it</span></summary>
@@ -155,7 +187,12 @@ async function stepNas(app, box, meta) {
         <div class="full"><button class="btn quiet" type="submit">Add NAS request</button></div>
       </form>
     </details>`;
-  $$('[data-nas]', box).forEach((b) => b.addEventListener('click', () => { startWizard(nas.find((x) => x.id === Number(b.dataset.nas)), meta); renderIntake(app); }));
+  $$('[data-nas]', box).forEach((b) => b.addEventListener('click', () => {
+    const follow = wiz?.followOf ? { plan: wiz.followOf, pick: wiz.pick || [] } : null;
+    startWizard(nas.find((x) => x.id === Number(b.dataset.nas)), meta, follow);
+    renderIntake(app);
+  }));
+  $('#nofollow')?.addEventListener('click', () => { wiz = null; renderIntake(app); });
   $$('[data-close]', box).forEach((b) => b.addEventListener('click', () => {
     const n = nas.find((x) => x.id === Number(b.dataset.close));
     if (!window.confirm(`Close NAS# ${n.number}? No more requests can be started from it until it is reopened. Its ${used(n).length} request${used(n).length === 1 ? '' : 's'} carry on as before.`)) return;
@@ -245,6 +282,68 @@ async function stepDetails(app, box, meta) {
     read();
     if (wiz.study.mode === 'existing' && !wiz.study.studyId) return alert('Choose the study, or pick "No study".');
     if (wiz.animalParse && !wiz.animals) return alert(wiz.animalParse.problems.length ? 'The animal list has problems to put right first, or remove it.' : 'Use the animal list (or remove it) before going on.');
+    wiz.step = 2; renderIntake(app);
+    return undefined;
+  });
+}
+
+// Step 2 of a follow-on: the work, and which of the first request's MHL numbers it is on. Species, fixative and study
+// are the first request's; there is no animal list (no new MHL numbers).
+async function stepFollowOn(app, box, meta) {
+  const fo = wiz.followOf;
+  const def = meta.requestTypes[wiz.type];
+  const allAreas = meta.areas.filter((a) => a.code !== 'ENTRY' && a.code !== 'QC-PA');
+  const picked = new Set(wiz.pick);
+  box.innerHTML = `
+    <form class="form" id="details">
+      <div class="field"><span class="lbl">Investigator</span><div class="ro">${esc(wiz.nas.requester.last)}${wiz.nas.requester.first ? `, ${esc(wiz.nas.requester.first)}` : ''}<span class="src">from NAS</span></div></div>
+      <div class="field"><span class="lbl">NAS# and project</span><div class="ro">${esc(wiz.nas.number)}, ${esc(wiz.nas.project || 'no project')}<span class="src">from NAS</span></div></div>
+      <div class="field"><span class="lbl">Follow-on to</span><div class="ro"><a class="idtxt" href="#/request/${fo.base.id}">${esc(fo.base.number)}</a> ${esc(fo.base.typeName)}${fo.followOns.length ? `<span class="src">follow-ons so far: ${fo.followOns.map((x) => esc(x.number)).join(', ')}</span>` : ''}</div></div>
+      <div class="field"><span class="lbl">Request number</span><div class="ro code">${esc(fo.number)}<span class="src">the next letter</span></div></div>
+      <div class="field"><label for="type">Request type</label><select id="type">${options(Object.entries(meta.requestTypes).map(([k, v]) => [k, v.name]), wiz.type)}</select></div>
+      <div class="field"><label for="priority">Priority</label><select id="priority">${options([['R', 'Routine'], ['P', 'Priority'], ['S', 'STAT']], wiz.priority)}</select></div>
+      <div class="field"><span class="lbl">Species or material</span><div class="ro">${esc(meta.species[wiz.species]?.name || wiz.species)}<span class="src">from ${esc(fo.base.number)}</span></div></div>
+      <div class="field"><span class="lbl">Study</span><div class="ro">${fo.base.study ? `<a href="#/study/${fo.base.study.id}">${esc(fo.base.study.zap)}</a> ${esc(fo.base.study.title)}` : 'None'}<span class="src">from ${esc(fo.base.number)}</span></div></div>
+      <div class="field"><label for="tdisp">Tissue disposition (for the tracking sheet)</label><input id="tdisp" list="tdisps" maxlength="20" value="${esc(wiz.tissueDisp || '')}" placeholder="e.g. RTRN" style="text-transform:uppercase">
+        <datalist id="tdisps"><option value="RTRN">Return to the investigator</option></datalist></div>
+      <div class="field"><span class="lbl">Due date</span><div class="ro">${fmtDate(addDays(meta.today, def.days))} <span class="muted" style="font-weight:400">(${def.days}-day turnaround)</span></div></div>
+      <div class="field full"><span class="lbl">Work areas</span>
+        <div class="checks" id="areas">${allAreas.map((a) => `<label><input type="checkbox" value="${a.code}" ${wiz.areas.includes(a.code) ? 'checked' : ''}> ${esc(a.name)}</label>`).join('')}</div>
+        <span class="small muted">The material is already at MHL: untick Necropsy, Trimming and Embedding unless this request does them (say, blocks from tissue kept in formalin).</span></div>
+    </form>
+    <section class="panel section">
+      <div class="row"><h2 style="margin:0">MHL numbers</h2><span class="small muted" id="fopicked"></span><span class="spacer"></span>
+        <button class="btn small quiet" type="button" id="foall">All</button><button class="btn small quiet" type="button" id="fonone">None</button></div>
+      <p class="small muted" style="margin:6px 0 8px">The follow-on is on these MHL numbers of ${esc(fo.base.number)}: each keeps its number, animal, group, necropsy and blocks, and is tracked and charged on ${esc(fo.number)} for the new work.</p>
+      <div class="scroll-x" style="max-height:420px;overflow:auto"><table class="t"><thead><tr><th></th><th>MHL#</th><th>ID</th><th>Group</th><th>Necropsy</th><th>Where on ${esc(fo.base.number)}</th></tr></thead>
+        <tbody>${fo.subjects.map((x) => `<tr><td class="mid"><input type="checkbox" class="fopick" value="${x.id}" ${picked.has(x.id) ? 'checked' : ''} aria-label="Include ${esc(x.phl)}"></td>
+          <td class="code">${esc(x.phl)}</td><td>${esc(x.label)}</td><td>${esc(x.groupCode)}${x.sex ? ` (${esc(x.sex)})` : ''}</td>
+          <td class="small">${x.necropsy === 'APPROVED' ? 'Approved' : x.necropsy === 'DRAFT' ? 'Draft' : ''}</td><td class="small">${esc(meta.areas.find((a) => a.code === x.area)?.name || x.area || '')}</td></tr>`).join('')}</tbody></table></div>
+    </section>
+    <div class="actions"><button class="btn quiet" type="button" id="back">Back</button><button class="btn" type="button" id="next">Continue to stains</button></div>`;
+  const count = () => { const k = $$('.fopick:checked', box).length; $('#fopicked').textContent = `${k} of ${fo.subjects.length} chosen`; };
+  $$('.fopick', box).forEach((c) => c.addEventListener('change', count));
+  $('#foall').addEventListener('click', () => { $$('.fopick', box).forEach((c) => { c.checked = true; }); count(); });
+  $('#fonone').addEventListener('click', () => { $$('.fopick', box).forEach((c) => { c.checked = false; }); count(); });
+  count();
+  const read = () => {
+    const newType = $('#type').value;
+    const typeChanged = newType !== wiz.type;
+    const pick = $$('.fopick:checked', box).map((c) => Number(c.value));
+    if (typeChanged || pick.length !== wiz.n) wiz.lines = null;
+    wiz.areas = typeChanged ? [...meta.requestTypes[newType].areas] : $$('#areas input:checked', box).map((i) => i.value);
+    Object.assign(wiz, { type: newType, pick, n: Math.max(1, pick.length), priority: $('#priority').value, tissueDisp: $('#tdisp').value.trim().toUpperCase() });
+    if (typeChanged) {
+      wiz.foIhcMode = '';
+      if (wiz.ihcSource && ihcUntouched()) fillFromEstimate(wiz.ihcSource, newType);
+      else { const d = blankIhc(newType); wiz.ihc = { ...wiz.ihc, sampleType: d.sampleType, addOn: d.addOn, he: d.he }; wiz.ihcLines = []; }
+    }
+  };
+  $('#type').addEventListener('change', () => { read(); renderIntake(app); });
+  $('#back').addEventListener('click', () => { read(); wiz = { step: 0, followOf: fo, pick: wiz.pick }; renderIntake(app); });
+  $('#next').addEventListener('click', () => {
+    read();
+    if (!wiz.pick.length) return alert(`Choose at least one MHL number of ${fo.base.number}.`);
     wiz.step = 2; renderIntake(app);
     return undefined;
   });
@@ -378,12 +477,24 @@ async function stepIhc(app, box, meta) {
   const src = wiz.ihcSource;
   // Stains filled in from an estimate arrive without their catalog details; fetch them to show.
   await Promise.all(ihc.stains.filter((x) => x.assayId && !x.view).map(async (x) => { try { x.view = (await api('GET', `/api/ihc/assays/${x.assayId}`)).assay; } catch { x.view = { name: `#${x.assayId}`, kind: 'IHC' }; } }));
-  const molec = wiz.type === 'MOLEC';
+  // On the blocks of a follow-on (already made), or for an IHC request, the material and H&E are chosen here; otherwise the
+  // stains are an add-on on the blocks this request makes.
+  const existing = onExistingBlocks();
+  // Set once each time a follow-on moves between the two (choices made on this step are then kept): existing blocks with
+  // no H&E unless asked for (they have one), or an add-on on the blocks it makes.
+  const mode = !wiz.followOf ? '' : existing ? 'existing' : wiz.type === 'MOLEC' ? 'molec' : 'addon';
+  if (mode && wiz.foIhcMode !== mode) {
+    if (mode === 'existing') { ihc.addOn = false; if (ihc.sampleType === 'FIXED') ihc.sampleType = 'BLOCK'; if (!wiz.ihcSource) ihc.he = { on: false, perBlock: ihc.he.perBlock || 1 }; }
+    if (mode === 'addon') { ihc.addOn = true; ihc.sampleType = 'BLOCK'; }
+    wiz.foIhcMode = mode;
+  }
+  const molec = wiz.type === 'MOLEC' || existing;
   const species = { MOUSE: 'Mouse', RAT: 'Rat', HUMAN: 'Human', PDX: 'PDX', ORGANOID: 'Organoid' }[wiz.species] || 'Other';
   const fixative = { '10%NBF': '10% NBF', '4%PFA': '4% PFA', FRESH: 'Fresh frozen (OCT)' }[wiz.fixative] || 'Other';
   let pending = [];
   box.innerHTML = `
-    <p class="muted">${molec ? 'Choose the antibodies, probes or panels for this request from the MHL IHC catalog, with what is done on each block.'
+    <p class="muted">${existing ? `Stains on the blocks the ${wiz.n} MHL numbers of ${esc(wiz.followOf.base.number)} already have (chosen on the previous step); the first slide from each block is estimated as a new section.`
+      : molec ? 'Choose the antibodies, probes or panels for this request from the MHL IHC catalog, with what is done on each block.'
       : 'Optional. Add IHC or special stains on the blocks this request makes; leave it empty if none are needed. These slides are estimated as extra sections from the same blocks.'}
       Each of the ${wiz.n} MHL numbers gets every stain chosen here; the IHC team can adjust it per block on the worksheet.</p>
     ${src ? `<div class="note info">${ihcUntouched() ? 'Filled in from' : `In place of the IHC order (${esc(orderLabel(src.order))}) on`} estimate ${esc(wiz.nas.estimateLabel || '')}${(wiz.nas.estimatePhases || []).length > 1 ? ` (phase “${esc(src.phase)}”)` : ''}.
@@ -687,6 +798,10 @@ async function stepReview(app, box, meta) {
   await refreshNas();
   const def = meta.requestTypes[wiz.type];
   const s = wiz.study;
+  const fo = wiz.followOf || null;
+  // A follow-on's number is the next letter for its type's lab (shown as it will be given).
+  const foNumber = fo ? (await api('GET', `/api/requests/${fo.base.id}/follow-on?type=${encodeURIComponent(wiz.type)}`)) : null;
+  const pickedPhls = fo ? fo.subjects.filter((x) => wiz.pick.includes(x.id)).map((x) => x.phl) : [];
   box.innerHTML = `
     <div class="split">
       <div>
@@ -695,20 +810,26 @@ async function stepReview(app, box, meta) {
           <dt>Investigator</dt><dd>${esc(wiz.nas.requester.last)}${wiz.nas.requester.first ? `, ${esc(wiz.nas.requester.first)}` : ''}</dd>
           <dt>NAS#</dt><dd>${esc(wiz.nas.number)}</dd>
           <dt>Type</dt><dd>${esc(def.name)}${wiz.priority === 'S' ? ', STAT' : ''}</dd>
-          <dt>MHL numbers</dt><dd>${wiz.n}${wiz.animals ? ` <span class="muted">from the animal list ${esc(wiz.animalFile)}${(() => { const g = ANIMALS.groupsFromAnimals(wiz.animals); return g.length ? `: ${g.map((x) => esc(x.code)).join(', ')}` : ''; })()}</span>` : ''}</dd>
-          <dt>Study</dt><dd>${s.mode === 'none' ? 'None' : s.mode === 'new' ? `New: ${esc(s.zap || 'next ZAP#')} ${esc(s.title)}` : 'Existing study'}</dd>
+          ${fo ? `<dt>Follow-on to</dt><dd><a class="idtxt" href="#/request/${fo.base.id}">${esc(fo.base.number)}</a> ${esc(fo.base.typeName)}</dd>
+          <dt>MHL numbers</dt><dd>${pickedPhls.length} of ${esc(fo.base.number)}'s ${fo.subjects.length}: <span class="code">${pickedPhls.map(esc).join(', ')}</span></dd>
+          <dt>Study</dt><dd>${fo.base.study ? esc(fo.base.study.zap) : 'None'} <span class="muted">(from ${esc(fo.base.number)})</span></dd>`
+          : `<dt>MHL numbers</dt><dd>${wiz.n}${wiz.animals ? ` <span class="muted">from the animal list ${esc(wiz.animalFile)}${(() => { const g = ANIMALS.groupsFromAnimals(wiz.animals); return g.length ? `: ${g.map((x) => esc(x.code)).join(', ')}` : ''; })()}</span>` : ''}</dd>
+          <dt>Study</dt><dd>${s.mode === 'none' ? 'None' : s.mode === 'new' ? `New: ${esc(s.zap || 'next ZAP#')} ${esc(s.title)}` : 'Existing study'}</dd>`}
           <dt>Stains, IHC and RNAscope</dt><dd>${ihcChosen(wiz.ihc) ? esc([...wiz.ihc.stains.map((x) => (x.view ? `${x.view.name}${x.view.antibody?.clone ? ` (${x.view.antibody.clone})` : ''}` : x.newAntibody.name)),
     !wiz.ihc.addOn && wiz.ihc.he.on ? `H&E x${wiz.ihc.he.perBlock}` : '', wiz.ihc.unstained.on ? `unstained x${wiz.ihc.unstained.perBlock}` : ''].filter(Boolean).join(', ')) + ' on each block' : 'None'}</dd>
           <dt>Estimate</dt><dd>${money(wiz.total)} of ${money(wiz.nas.authorized)} authorized</dd>
         </dl>
         <h3 class="section">Request number</h3>
+        ${fo ? `<p><strong class="code" id="rnnext">${esc(foNumber.number || '')}</strong> <span class="muted">follow-on to ${esc(fo.base.number)}: its number with the next letter</span></p>
+        ${foNumber.problem ? `<p class="note">${esc(foNumber.problem)}</p>` : ''}
+        <p class="note info">Creating the follow-on puts the ${pickedPhls.length} MHL numbers on it, at Accessioning, with no new MHL numbers. Their necropsy, blocks, pathology case and details stay shared with ${esc(fo.base.number)}.</p>` : `
         <div class="checks" style="flex-direction:column;align-items:flex-start;gap:6px" id="rnmode">
           <label><input type="radio" name="rnmode" value="auto" ${wiz.numberMode !== 'manual' ? 'checked' : ''}> Next number: <strong class="code" id="rnnext">…</strong></label>
           <label><input type="radio" name="rnmode" value="manual" ${wiz.numberMode === 'manual' ? 'checked' : ''}> Enter the number by hand, for example a request ID from PHL.exe (the old tracking system)</label>
         </div>
         <div class="field" style="max-width:280px;margin-top:6px"><label for="rnum" class="small">Request number</label><input id="rnum" maxlength="12" value="${esc(wiz.manualNumber || '')}" placeholder="e.g. 270333" style="text-transform:uppercase" ${wiz.numberMode === 'manual' ? '' : 'disabled'}></div>
         <p class="small" id="rncheck" aria-live="polite"></p>
-        <p class="note info">Creating the request issues the MHL numbers from a counter that never hands out the same number twice, and accessions every MHL number. An automatic request number comes from the same kind of counter; a number entered by hand is checked against every request first.</p>
+        <p class="note info">Creating the request issues the MHL numbers from a counter that never hands out the same number twice, and accessions every MHL number. An automatic request number comes from the same kind of counter; a number entered by hand is checked against every request first.</p>`}
       </div>
       <div>
         <h2>Estimate lines</h2>
@@ -716,8 +837,20 @@ async function stepReview(app, box, meta) {
           <tr class="total"><td colspan="3">Estimate</td><td class="n">${money(wiz.total)}</td></tr></tbody></table>
       </div>
     </div>
-    <div class="actions"><button class="btn quiet" type="button" id="back">Back</button><button class="btn" type="button" id="create">Create request and MHL numbers</button></div>`;
+    <div class="actions"><button class="btn quiet" type="button" id="back">Back</button><button class="btn" type="button" id="create" ${fo && !foNumber.number ? 'disabled' : ''}>${fo ? `Create follow-on ${esc(foNumber.number || '')}` : 'Create request and MHL numbers'}</button></div>`;
   $('#back').addEventListener('click', () => { wiz.step = 3; renderIntake(app); });
+  if (fo) {
+    $('#create').addEventListener('click', (e) => act(e.currentTarget, async () => {
+      const res = await api('POST', '/api/requests', { nasId: wiz.nas.id, type: wiz.type, followOf: fo.base.id, subjectIds: wiz.pick, priority: wiz.priority, areas: wiz.areas,
+        lines: wiz.priced.map((l) => ({ section: l.section, code: l.code, units: l.units })), ihc: ihcChosen(wiz.ihc) ? ihcPayload(wiz.ihc) : null,
+        tissueDisp: wiz.tissueDisp || '', estimatePhase: wiz.fromScope === 'phase' ? wiz.phase : '' });
+      const nasId = wiz.nas.id;
+      wiz = null;
+      location.hash = `#/new/created/${res.id}?nas=${nasId}`;
+      return res;
+    }, (res) => `Follow-on ${res.number} created`));
+    return;
+  }
   // Request number: the next automatic number, or one typed by hand and checked as it is typed.
   api('GET', `/api/requests/next-number?type=${encodeURIComponent(wiz.type)}`)
     .then((r) => { const el = $('#rnnext'); if (el) el.textContent = r.number; })
@@ -776,7 +909,8 @@ export async function renderCreatedPage(app, requestId, { another = false } = {}
     app.innerHTML = `
       <div class="crumb"><a href="#/new">New request</a></div>
       <h1>Request ${esc(r.number)} created</h1>
-      <p>${d.subjects.length} MHL numbers, <strong>${esc(phls[0])}</strong> to <strong>${esc(phls.at(-1))}</strong>, are accessioned. ${d.nas ? `The estimate of ${money(r.estimateTotal)} is ready to send back to NAS# ${esc(d.nas.number)}${d.financials.nasRequests > 1 ? `, which now funds ${d.financials.nasRequests} requests` : ''}.` : 'Link a NAS request on the request page when the investigator has one.'}</p>
+      <p>${d.family.isFollowOn ? `A follow-on to <a class="idtxt" href="#/request/${d.family.root.id}">${esc(d.family.root.number)}</a>, on ${d.subjects.length} of its MHL numbers (${esc(phls.join(', '))}), now at Accessioning.`
+        : `${d.subjects.length} MHL numbers, <strong>${esc(phls[0])}</strong> to <strong>${esc(phls.at(-1))}</strong>, are accessioned.`} ${d.nas ? `The estimate of ${money(r.estimateTotal)} is ready to send back to NAS# ${esc(d.nas.number)}${d.financials.nasRequests > 1 ? `, which now funds ${d.financials.nasRequests} requests` : ''}.` : 'Link a NAS request on the request page when the investigator has one.'}</p>
       <div class="actions" style="margin-top:12px">
         <a class="btn" href="#/labels/${r.id}">Print labels</a>
         <a class="btn" href="#/tracking/${r.id}">Print tracking sheet</a>

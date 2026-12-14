@@ -35,6 +35,8 @@ export async function renderRequest(app, id, tab) {
       <span>Received <b>${fmtDate(r.received)}</b></span>
       <span>${r.completed ? `Completed <b>${fmtDate(r.completed)}</b>` : `Due <b class="${r.due < meta.today ? 'overdue' : ''}">${fmtDate(r.due)}${r.due < meta.today ? ' (overdue)' : ''}</b>`}</span>
       <span>${d.subjects.length} MHL numbers</span>
+      ${d.family.isFollowOn ? `<span>Follow-on to <a class="idtxt" href="#/request/${d.family.root.id}">${esc(d.family.root.number)}</a></span>`
+        : d.family.followOns.length ? `<span>Follow-ons ${d.family.followOns.map((x) => `<a class="idtxt" href="#/request/${x.id}">${esc(x.number)}</a>`).join(', ')}</span>` : ''}
     </div>
     <nav class="subtabs" aria-label="Request sections">
       ${tabs.map(([k, label]) => `<a href="#/request/${r.id}/${k}" ${k === tab ? 'aria-current="page"' : ''} class="${applies[k] === false ? 'na' : ''}" ${applies[k] === false ? 'title="Not part of this request"' : ''}>${label}${k === 'charges' && pending ? `<span class="count" title="Charges waiting for billing QC">${pending}</span>` : ''}</a>`).join('')}
@@ -138,6 +140,7 @@ function overviewTab(box, d, meta, reload) {
           ${r.numberEnteredByHand ? `<dt>Request number</dt><dd>${esc(r.number)} <span class="muted small">entered by hand at intake</span></dd>` : ''}
           ${r.animalList ? `<dt>Animal list</dt><dd>${r.animalList.animals} animals${r.animalList.fileName ? ` from ${esc(r.animalList.fileName)}` : ''} <span class="muted small">read by ${esc(r.animalList.by)}, ${fmtDateTime(r.animalList.at)}</span></dd>` : ''}
         </dl>
+        ${followOnPanel(d)}
         ${r.status === 'Open' ? `<div class="actions"><button class="btn quiet" id="complete" type="button" ${allComplete ? '' : 'disabled title="Every MHL number must reach Complete first"'}>Complete request</button>
           ${r.areas.includes('PATHO') ? '' : '<button class="btn quiet" id="addpath" type="button" title="Adds the Pathology work area so a pathologist can read and report these samples">Add pathology review</button>'}</div>` : ''}
       </div>
@@ -155,7 +158,7 @@ function overviewTab(box, d, meta, reload) {
             <tr>
               <td class="mid"><input type="checkbox" class="sel" value="${s.id}" aria-label="Select ${esc(s.phl)}"></td>
               <td class="code">${esc(s.phl)} ${s.priority === 'S' ? '<span class="badge stat">STAT</span>' : ''}</td>
-              <td>${esc(s.label)}${animalDetails(s) ? `<br><span class="small muted">${esc(animalDetails(s))}</span>` : ''}${s.notes ? `<br><span class="small">${esc(s.notes)}</span>` : ''}</td>${groups ? `<td>${esc(s.groupCode || '')}${s.sex ? ` (${esc(s.sex)})` : ''}</td>` : ''}
+              <td>${esc(s.label)}${animalDetails(s) ? `<br><span class="small muted">${esc(animalDetails(s))}</span>` : ''}${s.notes ? `<br><span class="small">${esc(s.notes)}</span>` : ''}${s.alsoOn?.length ? `<br><span class="small muted">Also on ${s.alsoOn.map(esc).join(', ')}</span>` : ''}</td>${groups ? `<td>${esc(s.groupCode || '')}${s.sex ? ` (${esc(s.sex)})` : ''}</td>` : ''}
               <td>${esc(areaName(meta, s.area))}</td><td>${fmtDate(s.since)}</td>
               ${hasNecro ? `<td>${s.necropsy === 'APPROVED' ? `<a class="badge complete" href="#/report/${s.id}/necropsy" title="Necropsy report">Approved</a>` : `<a href="#/necropsy/${s.id}">${s.necropsy === 'DRAFT' ? 'Draft' : 'Start'}</a>`}</td>` : ''}
               ${r.areas.includes('PATHO') ? `<td>${s.pathology === 'SIGNED' ? `<a class="badge complete" href="#/report/${s.id}/pathology" title="Pathology report">Signed out</a>` : hasNecro && s.necropsy !== 'APPROVED' ? '<span class="small muted">After necropsy</span>' : `<a href="#/pathology/${s.id}">${s.pathology === 'DRAFT' ? 'Draft' : 'Start'}</a>`}</td>` : ''}
@@ -176,6 +179,20 @@ function overviewTab(box, d, meta, reload) {
   $('#complete')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/requests/${r.id}/complete`, {}); await reload(); }, 'Request completed'));
   $('#addpath')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/requests/${r.id}/add-pathology`, {}); location.hash = `#/request/${r.id}/pathology`; }, 'Pathology review added'));
   $('#dolink')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/requests/${r.id}/nas`, { nasId: Number($('#linknas').value) }); await reload(); }, 'NAS request linked'));
+}
+
+// Follow-on requests: more work on these MHL numbers, as a request of its own numbered after the first one (260097A).
+function followOnPanel(d) {
+  const f = d.family;
+  const list = f.followOns;
+  return `
+        <h2 class="section">Follow-on requests</h2>
+        <p class="small muted" style="margin-top:0">More work on these MHL numbers later (IHC or stains on the blocks, recuts, more pathology) is a request of its own, with its own NAS request, estimate and charges, numbered after the first request with a letter (${esc(f.root.number)}A, ${esc(f.root.number)}B ...). It keeps the same MHL numbers, and shares their necropsy, blocks and pathology.</p>
+        ${f.isFollowOn || list.length ? `<dl class="dl">
+          <dt>First request</dt><dd>${f.isFollowOn ? `<a class="idtxt" href="#/request/${f.root.id}">${esc(f.root.number)}</a> <span class="muted small">${esc(f.root.status)}</span>` : 'This one'}</dd>
+          <dt>Follow-ons</dt><dd>${list.length ? list.map((x) => `${x.id === d.request.id ? `<strong class="idtxt">${esc(x.number)}</strong>` : `<a class="idtxt" href="#/request/${x.id}">${esc(x.number)}</a>`} <span class="muted small">${esc(x.type)}, ${x.subjects} MHL number${x.subjects === 1 ? '' : 's'}, ${esc(x.status)}</span>`).join('<br>') : 'None yet'}</dd></dl>` : ''}
+        ${f.canFollowOn ? `<div class="actions" style="margin-top:8px"><a class="btn quiet" id="followon" href="#/new?followon=${d.request.id}">Make follow-on request ${esc(f.next)}</a></div>`
+          : '<p class="small muted">No follow-on can be made from this request.</p>'}`;
 }
 
 async function chargesTab(box, d, meta, reload) {

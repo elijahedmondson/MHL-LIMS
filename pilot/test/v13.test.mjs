@@ -139,7 +139,7 @@ test('a study\'s protocol PDF adds the study, its investigator, requests and gro
   const t = pdfText(f.content);
   const reqs = state.requests.filter((r) => r.studyId === s.id).map((r) => r.number);
   for (const x of [`ZAP2215: ${s.title}`, 'Okafor, Adaeze', s.acuc, reqs.join(', '), 'Groups', ...s.groups.map((g) => g.code), ...s.groups.map((g) => g.treatment)]) assert.ok(t.includes(x), x);
-  assert.ok(reqs.every((n) => /^\d{6}$/.test(n)), 'request numbers without HP');
+  assert.ok(reqs.every((n) => /^\d{6}[A-Z]?$/.test(n)), 'request numbers without HP (a follow-on with its letter)');
 });
 
 test('the PDF writer: WinAnsi text, word wrap, tables that repeat their header on a new page, and safe file names', () => {
@@ -164,14 +164,14 @@ test('the PDF writer: WinAnsi text, word wrap, tables that repeat their header o
 });
 
 // ---------- numbers ----------
-test('new MHL requests are numbered without HP, MHL numbers without a letter; PA requests keep their prefix; HP typed by hand is dropped', () => {
+test('new MHL requests are numbered without HP, MHL numbers without a letter; HP typed by hand is dropped', () => {
   const { state, call } = fresh();
   const free = () => state.nas.find((n) => !n.requestId && n.status !== 'Declined' && !n.closed);
   const body = (nas, extra = {}) => ({ nasId: nas.id, type: 'HISTO', n: 2, species: 'MOUSE', priority: 'R', lines: [{ section: 'PATH', code: 'PA001002', units: 2 }], ...extra });
   const a = call('POST', '/api/requests', body(free()));
   assert.match(a.number, /^26\d{4}$/);
   assert.ok(a.phls.every((p) => /^26\d{6}$/.test(p)));
-  assert.equal(call('GET', '/api/requests/next-number', null, { type: 'PATH-ONLY' }).number.slice(0, 2), 'PA');
+  assert.match(call('GET', '/api/requests/next-number', null, { type: 'PATH-ONLY' }).number, /^26\d{4}$/, 'since version 14 the PA lab has no prefix either');
   const b = call('POST', '/api/requests', body(free(), { requestNumber: 'hp270400' }));
   assert.equal(b.number, '270400');
   assert.equal(call('GET', '/api/requests/check-number', null, { type: 'HISTO', number: 'HP270400' }).problem, 'Request 270400 already exists.');
@@ -180,24 +180,33 @@ test('new MHL requests are numbered without HP, MHL numbers without a letter; PA
 test('saved data from version 12 upgrades: HP and the letter are dropped unless the shorter number is taken; old forms still find and match', () => {
   const old = structuredClone(seeded);
   old.version = 12;
+  // Data from version 12 has no follow-on requests (and the PA lab's numbers had "PA").
+  const followOn = old.requests.find((r) => r.followOf);
+  old.requests = old.requests.filter((r) => r !== followOn);
+  old.subjects = old.subjects.filter((s) => s.requestId !== followOn.id);
+  old.ihcRequests = old.ihcRequests.filter((w) => w.requestId !== followOn.id);
+  old.charges = old.charges.filter((c) => c.requestId !== followOn.id);
+  for (const r of old.requests) delete r.followOf;
   for (const p of old.protocols.necropsy) delete p.collections;
   const hp = old.requests.filter((r) => r.lab === 'HP');
   hp.forEach((r) => { r.number = `HP${r.number}`; });
   const pa = old.requests.find((r) => r.lab === 'PA');
+  pa.number = `PA${pa.number}`;
   old.subjects.forEach((s) => { s.phl = `${s.phl}A`; });
-  // One request typed by hand as 260100 already: HP260100 must keep its prefix.
-  const taken = hp.find((r) => r.number === 'HP260100');
-  const typed = structuredClone(taken); typed.id = 999001; typed.number = '260100'; old.requests.push(typed);
+  // One request typed by hand as 260101 already: HP260101 must keep its prefix.
+  const taken = hp.find((r) => r.number === 'HP260101');
+  const typed = structuredClone(taken); typed.id = 999001; typed.number = '260101'; old.requests.push(typed);
   const { state, call } = fresh(old);
-  assert.equal(state.version, 13);
+  assert.equal(state.version, 14);
   assert.ok(state.protocols.necropsy.every((p) => p.collections && p.collections.cbc === false));
   assert.ok(hp.filter((r) => r !== taken).every((r) => /^26\d{4}$/.test(r.number)));
-  assert.equal(taken.number, 'HP260100');
-  assert.ok(pa.number.startsWith('PA'));
+  assert.equal(taken.number, 'HP260101', 'version 14 leaves it too: 260101 is still taken');
+  assert.equal(pa.number, '260100', 'version 14 drops "PA"');
   assert.ok(state.subjects.every((s) => /^26\d{6}$/.test(s.phl)));
-  const note = state.audit.at(-1);
-  assert.deepEqual([note.action, note.by], ['NUMBERS_SHORTENED', 'UPGRADE']);
-  assert.match(note.detail, /request numbers without "HP".*kept as they were because the shorter number was taken: HP260100/);
+  const notes = state.audit.filter((a) => a.action === 'NUMBERS_SHORTENED' && a.by === 'UPGRADE');
+  assert.equal(notes.length, 2);
+  assert.match(notes[0].detail, /request numbers without "HP".*kept as they were because the shorter number was taken: HP260101/);
+  assert.match(notes[1].detail, /PA260100 is now 260100.*kept as they were because the six digits were taken: HP260101/);
   // Searching with the old forms still finds them; a label with the old letter still matches its MHL number.
   const oka = state.requests.find((r) => r.pi.last === 'Okafor');
   assert.ok(call('GET', '/api/search', null, { q: `HP${oka.number}` }).hits.some((h) => h.id === oka.id));
