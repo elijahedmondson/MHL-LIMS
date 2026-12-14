@@ -461,14 +461,17 @@ test('the registry export writes RRIDs as ab:nnnnnn, and that is an RRID', () =>
   assert.match(O.readRrid('CVCL_0030').error, /not an antibody RRID/);
 });
 
-test('the registry export is read by its own column names, repeats of one product are kept once', async () => {
+test('the registry export is read by its own column names, and repeats of one product fill each other in', async () => {
   const t = fresh();
   const { out, res } = await importRegistry(t, sample('antibody-registry-export-sample.csv'));
   assert.equal(out.duplicates, 1, 'the same product listed twice is kept once');
   assert.ok(res.kept >= 5, `kept ${res.kept}`);
   const rows = t.state.outside.registry.rows;
   const cd8 = rows.find((r) => r.rrid === 'AB_9990101');
+  // The export fills different columns on different records of one product: the first gives the host, the repeat
+  // the clone. Keeping only the first would throw the clone away.
   assert.deepEqual([cd8.vendor, cd8.catalog, cd8.clone, cd8.host, cd8.reacts], ['Abcam', 'ab101500', 'SAMPLE-1', 'Rabbit', 'Human | Mouse']);
+  assert.equal(cd8.name, 'Anti-CD8 antibody (sample record)', 'the first record names the product; a repeat only fills blanks');
   const secondary = rows.find((r) => r.rrid === 'AB_9990105');
   assert.equal(secondary.productType, 'Secondary antibody or reagent');
 });
@@ -580,4 +583,42 @@ test('data that already has imported outside data is left alone by the data that
   assert.equal(s.hpa.genes, 2, 'what someone imported is not replaced');
   assert.equal(s.hpa.summary.file, 'mine.tsv');
   assert.equal(s.registry.rows, 0);
+});
+
+test('a clone deliberately recorded as N/A is not treated as a blank for the registry to fill', () => {
+  const row = { rrid: 'AB_1', catalog: 'x1', vendor: 'Abcam', name: 'n', clone: 'SP7' };
+  const hosts = IHC.HOSTS_LIST;
+  // ihc.antibodyInfo blanks a clone entered as "N/A" but says so with cloneNotApplicable; without that flag the
+  // registry would offer to overwrite somebody's decision, and would call it "not recorded" on screen.
+  const na = O.registryDetails(row, IHC.antibodyInfo({ name: 'CD3', catalog: 'x1', clone: 'N/A' }), { hosts });
+  const clone = na.fields.find((f) => f.key === 'clone');
+  assert.equal(clone.state, 'differs');
+  assert.equal(clone.own, 'Not applicable');
+  assert.equal(na.toFill.length, 0);
+  assert.ok(!na.fields.some((f) => f.key === 'clonality'), 'no clonality is invented for a product said to have no clone');
+  // A blank clone is still an empty field to fill.
+  assert.equal(O.registryDetails(row, IHC.antibodyInfo({ name: 'CD3', catalog: 'x1' }), { hosts }).fields[0].state, 'fill');
+});
+
+test('reference data the importers refuse leaves the pilot working, and is tried again next time', () => {
+  const clock = { today: () => TODAY, now: () => `${TODAY}T12:00:00` };
+  const bad = { genes: [{ gene: 'BAD;SYMBOL' }], registry: [{ rrid: 'AB_1', catalog: 'x' }] };
+  const state = structuredClone(seeded);
+  const warn = console.warn; const said = [];
+  console.warn = (m) => said.push(String(m));
+  try {
+    const core = createCore({ state, priceList, ihcCatalog: { ...ihcCatalog, outsideData: bad }, clock });
+    const s = core.handle('GET', '/api/ihc/outside', {}, null).json;
+    assert.equal(s.hpa.genes, 0, 'nothing half-loaded is kept');
+    assert.equal(s.registry.rows, 0);
+    assert.equal(state.outside.shippedLoaded, undefined, 'not marked as loaded, so a corrected file is tried again');
+    assert.match(said.join(' '), /could not be loaded/);
+    // The pilot still works.
+    assert.ok(core.handle('GET', '/api/ihc/assays', {}, null).json.assays.length > 0);
+    // A file that is only partly wrong leaves nothing behind either.
+    const half = { genes: [{ gene: 'MKI67' }], registry: [{ rrid: '', catalog: 'x' }] };
+    const s2 = createCore({ state, priceList, ihcCatalog: { ...ihcCatalog, outsideData: half }, clock }).handle('GET', '/api/ihc/outside', {}, null).json;
+    assert.equal(s2.hpa.genes, 0, 'the HPA half is rolled back when the registry half fails');
+    assert.equal(state.outside.shippedLoaded, undefined);
+  } finally { console.warn = warn; }
 });

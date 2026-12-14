@@ -307,7 +307,8 @@ export function rridCandidates(a, registry = [], genes = null) {
 // the host species and the species the product is sold for. MHL's own fields stay the record, so each one is offered
 // only where MHL has not filled it in; where MHL's value and the registry's differ, the difference is shown and
 // nothing is offered. `own` is what the assay holds (and what was read from the antibody's name), from
-// ihc.antibodyInfo: { clone, host, clonality, from: { clone: 'entered' | 'text', ... } }.
+// ihc.antibodyInfo: { clone, host, clonality, cloneNotApplicable, from: { clone: 'entered' | 'text', ... } }.
+// antibodyInfo blanks a clone recorded as "N/A", so cloneNotApplicable is what tells the two apart.
 const same = (a, b) => String(a || '').trim().toLowerCase().replace(/[\s\-_.]+/g, '') === String(b || '').trim().toLowerCase().replace(/[\s\-_.]+/g, '');
 export function registryDetails(row, own = {}, { hosts = [] } = {}) {
   if (!row) return null;
@@ -320,14 +321,16 @@ export function registryDetails(row, own = {}, { hosts = [] } = {}) {
     const state = !ownValue ? 'fill' : same(ownValue, value) ? 'agrees' : 'differs';
     fields.push({ key, label, value, own: ownValue || '', ownFrom: from[key] || '', state });
   };
-  add('clone', 'Antibody clone', row.clone, own.clone);
-  // The host is a drop-down on the assay form, so only a host it offers can be filled in (the registry also lists
-  // Pig, Llama and others the form has no entry for). "Not applicable" is somebody's decision, so it counts as a
-  // value: the registry's host is then shown beside it as a disagreement rather than offered to fill a blank.
+  add('clone', 'Antibody clone', row.clone, own.cloneNotApplicable ? 'Not applicable' : own.clone);
+  // The host is a drop-down on the assay form, so only a host it offers can be filled in: a host the registry gives
+  // that the form has no entry for (Llama, Pig, Cattle) is left out altogether. "Not applicable" is somebody's
+  // decision, so it counts as a value: the registry's host is then shown beside it as a disagreement rather than
+  // offered to fill a blank.
   const hostValue = row.host ? (hosts.length ? hosts.find((h) => same(h, row.host)) || '' : row.host) : '';
   add('host', 'Antibody host', hostValue, own.host);
-  // A registry clone ID means the product is a monoclonal; without one the registry says nothing either way.
-  if (row.clone) add('clonality', 'Clonality', 'Monoclonal', own.clonality);
+  // A registry clone ID means the product is a monoclonal; without one the registry says nothing either way. Where
+  // the lab has said the product has no clone, the disagreement is already on the clone row: nothing is invented here.
+  if (row.clone && !(own.cloneNotApplicable && !own.clonality)) add('clonality', 'Clonality', 'Monoclonal', own.clonality);
   return {
     rrid: row.rrid, catalog: row.catalog || '', vendor: row.vendor || '', name: row.name || '', reacts: row.reacts || '',
     productType: row.productType || '', notPrimary: !!row.productType && NOT_A_PRIMARY.test(row.productType),
@@ -620,7 +623,7 @@ export function registryReader({ catalogs = [], maxRows = 3000 } = {}) {
   const keys = new Set(); const raws = new Set();
   for (const c of catalogs) { const r = catalogRaw(c); if (r) { raws.add(r); keys.add(r.replace(/-/g, '')); } }
   let col = null; let rows = 0; let capped = false; let duplicates = 0;
-  const kept = []; const seen = new Set();
+  const kept = []; const seen = new Map();
   const matches = (rr) => {
     const rk = rr.replace(/-/g, '');
     if (keys.has(rk)) return true;
@@ -648,13 +651,17 @@ export function registryReader({ catalogs = [], maxRows = 3000 } = {}) {
       if (!rr || !matches(rr)) return;
       const rrid = toRrid(get('rrid')) || toRrid(get('citation'));
       if (!rrid) return;
-      // The export lists the same product more than once (different sizes, re-listed records).
+      // The export lists the same product several times, and not always with the same columns filled in: one record
+      // gives the clone, the next the host. A repeat fills the gaps in the record already kept instead of being
+      // thrown away, so the best of them is what the catalog sees.
       const key = `${rrid}|${rr.replace(/-/g, '')}`;
-      if (seen.has(key)) { duplicates++; return; }
+      const row = { rrid, catalog: clip(catalog, 40), vendor: clip(get('vendor'), 80), name: clip(get('name'), 120), target: clip(get('target'), 60), clone: clip(get('clone'), 40),
+        host: clip(get('host'), 30), reacts: clip(get('reacts'), 60), productType: clip(get('productType'), 40) };
+      const had = seen.get(key);
+      if (had) { duplicates++; for (const k of Object.keys(row)) if (!had[k] && row[k]) had[k] = row[k]; return; }
       if (kept.length >= maxRows) { capped = true; return; }
-      seen.add(key);
-      kept.push({ rrid, catalog: clip(catalog, 40), vendor: clip(get('vendor'), 80), name: clip(get('name'), 120), target: clip(get('target'), 60), clone: clip(get('clone'), 40),
-        host: clip(get('host'), 30), reacts: clip(get('reacts'), 60), productType: clip(get('productType'), 40) });
+      seen.set(key, row);
+      kept.push(row);
     },
     result() {
       if (!col) throw new Error('The file is empty.');

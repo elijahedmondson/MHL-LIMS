@@ -96,7 +96,10 @@ export function buildHtml() {
   const stockFile = path.join(lims, 'src', 'SeedData', 'antibody-stock.json');
   if (existsSync(stockFile)) ihcCatalog.stockFiles = JSON.parse(readFileSync(stockFile, 'utf8')).files;
   const outsideFile = path.join(lims, 'src', 'SeedData', 'outside-sources.json');
-  if (existsSync(outsideFile)) ihcCatalog.outsideData = JSON.parse(readFileSync(outsideFile, 'utf8'));
+  if (existsSync(outsideFile)) {
+    try { ihcCatalog.outsideData = JSON.parse(readFileSync(outsideFile, 'utf8')); }
+    catch (e) { throw new Error(`Could not read ${outsideFile}: ${e.message}. Build it again with tools/outside-import, or delete it to build without the outside-source data.`); }
+  }
   const boot = `
 const PRICE_LIST = ${JSON.stringify(priceList)};
 const IHC_CATALOG = ${JSON.stringify(ihcCatalog)};

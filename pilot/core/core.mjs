@@ -2470,10 +2470,16 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   const hpaGeneOf = (a) => (OUT.hasGene(a) ? hpaGenes()[OUT.geneKey(a.target)] || null : null);
   const targetSuggestions = (a) => (a.target ? [] : OUT.targetCandidates(a, hpaLoaded() ? hpaGenes() : null, hpaLoaded() ? synonymIndex() : null));
   const rridSuggestions = (a) => (a.rrid ? [] : OUT.rridCandidates(a, registryIdx(), hpaGenes()));
-  // The registry row behind an RRID the assay already has, for the clone and host the IHC catalog never had columns for.
+  // The registry row behind an RRID the assay already has, for the clone and host the IHC catalog never had columns
+  // for. One RRID can be kept under two spellings of its catalog number; the first is the one shown.
   let rridCache = { of: null, map: null };
-  const rridMap = () => (rridCache.of === state.outside.registry.rows ? rridCache.map
-    : (rridCache = { of: state.outside.registry.rows, map: new Map(state.outside.registry.rows.map((r) => [r.rrid, r])) }).map);
+  const rridMap = () => {
+    if (rridCache.of === state.outside.registry.rows) return rridCache.map;
+    const map = new Map();
+    for (const r of state.outside.registry.rows) if (!map.has(r.rrid)) map.set(r.rrid, r);
+    rridCache = { of: state.outside.registry.rows, map };
+    return map;
+  };
   const registryRowOf = (a) => (OUT.hasRrid(a) ? rridMap().get(a.rrid) || null : null);
   const registryOf = (a) => OUT.registryDetails(registryRowOf(a), IHC.antibodyInfo(a), { hosts: IHC.HOSTS_LIST });
   const importMeta = (m) => (m ? { file: m.file, version: m.version || '', rows: m.rows, count: m.count, importedAt: m.importedAt, by: m.by, capped: !!m.capped, missing: m.missing || [], shipped: !!m.shipped, licence: m.licence || '' } : null);
@@ -2546,9 +2552,15 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const live = state.assays.filter((a) => a.status === 'Active');
     const single = live.filter(OUT.singleAntibody);
     const review = [];
+    // The clone and host the registry could still fill in, and where it disagrees with this catalog: counted in one
+    // pass, because each assay's registry record is worked out from the assay's own text.
+    let registryFills = 0; let registryDiffers = 0;
     for (const a of single) {
       const t = targetSuggestions(a)[0] || null; const r = rridSuggestions(a)[0] || null;
       if (t || r) review.push({ id: a.id, name: a.name, catalog: a.catalog, manufacturer: a.manufacturer, target: a.target || '', rrid: a.rrid || '', targetSuggestion: t, rridSuggestion: r });
+      const reg = registryOf(a);
+      if (reg?.toFill.length) registryFills++;
+      if (reg?.differs.length) registryDiffers++;
     }
     const h = state.outside.hpa;
     return {
@@ -2557,9 +2569,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       registry: { import: importMeta(state.outside.registry.import), rows: state.outside.registry.rows.length },
       coverage: { active: live.length, single: single.length, withTarget: single.filter((a) => OUT.hasGene(a)).length, targetNA: single.filter((a) => a.target === 'N/A').length,
         withRrid: single.filter(OUT.hasRrid).length, rridNA: single.filter((a) => a.rrid === 'N/A').length, withRefs: live.filter((a) => (a.refs || []).length).length,
-        // The clone and host the registry could still fill in, and the ones where it disagrees with this catalog.
-        registryFills: single.reduce((n, a) => n + (registryOf(a)?.toFill.length ? 1 : 0), 0),
-        registryDiffers: single.reduce((n, a) => n + (registryOf(a)?.differs.length ? 1 : 0), 0) },
+        registryFills, registryDiffers },
       wants: OUT.importWants(state.assays, h.genes),
       review: review.sort((x, y) => x.name.localeCompare(y.name, 'en', { sensitivity: 'base' }) || x.id - y.id),
       storedKb: Math.round(JSON.stringify(state.outside).length / 1024),
@@ -5298,20 +5308,28 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   if (shipped && state.outside && !state.outside.shippedLoaded && !state.outside.hpa.summary && !state.outside.registry.import) {
     const at = `${clock.today()}T00:00:00`;
     const mark = (m) => { if (m) { m.importedAt = at; m.by = 'CATALOG'; } };
-    state.outside.shippedLoaded = true;
-    if (Array.isArray(shipped.genes) && shipped.genes.length) {
-      importHpa({ body: { kind: 'summary', genes: shipped.genes, file: shipped.hpaFile || 'proteinatlas.tsv', version: shipped.hpaVersion || '', rows: shipped.hpaRows || 0 } }, { shipped: true, by: 'CATALOG' });
-      mark(state.outside.hpa.summary);
+    // This runs outside handle(), so nothing would roll it back: a reference file the importers refuse (a newer HPA
+    // release with a gene symbol they do not accept, say) must leave the pilot working without outside data rather
+    // than stopping it from starting. The flag is set only once all of it is in, so a half-load is not kept.
+    try {
+      if (Array.isArray(shipped.genes) && shipped.genes.length) {
+        importHpa({ body: { kind: 'summary', genes: shipped.genes, file: shipped.hpaFile || 'proteinatlas.tsv', version: shipped.hpaVersion || '', rows: shipped.hpaRows || 0 } }, { shipped: true, by: 'CATALOG' });
+        mark(state.outside.hpa.summary);
+      }
+      if (Array.isArray(shipped.tissue) && shipped.tissue.length) {
+        importHpa({ body: { kind: 'tissue', tissue: shipped.tissue, file: shipped.tissueFile || 'normal_tissue.tsv', version: shipped.hpaVersion || '', rows: shipped.tissueRows || 0 } }, { shipped: true, by: 'CATALOG' });
+        mark(state.outside.hpa.tissue);
+      }
+      if (Array.isArray(shipped.registry) && shipped.registry.length) {
+        importRegistry({ body: { kept: shipped.registry, file: shipped.registryFile || 'Antibody Registry export', rows: shipped.registryRows || 0 } }, { shipped: true, by: 'CATALOG' });
+        mark(state.outside.registry.import);
+      }
+      state.outside.shippedLoaded = true;
+      commit();
+    } catch (e) {
+      state.outside = newOutside();
+      console.warn(`The outside-source data that ships with the catalog could not be loaded, so the Molecular tab has none until someone imports a file: ${e.message}`);
     }
-    if (Array.isArray(shipped.tissue) && shipped.tissue.length) {
-      importHpa({ body: { kind: 'tissue', tissue: shipped.tissue, file: shipped.tissueFile || 'normal_tissue.tsv', version: shipped.hpaVersion || '', rows: shipped.tissueRows || 0 } }, { shipped: true, by: 'CATALOG' });
-      mark(state.outside.hpa.tissue);
-    }
-    if (Array.isArray(shipped.registry) && shipped.registry.length) {
-      importRegistry({ body: { kept: shipped.registry, file: shipped.registryFile || 'Antibody Registry export', rows: shipped.registryRows || 0 } }, { shipped: true, by: 'CATALOG' });
-      mark(state.outside.registry.import);
-    }
-    commit();
   }
 
   return { handle, state, findingText };

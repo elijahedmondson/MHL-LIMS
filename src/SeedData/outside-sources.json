@@ -13386,7 +13386,7 @@
    "vendor": "Cell Signaling Technology",
    "name": "Akt2 (54G8) Rabbit mAb (IHC Specific)",
    "target": "",
-   "clone": "",
+   "clone": "54G8",
    "host": "Rabbit",
    "reacts": "",
    "productType": ""
@@ -13529,8 +13529,8 @@
    "vendor": "Abcam",
    "name": "Serotonin antibody [5HT-H209]",
    "target": "",
-   "clone": "",
-   "host": "",
+   "clone": "5HT-H209",
+   "host": "Mouse",
    "reacts": "",
    "productType": ""
   },
@@ -13585,7 +13585,7 @@
    "name": "Collagen IV antibody",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -13607,7 +13607,7 @@
    "name": "RFP antibody (Biotin)",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -13618,7 +13618,7 @@
    "name": "STAT3 (phospho S727) antibody",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -13640,7 +13640,7 @@
    "name": "S100A4 antibody",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -13783,7 +13783,7 @@
    "name": "CD1d antibody [NOR3.2 (NOR3.2/13.17)]",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Mouse",
    "reacts": "",
    "productType": ""
   },
@@ -13838,7 +13838,7 @@
    "name": "RNA polymerase II CTD repeat YSPTSPS (phospho S2) antibody - ChIP Grade",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -13849,7 +13849,7 @@
    "name": "CDKN2A/p19ARF antibody",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -13904,7 +13904,7 @@
    "name": "Anti-PPP6C",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -13936,8 +13936,8 @@
    "vendor": "Abcam",
    "name": "MRP8 + MRP14 antibody [27E10]",
    "target": "",
-   "clone": "",
-   "host": "",
+   "clone": "2.7E11",
+   "host": "Mouse",
    "reacts": "",
    "productType": ""
   },
@@ -13969,8 +13969,8 @@
    "vendor": "Abcam",
    "name": "Ezrin/Radixin/Moesin",
    "target": "",
-   "clone": "",
-   "host": "",
+   "clone": "EP2122Y",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -14047,7 +14047,7 @@
    "name": "TNF Receptor II antibody",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -14190,7 +14190,7 @@
    "name": "Candida albicans antibody",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -14398,8 +14398,8 @@
    "vendor": "Abcam",
    "name": "TTF1 antibody [8G7G3/1]",
    "target": "",
-   "clone": "",
-   "host": "",
+   "clone": "8G7G3/1",
+   "host": "Mouse",
    "reacts": "",
    "productType": ""
   },
@@ -14784,7 +14784,7 @@
    "name": "Glucose Transporter GLUT4 antibody [EP930(2)AY]",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -14970,8 +14970,8 @@
    "vendor": "Abcam",
    "name": "CUL4A/B",
    "target": "",
-   "clone": "",
-   "host": "",
+   "clone": "EPR3200",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -14982,8 +14982,8 @@
    "name": "Anti-RELA",
    "target": "",
    "clone": "",
-   "host": "",
-   "reacts": "",
+   "host": "Rabbit",
+   "reacts": "Human",
    "productType": ""
   },
   {
@@ -15004,8 +15004,8 @@
    "name": "CDKN1B monoclonal antibody (M01), clone 4B4-E6",
    "target": "",
    "clone": "4B4-E6",
-   "host": "",
-   "reacts": "",
+   "host": "Mouse",
+   "reacts": "Human",
    "productType": ""
   },
   {
@@ -15223,8 +15223,8 @@
    "vendor": "Abcam",
    "name": "PKA C gamma Phospho (pT197)",
    "target": "",
-   "clone": "",
-   "host": "",
+   "clone": "EP2606Y",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -15245,9 +15245,9 @@
    "vendor": "Santa Cruz Biotechnology",
    "name": "CD45RA (14.8)",
    "target": "",
-   "clone": "",
-   "host": "",
-   "reacts": "",
+   "clone": "14.8",
+   "host": "Rat",
+   "reacts": "Mouse",
    "productType": ""
   },
   {
@@ -15257,7 +15257,7 @@
    "name": "Heme Oxygenase 1 antibody",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -15575,8 +15575,8 @@
    "vendor": "Abcam",
    "name": "MLH1 antibody [EPR3894]",
    "target": "",
-   "clone": "",
-   "host": "",
+   "clone": "EPR3894",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },
@@ -15597,9 +15597,9 @@
    "vendor": "Abcam",
    "name": "Transcription factor PU.1",
    "target": "",
-   "clone": "",
-   "host": "",
-   "reacts": "",
+   "clone": "EPR3159Y",
+   "host": "Rabbit",
+   "reacts": "Human",
    "productType": ""
   },
   {
@@ -16224,8 +16224,8 @@
    "vendor": "BD Biosciences",
    "name": "p16INK4",
    "target": "",
-   "clone": "",
-   "host": "",
+   "clone": "G175-405",
+   "host": "Mouse",
    "reacts": "",
    "productType": ""
   },
@@ -16323,7 +16323,7 @@
    "vendor": "Cell Signaling Technology",
    "name": "Ku80 (C48E7) Rabbit mAb",
    "target": "",
-   "clone": "",
+   "clone": "C48E7",
    "host": "Rabbit",
    "reacts": "",
    "productType": ""
@@ -16335,7 +16335,7 @@
    "name": "ICSBP (C-19)",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Goat",
    "reacts": "",
    "productType": ""
   },
@@ -16345,7 +16345,7 @@
    "vendor": "Bio-Rad",
    "name": "MOUSE ANTI HUMAN CA19-9",
    "target": "",
-   "clone": "",
+   "clone": "1116-NS-19-9",
    "host": "Mouse",
    "reacts": "Human",
    "productType": ""
@@ -16356,9 +16356,9 @@
    "vendor": "Cell Signaling Technology",
    "name": "HER2/ErbB2 (29D8) Rabbit mAb",
    "target": "",
-   "clone": "",
+   "clone": "29D8",
    "host": "Rabbit",
-   "reacts": "",
+   "reacts": "Human",
    "productType": ""
   },
   {
@@ -17137,8 +17137,8 @@
    "vendor": "BD Biosciences",
    "name": "Bcl-2",
    "target": "",
-   "clone": "",
-   "host": "",
+   "clone": "7",
+   "host": "Mouse",
    "reacts": "",
    "productType": ""
   },
@@ -17676,7 +17676,7 @@
    "vendor": "BD Biosciences",
    "name": "TCR b chain",
    "target": "",
-   "clone": "",
+   "clone": "H57-597",
    "host": "",
    "reacts": "",
    "productType": ""
@@ -18007,7 +18007,7 @@
    "name": "Insulin",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Guinea pig",
    "reacts": "",
    "productType": ""
   },
@@ -18402,7 +18402,7 @@
    "vendor": "Cell Signaling Technology",
    "name": "Phospho-HER3/ErbB3 (Tyr1289) (21D3) Rabbit mAb",
    "target": "",
-   "clone": "",
+   "clone": "21D3",
    "host": "Rabbit",
    "reacts": "",
    "productType": ""
@@ -18446,9 +18446,9 @@
    "vendor": "Cell Signaling Technology",
    "name": "CEA/CD66e (CB30) Mouse mAb",
    "target": "",
-   "clone": "",
+   "clone": "CB30",
    "host": "Mouse",
-   "reacts": "",
+   "reacts": "Human",
    "productType": ""
   },
   {
@@ -18501,7 +18501,7 @@
    "vendor": "Cell Signaling Technology",
    "name": "p53 (7F5) Rabbit mAb",
    "target": "",
-   "clone": "",
+   "clone": "7F5",
    "host": "Rabbit",
    "reacts": "",
    "productType": ""
@@ -18953,7 +18953,7 @@
    "name": "MASH1/Achaete-scute homolog 1 antibody",
    "target": "",
    "clone": "",
-   "host": "",
+   "host": "Rabbit",
    "reacts": "",
    "productType": ""
   },

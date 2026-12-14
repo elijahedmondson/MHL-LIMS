@@ -41,7 +41,10 @@ const stockFile = path.join(lims, 'src', 'SeedData', 'antibody-stock.json');
 if (existsSync(stockFile)) ihcCatalog.stockFiles = JSON.parse(readFileSync(stockFile, 'utf8')).files;
 // The HPA genes and Antibody Registry rows this catalog matches, built by tools/outside-import; optional.
 const outsideFile = path.join(lims, 'src', 'SeedData', 'outside-sources.json');
-if (existsSync(outsideFile)) ihcCatalog.outsideData = JSON.parse(readFileSync(outsideFile, 'utf8'));
+if (existsSync(outsideFile)) {
+  try { ihcCatalog.outsideData = JSON.parse(readFileSync(outsideFile, 'utf8')); }
+  catch (e) { console.warn(`Could not read ${outsideFile}: ${e.message}. Starting without the outside-source data.`); }
+}
 mkdirSync(BACKUP_DIR, { recursive: true });
 
 function save(state) {
