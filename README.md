@@ -55,7 +55,7 @@ Prerequisites: .NET 10 SDK, SQL Server 2019 or later (LocalDB is fine for develo
 1. First build: fix compile errors, run the tests, run `deploy_all.sql` on a dev server, and commit everything to the institutional Git repository.
 2. Switch Blazor pages to `IDbContextFactory<LimsDbContext>` (one short-lived context per operation; the current scoped context lives as long as a circuit).
 3. Map AD groups to the roles in `sec.Role` and add authorization policies per page.
-4. Build the nightly legacy replica (PHL tables in FASDATA, the archive database, Zaphod) into staging, with `legacy.IdCrosswalk`, so the lookup shows real history.
+4. Build the nightly legacy replica (PHL tables in FASPROD, the archive database FASRETIREPROD, Zaphod) into staging, with `legacy.IdCrosswalk`, so the lookup shows real history.
 5. Build the NAS sync (read `nas_information` into `lims.NasRequest`) and the request intake service behind the pilot's intake flow.
 6. Add a CI pipeline that builds, runs the C#, reference and pilot test suites, and rebuilds the standalone pilot.
 7. Put the pilot in front of necropsy, pathology, IHC and billing staff. Record what they change in `docs/open-questions.md` before building the Blazor versions of those screens.

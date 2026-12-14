@@ -85,6 +85,7 @@ try {
 
     foreach ($src in $config.Sources) {
         if ($Only -and ($Only -notcontains $src.Name)) { continue }
+        if ($src.ContainsKey('SnapshotOnly') -and $src['SnapshotOnly']) { Write-Host "$($src.Name): snapshot only, not copied."; continue }
         if ($src.Server -like '<*') { Write-Warning "$($src.Name): server name not filled in; skipped."; continue }
         Write-Host "== $($src.Name) [$($src.Tag)] $($src.Server)/$($src.Database)" -ForegroundColor Cyan
         $srcCn = New-Connection $src.Server $src.Database $true 'MHL-LIMS-migration-copy'

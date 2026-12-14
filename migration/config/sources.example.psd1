@@ -10,12 +10,14 @@
     }
 
     Sources = @(
-        # --- PHL tracking and billing (PowerBuilder app; database "FASDATA" per the Zaphod source) ---
+        # --- PHL tracking and billing (PowerBuilder app). PHL.exe reads its connection from fas.ini in its
+        #     "Start in" folder: [Profile FASPROD] gives ServerName= and Database=. (Zaphod reads some PHL tables
+        #     through a database called FASDATA; the system of record is the one PHL.exe writes to.) ---
         @{
             Name     = 'PHL'            # LoadRun.SourceSystem
             Tag      = 'PROD'           # stored in stage.<table>._SourceDb
             Server   = '<phl-production-sql-server>'
-            Database = 'FASDATA'
+            Database = 'FASPROD'
             Tables   = @(
                 @{ Source = 'dbo.phl_request';        Stage = 'PHL_phl_request' }
                 @{ Source = 'dbo.phl_phl_no';         Stage = 'PHL_phl_phl_no' }
@@ -30,7 +32,7 @@
         }
 
         # --- PHL archive ("retired") database: same shape as production for the four request tables ---
-        # Confirm the real server/database names (FASRETIREPROD in PHL.exe) and table names with C&SS.
+        # fas.ini [Profile FASRETIREPROD] gives the server. Test copies: FASTEST and FASRETIRETEST (fas.ini profiles of the same names).
         @{
             Name     = 'PHLRETIRE'
             Tag      = 'RETIRE'
@@ -44,12 +46,12 @@
             )
         }
 
-        # --- Zaphod necropsy and pathology (SQL Server database "Zaphod") ---
+        # --- Zaphod necropsy and pathology (SQL Server database "ZAPHOD"; the CAPR copy is ZAPHODC) ---
         @{
             Name     = 'ZAPHOD'
             Tag      = 'PROD'
             Server   = '<zaphod-sql-server>'
-            Database = 'Zaphod'
+            Database = 'ZAPHOD'
             Tables   = @(
                 # studies, groups, animals
                 @{ Source = 'dbo.tblStudies';              Stage = 'ZAP_tblStudies' }
@@ -103,7 +105,22 @@
                 @{ Source = 'dbo.tblPhysicalID';    Stage = 'ZAP_tblPhysicalID' }
                 @{ Source = 'dbo.tblNecropsyCharge';Stage = 'ZAP_tblNecropsyCharge' }
                 @{ Source = 'dbo.tblApprovers';     Stage = 'ZAP_tblApprovers' }
+                # staged only (no loader yet): change history, and an older measurements table the current app no longer reads
+                @{ Source = 'dbo.tblAnimalAudit';          Stage = 'ZAP_tblAnimalAudit' }
+                @{ Source = 'dbo.tblStudyAudit';           Stage = 'ZAP_tblStudyAudit' }
+                @{ Source = 'dbo.tblNecropsyMeasurements'; Stage = 'ZAP_tblNecropsyMeasurements' }
             )
+        }
+
+        # --- Snapshot only: FASDATA, the database Zaphod reads PHL tables from (phl_phl_no, ssg_investigators).
+        #     Looked at to see whether it mirrors FASPROD. Copy-LegacyToStage.ps1 skips it. ---
+        @{
+            Name         = 'FASDATA'
+            Tag          = 'FASDATA'
+            Server       = '<same server as Zaphod>'
+            Database     = 'FASDATA'
+            SnapshotOnly = $true
+            Tables       = @()
         }
     )
 
@@ -115,5 +132,7 @@
         @{ Source = 'PHLRETIRE'; Table = 'dbo.phl_request'; Column = 'r_rec_date' }
         @{ Source = 'ZAPHOD'; Table = 'dbo.tblStudies';   Column = 'DateEntered' }
         @{ Source = 'ZAPHOD'; Table = 'dbo.tblPathologyHeaders'; Column = 'DateCompleted' }
+        @{ Source = 'FASDATA'; Table = 'dbo.phl_request'; Column = 'r_rec_date' }
+        @{ Source = 'FASDATA'; Table = 'dbo.phl_charge';  Column = 'c_charge_date' }
     )
 }

@@ -87,6 +87,8 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 | `tblPathologyCorrelation` | `path.PathologyCorrelation` | through `tblPathologyFindings.NecropsyFindingID` | Assumed columns |
 | `tblChemistry`, `tblHematology` (+ ranges) | **staged only** | the SQL schema has no clinical-pathology tables yet; the pilot has them | — |
 | `tblApprovers` | **staged only** | Zaphod role flags; map to `sec.UserRole` by hand | — |
+| `tblAnimalAudit`, `tblStudyAudit` | **staged only** | Zaphod change history (field, old value, new value, date, user) | — |
+| `tblNecropsyMeasurements` | **staged only** | older measurements table; the current Zaphod reads weights and measurements from `tblOrganMeasurements` (via `vwNecropsyMeasurements`) | Known |
 
 ## Not migrated (by design, kept in the stage tables)
 

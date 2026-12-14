@@ -18,7 +18,7 @@ This folder brings the old tracking/billing history (PHL requests, PHL numbers, 
 
 ## What you need first
 
-1. **Read access** to the legacy databases with Windows authentication: the PHL production database (FASDATA), the PHL archive database (FASRETIREPROD), and the Zaphod database. Check what you have with `scripts\Invoke-LegacySchemaSnapshot.ps1`.
+1. **Read access** to the legacy databases with Windows authentication: the PHL production database (FASPROD), the PHL archive database (FASRETIREPROD), and the Zaphod database (ZAPHOD). PHL.exe reads its server and database names from `fas.ini` in its "Start in" folder (`[Profile FASPROD]`, `[Profile FASRETIREPROD]`); test copies are FASTEST and FASRETIRETEST. The first snapshot (December 2026) found every PHL table the loaders need in a database called FASDATA on the same server, live to the day; ask C&SS which of FASPROD and FASDATA is the system of record. Check what you have with `scripts\Invoke-LegacySchemaSnapshot.ps1`.
 2. A **development** LIMS database created with `db\deploy_all.sql`. Do not use a production database for the first runs.
 3. Windows PowerShell 5.1 or PowerShell 7, and SQL Server 2019 or later (the loaders use `CONCAT_WS`, `DROP TABLE IF EXISTS`, `CREATE OR ALTER`).
 4. Permission to copy production records into the LIMS (ask C&SS or your data steward). Real animal and investigator data must stay out of Git: `pilot/data`, `migration/out` and `migration/config/sources.psd1` are already git-ignored.

@@ -8,7 +8,8 @@
    and TrimProtocol.rdl, and the SQL in the forms). Needs SQL Server 2016 or later (FOR JSON) and read access to
    the Zaphod database; C&SS can run it if MHL has no access.
 
-   Save the result to a file with sqlcmd (one line, no truncation):
+   Easiest on Windows (no sqlcmd needed): Export-ZaphodReference.ps1 in this folder runs this file read-only and saves
+   the JSON to migration\out\zaphod-export.json. Or save the result to a file with sqlcmd (one line, no truncation):
 
      sqlcmd -S <your-sql-server> -d Zaphod -E -i export_zaphod_reference.sql -o zaphod-export.json -y 0 -h -1 -W
 
