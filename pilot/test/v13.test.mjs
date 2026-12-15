@@ -55,7 +55,7 @@ test('a necropsy protocol saves its collections: bloodwork tests with their tube
   assert.deepEqual(d.protocol.collections, { cbc: true, cbcTube: 'EDTA (purple top)', chemistry: true, chemistryTube: 'Lithium heparin (green top)', otherBlood: true,
     otherBloodTest: 'Plasma for PK', otherBloodTube: 'K2EDTA', tailSnip: true, cytology: true, biohazard: true });
   assert.equal(d.protocol.approved, false, 'a change takes the approval away');
-  assert.equal(PROT.collectionsText(d.protocol.collections), 'CBC: EDTA (purple top); Chemistry: Lithium heparin (green top); Plasma for PK: K2EDTA; Tail snip (for genotyping); Cytology; Biohazard disposal');
+  assert.equal(PROT.collectionsText(d.protocol.collections), 'CBC: EDTA (purple top); Plasma chemistry: Lithium heparin (green top); Plasma for PK: K2EDTA; Tail snip (for genotyping); Cytology; Biohazard disposal');
   // Other bloodwork needs a test name before the protocol can be approved.
   call('PUT', '/api/protocols/necropsy/2', { collections: { ...d.protocol.collections, otherBloodTest: '' } });
   assert.match(fails('POST', '/api/protocols/necropsy/2/approve', {}), /Name the other bloodwork test/);
@@ -88,7 +88,7 @@ test('a necropsy started from the protocol shows what to collect and starts with
   assert.equal(saved.extras.biohazard, false);
   assert.equal(call('GET', `/api/necropsy/${subject.id}`).necropsy.extras.biohazard, false);
   // The study page lists them.
-  assert.equal(PROT.collectionsText(call('GET', `/api/studies/${study.id}`).protocol.collections), 'Chemistry: Heparin (green top); Tail snip (for genotyping); Biohazard disposal');
+  assert.equal(PROT.collectionsText(call('GET', `/api/studies/${study.id}`).protocol.collections), 'Plasma chemistry: Heparin (green top); Tail snip (for genotyping); Biohazard disposal');
 });
 
 test('a Zaphod import that replaces a protocol keeps the collections ticked in the LIMS', () => {
@@ -112,7 +112,7 @@ test('the protocol PDF is a valid file with the protocol, its collections as box
   assert.ok(pages >= 2);
   const t = pdfText(f.content);
   for (const s of ['Molecular Histopathology Laboratory (MHL)', 'Necropsy protocol', 'Draft, not yet approved', 'Collected at necropsy', 'Weigh the animal', 'CBC', 'Tube: EDTA (purple top)',
-    'Chemistry', 'Tube: Heparin (green top)', 'Tail snip (for genotyping)', 'Cytology', 'Biohazard disposal', 'Trim protocol: Mouse full necropsy (standard)', 'Investigator review',
+    'Plasma chemistry', 'Tube: Heparin (green top)', 'Tail snip (for genotyping)', 'Cytology', 'Biohazard disposal', 'Trim protocol: Mouse full necropsy (standard)', 'Investigator review',
     'Approved as written', `Page 1 of ${pages}`, 'Made 10 December 2026 by FE', 'Freeze plasma for the investigator (µL noted). Femur >= 2 cm.', 'Femur and bone marrow', 'Brain']) {
     assert.ok(t.includes(s), s);
   }

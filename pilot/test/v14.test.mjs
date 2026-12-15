@@ -130,7 +130,11 @@ test('a follow-on\'s lines share the animal\'s necropsy and pathology case; stud
 test('the animal\'s details change for all its lines; priority stays with each request', () => {
   const t = fresh();
   const a = t.req('270097A');
-  const line = t.linesOf(a)[0]; const first = t.state.subjects.find((x) => x.id === line.originId);
+  // The animal's necropsy has started, so only the lab manager or a pathologist may change its details (question 58).
+  assert.match(t.fails('PATCH', `/api/subjects/${t.linesOf(a)[0].id}`, { label: 'M-17' }), /only the lab manager or a pathologist/);
+  const line = t.linesOf(t.req('270097A'))[0]; const first = t.state.subjects.find((x) => x.id === line.originId);   // after the refusal rolled the state back
+  t.call('PATCH', `/api/subjects/${line.id}`, { priority: 'S' });   // priority is not one of the animal's details
+  t.call('PUT', '/api/settings', { role: 'PATHOLOGIST' });
   t.call('PATCH', `/api/subjects/${line.id}`, { label: 'M-17', sex: 'F', priority: 'S' });
   assert.deepEqual([first.label, first.sex, line.label, line.sex], ['M-17', 'F', 'M-17', 'F']);
   assert.deepEqual([line.priority, first.priority], ['S', 'R']);

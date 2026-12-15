@@ -310,7 +310,9 @@ export function estimateIhc(draft, assayById, { addOn = false } = {}) {
   const stains = (draft.stains || []).map((s) => ({ s, a: s.assayId ? assayById(s.assayId) : null }));
   const scan = draft.scan || {};
   const scanning = scan.x20 || scan.x40;
-  for (const sample of draft.samples || []) {
+  // A block the IHC team left out on the worksheet (sample.leftOut) gets no slides (open question 34).
+  const samples = (draft.samples || []).filter((x) => !x.leftOut);
+  for (const sample of samples) {
     const type = sample.type;
     const cut = type !== 'SLIDES';
     const slides = he + (cut ? un : 0) + stains.length;
@@ -331,7 +333,7 @@ export function estimateIhc(draft, assayById, { addOn = false } = {}) {
     if (scan.x40) add('IMAGE', 'HP001007', bright);
     if (scanning) add('IMAGE', 'HP001009', fluor);
   }
-  const n = (draft.samples || []).length;
+  const n = samples.length;
   for (const { s, a } of stains) {
     if (s.newAntibody) {
       add('STAIN', 'HP009002', 8);
@@ -398,7 +400,7 @@ export function summarize(draft, assayById) {
   if (draft.unstained?.on) parts.push(`unstained x${draft.unstained.perBlock}`);
   const scan = [draft.scan?.x20 && '20x', draft.scan?.x40 && '40x'].filter(Boolean).join(' and ');
   const tissues = [...new Set((draft.samples || []).map((s) => s.tissue).filter(Boolean))].join(', ');
-  return `IHC request: ${parts.join('; ')} on ${(draft.samples || []).length} block(s)${tissues ? ` (${tissues})` : ''}${scan ? `; scan at ${scan}` : ''}.`;
+  return `IHC request: ${parts.join('; ')} on ${(draft.samples || []).filter((x) => !x.leftOut).length} block(s)${tissues ? ` (${tissues})` : ''}${scan ? `; scan at ${scan}` : ''}.`;
 }
 
 // ---------- a multiplex built from single assays ----------

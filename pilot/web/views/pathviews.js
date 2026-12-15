@@ -142,7 +142,7 @@ function draw(app, meta, pl) {
         <div class="field section"><label for="pcom">Pathologist's comment</label><textarea id="pcom" maxlength="4000" style="min-height:120px" ${dis}>${esc(pc.comment)}</textarea></div>
         <div class="form" style="grid-template-columns:110px 1fr;gap:10px;margin-top:12px">
           <div class="field"><label for="xq">Extra time (¼ h)</label><input id="xq" type="number" min="0" max="40" value="${pc.extraQuarterHours || 0}" ${dis}></div>
-          <div class="field"><label for="xn">What the extra time was for</label><input id="xn" maxlength="200" value="${esc(pc.extraTimeNote)}" ${dis}></div>
+          <div class="field"><label for="xn">What the extra time was for</label><input id="xn" maxlength="200" value="${esc(pc.extraTimeNote)}" placeholder="A consult, image analysis or special scoring" ${dis}></div>
           <div class="field"><label for="pini">Pathologist</label><input id="pini" maxlength="4" style="text-transform:uppercase" value="${esc(pc.pathologist)}" ${dis}></div>
         </div>
         ${locked ? '' : '<div class="actions"><button class="btn quiet" type="button" id="save">Save draft</button><button class="btn" type="button" id="signout">Sign out</button></div>'}

@@ -157,6 +157,13 @@ export async function renderIntake(app, { followOn = null, nasId = null } = {}) 
   return undefined;
 }
 
+// The same investigator: the same last name, and the same first name when both have one (as the core decides).
+const samePerson = (a, b) => {
+  const n = (v) => String(v || '').trim().toLowerCase();
+  const first = (v) => n(v).split(/[\s.]+/)[0] || '';
+  return n(a?.last) === n(b?.last) && (!first(a?.first) || !first(b?.first) || first(a.first) === first(b.first));
+};
+
 // Starting from a NAS request whose estimate NAS has not authorized, or whose approval has expired, is allowed (work
 // sometimes starts while a revised estimate is reviewed) but asked about first.
 function okToStart(n, meta) {
@@ -183,12 +190,13 @@ async function stepNas(app, box, meta) {
   const types = Object.entries(meta.requestTypes).map(([k, v]) => [k, v.name]);
   const used = (n) => n.usage.requests;
   const following = !!wiz?.followOf;
+  const otherPi = (n) => !samePerson(n.requester, wiz.followOf.base.pi);
   // NAS requests not used yet come first; those that already fund a request are folded away until wanted.
   const findText = (n) => [n.number, n.requester.last, n.requester.first, n.project, n.description, n.nasInfo?.supervisor].join(' ').toLowerCase();
   const card = (n) => `
       <div class="qitem${n.closed ? ' dim' : ''}" data-q="${esc(findText(n))}">
         <div><div class="nas"><a href="#/billing/nas/${n.id}" title="NAS budget">${esc(n.number)}</a></div><div class="muted small">${n.syncedOn ? 'Submitted' : 'Approved'} ${fmtDate(n.nasInfo?.submitted || n.submitted)}</div>${n.estimateId ? `<div class="small"><a href="#/estimates/${n.estimateId}">Estimate ${esc(n.estimateLabel)}</a></div>` : ''}</div>
-        <div><strong>${esc(n.requester.last)}${n.requester.first ? `, ${esc(n.requester.first)}` : ''}</strong><div class="desc">${esc(n.description)}</div>${nasFacts(n, meta)}
+        <div><strong>${esc(n.requester.last)}${n.requester.first ? `, ${esc(n.requester.first)}` : ''}</strong>${following && otherPi(n) ? ` <span class="badge warn" title="Any NAS request may pay for a follow-on">Not ${esc(wiz.followOf.base.piName)}'s</span>` : ''}<div class="desc">${esc(n.description)}</div>${nasFacts(n, meta)}
           ${used(n).length ? `<div class="small" style="margin-top:4px">${used(n).length === 1 ? 'Request' : `${used(n).length} requests`} made from it: ${used(n).map((r) => `<a class="idtxt" href="#/request/${r.id}">${esc(r.number)}</a>${r.estimatePhase ? ` <span class="muted">(${esc(r.estimatePhase)})</span>` : ''}`).join(', ')}
             <span class="muted">· ${money(n.usage.estimated)} estimated, ${money(n.usage.remaining)} left${n.usage.outside > 0 ? ' after NAS billing outside the LIMS' : ''}</span></div>` : ''}
           ${n.closed ? `<div class="small muted">Closed ${fmtDate(n.closedOn)} by ${esc(n.closedBy || '')}</div>` : ''}</div>
@@ -547,7 +555,7 @@ async function stepIhc(app, box, meta) {
     <p class="muted">${existing ? `Stains on the blocks the ${wiz.n} MHL numbers of ${esc(wiz.followOf.base.number)} already have (chosen on the previous step); the first slide from each block is estimated as a new section.`
       : molec ? 'Choose the antibodies, probes or panels for this request from the MHL IHC catalog, with what is done on each block.'
       : 'Optional. Add IHC or special stains on the blocks this request makes; leave it empty if none are needed. These slides are estimated as extra sections from the same blocks.'}
-      Each of the ${wiz.n} MHL numbers gets every stain chosen here; the IHC team can adjust it per block on the worksheet.</p>
+      Each of the ${wiz.n} MHL numbers gets every stain chosen here; the IHC team can leave MHL numbers out on the worksheet.</p>
     ${src ? `<div class="note info">${ihcUntouched() ? 'Filled in from' : `In place of the IHC order (${esc(orderLabel(src.order))}) on`} estimate ${esc(wiz.nas.estimateLabel || '')}${(wiz.nas.estimatePhases || []).length > 1 ? ` (phase “${esc(src.phase)}”)` : ''}.
       ${byType ? 'The estimate step starts from the usual lines for the request type, so these stains are added to them.' : 'On the estimate step these stains take the place of the lines the estimate priced for that order, so nothing is counted twice; change them here if the work has changed.'}
       ${ihcUntouched() ? '' : ' <button class="btn small quiet" type="button" id="irefill">Use the estimate\'s stains again</button>'}${src.order.blocks && src.order.blocks !== wiz.n ? ` The estimate priced them on ${src.order.blocks} blocks; this request stains one block per MHL number (${wiz.n}).` : ''}
@@ -700,11 +708,15 @@ async function stepEstimate(app, box, meta) {
     // Where the lines start from: a phase of the estimate behind the NAS request, the NAS request's scope (if the type and
     // number of MHL numbers match it), or the request type's usual lines.
     const phase = phases.length > 1 && wiz.phase !== '(type)' ? phases.find((p) => p.name === wiz.phase) || null : null;
-    const useScope = !phase && wiz.phase !== '(type)' && wiz.nas.scope?.length > 0 && (phases.length > 0 || (wiz.type === wiz.nas.type && wiz.n === wiz.nas.n));
+    // An estimate whose work was all off the price list has labor but no coded scope; it still starts from the estimate.
+    const useScope = !phase && wiz.phase !== '(type)' && (wiz.nas.scope?.length > 0 || wiz.nas.scopeLabor?.length > 0) && (phases.length > 0 || (wiz.type === wiz.nas.type && wiz.n === wiz.nas.n));
     wiz.fromScope = phase ? 'phase' : !!useScope;
-    const base = phase ? phase.scope.map(([section, code, units]) => ({ section, code, units }))
-      : useScope ? wiz.nas.scope.map(([section, code, units]) => ({ section, code, units }))
-      : meta.requestTypes[wiz.type].plan.map(([section, code, per]) => ({ section, code, units: per * wiz.n }));
+    // From an estimate, its work not on the price list comes as labor lines (HP009002) with what each was for.
+    const labor = (phase ? phase.labor : useScope ? wiz.nas.scopeLabor : null) || [];
+    const base = [...(phase ? phase.scope.map(([section, code, units]) => ({ section, code, units }))
+      : useScope ? (wiz.nas.scope || []).map(([section, code, units]) => ({ section, code, units }))
+      : meta.requestTypes[wiz.type].plan.map(([section, code, per]) => ({ section, code, units: per * wiz.n }))),
+      ...labor.map((l) => ({ section: l.section, code: l.code, units: l.units, note: l.note }))];
     // Stains chosen in the previous step. From an estimate, they take the place of the lines the estimate's "Add IHC and
     // stains" made (which step 3 started from), and every other estimate line stays. Otherwise, for an IHC request they
     // replace the suggested lines, and for other requests they are added.
@@ -737,9 +749,9 @@ async function stepEstimate(app, box, meta) {
     const groups = meta.sections.map((s) => [s.code, lines.filter((l) => l.section === s.code)]).filter(([, ls]) => ls.length);
     wiz.priced = ok; wiz.total = sum.total; wiz.problems = problems;
     box.innerHTML = `
-      ${phases.length > 1 || (wiz.nas.scope?.length && phases.length) ? `<div class="row" style="margin-bottom:8px"><label for="phasepick" class="small muted">Start from</label>
+      ${phases.length > 1 || ((wiz.nas.scope?.length || wiz.nas.scopeLabor?.length) && phases.length) ? `<div class="row" style="margin-bottom:8px"><label for="phasepick" class="small muted">Start from</label>
         <select id="phasepick" class="inp" style="width:auto">${options([...(phases.length > 1 ? phases.map((p) => [p.name, `Estimate ${wiz.nas.estimateLabel}: ${p.name}${others.some((r) => r.estimatePhase === p.name) ? ' (already used)' : ''}`]) : []),
-          ...(wiz.nas.scope?.length ? [['(scope)', phases.length > 1 ? `All phases of estimate ${wiz.nas.estimateLabel}` : `Estimate ${wiz.nas.estimateLabel}`]] : []), ['(type)', 'The usual lines for the request type']],
+          ...(wiz.nas.scope?.length || wiz.nas.scopeLabor?.length ? [['(scope)', phases.length > 1 ? `All phases of estimate ${wiz.nas.estimateLabel}` : `Estimate ${wiz.nas.estimateLabel}`]] : []), ['(type)', 'The usual lines for the request type']],
           wiz.fromScope === 'phase' ? wiz.phase : wiz.fromScope ? '(scope)' : '(type)')}</select></div>` : ''}
       <p class="muted">Suggested from ${wiz.fromScope === 'phase' ? `phase “${esc(wiz.phase)}” of estimate ${esc(wiz.nas.estimateLabel)}` : wiz.fromScope ? (wiz.nas.scopeFromEstimate ? `estimate ${esc(wiz.nas.estimateLabel)} (the scope of the NAS request)` : 'the scope in the NAS request') : 'the request type'}${ihcChosen(wiz.ihc) ? ', the stains chosen,' : ''} and ${wiz.n} MHL numbers, priced from the ${esc(pl.name)} list. Change units, remove lines or add codes. The total goes back to NAS as the initial cost estimate.</p>
       <div class="split wide-left">
@@ -748,7 +760,8 @@ async function stepEstimate(app, box, meta) {
             <thead><tr><th>Code</th><th>Description</th><th class="n">Units</th><th class="n">Price</th><th class="n">Amount</th><th><span hidden>Remove</span></th></tr></thead>
             <tbody>
             ${groups.map(([s, ls]) => `<tr class="sec"><td colspan="6">${esc(sectionName(meta, s))}</td></tr>` + ls.map((l) => `
-              <tr><td class="code">${esc(l.code)}</td><td>${esc(l.description)}</td>
+              <tr><td class="code">${esc(l.code)}</td><td>${esc(l.description)}${pl.items.find((x) => x.code === l.code)?.requiresDescription || l.note
+                  ? `<br><input class="inp" data-note="${l.i}" maxlength="200" value="${esc(l.note || '')}" placeholder="What it is for (work not on the price list)" aria-label="What ${esc(l.code)} is for">` : ''}</td>
                 <td class="n"><input class="units" id="u${l.i}" data-i="${l.i}" type="number" min="0.25" step="0.25" value="${l.units}" aria-label="Units for ${esc(l.code)}"></td>
                 <td class="n">${l.unitPrice == null ? '<span class="badge warn">not priced</span>' : money(l.unitPrice)}</td>
                 <td class="n">${l.amount == null ? '' : money(l.amount)}</td>
@@ -761,9 +774,9 @@ async function stepEstimate(app, box, meta) {
             <ul id="matches" hidden></ul>
           </div>
           ${problems.length ? `<p class="note">${problems.map(esc).join('<br>')}</p>` : ''}
-          ${(() => { const left = wiz.fromScope === 'phase' ? phases.find((p) => p.name === wiz.phase)?.leftOut || [] : wiz.nas.scopeLeftOut || []; return left.length ? `<p class="note">Estimate ${esc(wiz.nas.estimateLabel)} also had work that cannot be charged with a priced code, so it is not above: ${left.map(esc).join('; ')}. Add it with a code (for example labor, HP009002, or a custom stain, HP005007) if it is still wanted.</p>` : ''; })()}
+          ${(() => { const left = wiz.fromScope === 'phase' ? phases.find((p) => p.name === wiz.phase)?.leftOut || [] : wiz.nas.scopeLeftOut || []; return left.length ? `<p class="note">Estimate ${esc(wiz.nas.estimateLabel)} also had work that cannot be charged with a priced code, so it is not above: ${left.map(esc).join('; ')}. Add it as labor (HP009002, per quarter hour) with what it is for, if it is still wanted.</p>` : ''; })()}
           ${(() => { const opt = wiz.fromScope === 'phase' ? phases.find((p) => p.name === wiz.phase)?.optional || [] : wiz.fromScope ? wiz.nas.scopeOptional || [] : []; return opt.length ? `<p class="note info">Optional on estimate ${esc(wiz.nas.estimateLabel)}, so not included: ${opt.map(esc).join('; ')}. Add the code if the investigator wants it.</p>` : ''; })()}
-          ${wiz.replacedIhc ? `<p class="small muted">The estimate's IHC lines for ${esc(wiz.ihcSource?.order ? orderLabel(wiz.ihcSource.order) : 'the stains')} (${wiz.replacedIhc.map(([, code, units]) => `${esc(code)} × ${units}`).join(', ')}) ${ihcChosen(wiz.ihc) ? 'are replaced by the stains chosen on step 3' : 'are left out: no stains were chosen on step 3'}.${ihcChosen(wiz.ihc) && wiz.ihcSource?.order?.blocks && wiz.ihcSource.order.blocks !== wiz.n ? ` The estimate priced them on ${wiz.ihcSource.order.blocks} blocks; this request stains one block per MHL number (${wiz.n}), so they come to ${wiz.ihcSource.order.blocks < wiz.n ? 'more' : 'less'} than the estimate. Change the units here, or the blocks on the IHC worksheet, if not every MHL number is stained.` : ''}</p>` : ''}
+          ${wiz.replacedIhc ? `<p class="small muted">The estimate's IHC lines for ${esc(wiz.ihcSource?.order ? orderLabel(wiz.ihcSource.order) : 'the stains')} (${wiz.replacedIhc.map(([, code, units]) => `${esc(code)} × ${units}`).join(', ')}) ${ihcChosen(wiz.ihc) ? 'are replaced by the stains chosen on step 3' : 'are left out: no stains were chosen on step 3'}.${ihcChosen(wiz.ihc) && wiz.ihcSource?.order?.blocks && wiz.ihcSource.order.blocks !== wiz.n ? ` The estimate priced them on ${wiz.ihcSource.order.blocks} blocks; this request stains one block per MHL number (${wiz.n}), so they come to ${wiz.ihcSource.order.blocks < wiz.n ? 'more' : 'less'} than the estimate. Change the units here, or leave MHL numbers out on the IHC worksheet (which lowers the estimate), if not every MHL number is stained.` : ''}</p>` : ''}
           ${wiz.replacedLike ? `<p class="note">The estimate did not record which of its lines were for stains, so the stains chosen on step 3 take the place of what it has of the same codes (${wiz.replacedLike.map(([, code, units]) => `${esc(code)} × ${units}`).join(', ')}). Add back any that was for other work.</p>` : ''}
           ${wiz.keptOrders?.length ? `<p class="note info">Kept as the estimate priced them: ${wiz.keptOrders.map((c) => `the IHC order ${esc(orderLabel(c.order))}${phases.length > 1 ? ` (phase “${esc(c.phase)}”)` : ''}`).join('; ')}. A request sends one IHC order to the bench, chosen on step 3, so ${wiz.keptOrders.length === 1 ? 'this one is' : 'these are'} not on this request's IHC worksheet. To stain ${wiz.keptOrders.length === 1 ? 'it' : 'them'} too, remove ${wiz.keptOrders.length === 1 ? 'its' : 'their'} lines here and order ${wiz.keptOrders.length === 1 ? 'it' : 'them'} as another request from this NAS request (type IHC, starting from the usual lines for the type), so ${wiz.keptOrders.length === 1 ? 'it is' : 'they are'} counted once.</p>` : ''}
           ${wiz.stepNotice ? `<p class="note info">${esc(wiz.stepNotice)}</p>` : ''}
@@ -825,6 +838,11 @@ async function stepEstimate(app, box, meta) {
       draw(); $(`#u${inp.dataset.i}`)?.focus();
     }));
     $$('[data-rm]', box).forEach((b) => b.addEventListener('click', () => { wiz.lines.splice(Number(b.dataset.rm), 1); draw(); }));
+    // Labor and other "(DEFINE)" codes say what they are for; work not on the price list arrives this way from an estimate.
+    $$('[data-note]', box).forEach((inp) => inp.addEventListener('change', () => {
+      const i = Number(inp.dataset.note); const v = inp.value.trim();
+      wiz.lines[i].note = v; const p = wiz.priced.find((x) => x.i === i); if (p) p.note = v;   // the request is sent from wiz.priced
+    }));
     const add = $('#add'); const list = $('#matches');
     add.addEventListener('input', () => {
       const q = add.value.trim().toLowerCase();
@@ -859,7 +877,7 @@ async function stepReview(app, box, meta) {
         <h2>Ready to create</h2>
         <dl class="dl">
           <dt>Investigator</dt><dd>${esc(wiz.nas.requester.last)}${wiz.nas.requester.first ? `, ${esc(wiz.nas.requester.first)}` : ''}</dd>
-          <dt>NAS#</dt><dd>${esc(wiz.nas.number)}</dd>
+          <dt>NAS#</dt><dd>${esc(wiz.nas.number)}${fo && !samePerson(wiz.nas.requester, fo.base.pi) ? `<br><span class="badge warn">Not ${esc(fo.base.piName)}'s</span> <span class="small muted">${esc(fo.base.number)} is ${esc(fo.base.piName)}'s; this follow-on will be charged to ${esc(wiz.nas.requester.last)}'s NAS request and list ${esc(wiz.nas.requester.last)} as its investigator.</span>` : ''}</dd>
           <dt>Type</dt><dd>${esc(def.name)}${wiz.priority === 'S' ? ', STAT' : ''}</dd>
           ${fo ? `<dt>Follow-on to</dt><dd><a class="idtxt" href="#/request/${fo.base.id}">${esc(fo.base.number)}</a> ${esc(fo.base.typeName)}</dd>
           <dt>MHL numbers</dt><dd>${pickedPhls.length} of ${esc(fo.base.number)}'s ${fo.subjects.length}: <span class="code">${pickedPhls.map(esc).join(', ')}</span></dd>
@@ -876,7 +894,7 @@ async function stepReview(app, box, meta) {
         <p class="note info">Creating the follow-on puts the ${pickedPhls.length} MHL numbers on it, at Accessioning, with no new MHL numbers. Their necropsy, blocks, pathology case and details stay shared with ${esc(fo.base.number)}.</p>` : `
         <div class="checks" style="flex-direction:column;align-items:flex-start;gap:6px" id="rnmode">
           <label><input type="radio" name="rnmode" value="auto" ${wiz.numberMode !== 'manual' ? 'checked' : ''}> Next number: <strong class="code" id="rnnext">…</strong></label>
-          <label><input type="radio" name="rnmode" value="manual" ${wiz.numberMode === 'manual' ? 'checked' : ''}> Enter the number by hand, for example a request ID from PHL.exe (the old tracking system)</label>
+          <label><input type="radio" name="rnmode" value="manual" ${wiz.numberMode === 'manual' ? 'checked' : ''}> Enter the number by hand: only to carry over a request ID from PHL.exe (the old tracking system) while both are in use. After go-live, numbers are always automatic.</label>
         </div>
         <div class="field" style="max-width:280px;margin-top:6px"><label for="rnum" class="small">Request number</label><input id="rnum" maxlength="12" value="${esc(wiz.manualNumber || '')}" placeholder="e.g. 270333" style="text-transform:uppercase" ${wiz.numberMode === 'manual' ? '' : 'disabled'}></div>
         <p class="small" id="rncheck" aria-live="polite"></p>
@@ -893,10 +911,11 @@ async function stepReview(app, box, meta) {
   if (fo) {
     $('#create').addEventListener('click', (e) => act(e.currentTarget, async () => {
       const res = await api('POST', '/api/requests', { nasId: wiz.nas.id, type: wiz.type, followOf: fo.base.id, subjectIds: wiz.pick, priority: wiz.priority, areas: wiz.areas,
-        lines: wiz.priced.map((l) => ({ section: l.section, code: l.code, units: l.units })), ihc: ihcChosen(wiz.ihc) ? ihcPayload(wiz.ihc) : null,
+        lines: wiz.priced.map((l) => ({ section: l.section, code: l.code, units: l.units, ...(l.note ? { note: l.note } : {}) })), ihc: ihcChosen(wiz.ihc) ? ihcPayload(wiz.ihc) : null,
         tissueDisp: wiz.tissueDisp || '', estimatePhase: wiz.fromScope === 'phase' ? wiz.phase : '' });
       const nasId = wiz.nas.id;
       wiz = null;
+      if (res.warning) toast(res.warning, 'warn');
       location.hash = `#/new/created/${res.id}?nas=${nasId}`;
       return res;
     }, (res) => `Follow-on ${res.number} created`));
@@ -936,7 +955,7 @@ async function stepReview(app, box, meta) {
     const study = s.mode === 'existing' ? { mode: 'existing', studyId: Number(s.studyId) }
       : s.mode === 'new' ? { mode: 'new', zap: s.zap, title: s.title, acuc: s.acuc, necropsyProtocolId: s.necropsyProtocolId, trimProtocolId: s.trimProtocolId } : { mode: 'none' };
     const res = await api('POST', '/api/requests', { nasId: wiz.nas.id, type: wiz.type, n: wiz.n, species: wiz.species, priority: wiz.priority, fixative: wiz.fixative, areas: wiz.areas, study,
-      lines: wiz.priced.map((l) => ({ section: l.section, code: l.code, units: l.units })), ihc: ihcChosen(wiz.ihc) ? ihcPayload(wiz.ihc) : null,
+      lines: wiz.priced.map((l) => ({ section: l.section, code: l.code, units: l.units, ...(l.note ? { note: l.note } : {}) })), ihc: ihcChosen(wiz.ihc) ? ihcPayload(wiz.ihc) : null,
       requestNumber: wiz.numberMode === 'manual' ? wiz.manualNumber : '', tissueDisp: wiz.tissueDisp || '', estimatePhase: wiz.fromScope === 'phase' ? wiz.phase : '',
       animals: wiz.animals || null, animalFile: wiz.animals ? wiz.animalFile : '' });
     const nasId = wiz.nas.id;

@@ -24389,7 +24389,7 @@
  ],
  "pathologyCases": [
   {
-   "name": "Seed case 26000300",
+   "name": "Seed case 27000300",
    "case": {
     "tissues": [
      {
@@ -24410,7 +24410,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1140n30",
+        "id": "d1176n30",
         "term": "Carcinoma, bronchiolo-alveolar",
         "neoplasm": true,
         "modifier": "",
@@ -24420,11 +24420,11 @@
         "behavior": "Malignant",
         "origin": "Primary",
         "correlates": [
-         1178
+         1214
         ]
        },
        {
-        "id": "d1140n31",
+        "id": "d1176n31",
         "term": "Adenoma, bronchiolo-alveolar",
         "neoplasm": true,
         "modifier": "",
@@ -24436,7 +24436,7 @@
         "correlates": []
        },
        {
-        "id": "d1140n32",
+        "id": "d1176n32",
         "term": "Hyperplasia, bronchiolo-alveolar",
         "neoplasm": false,
         "modifier": "",
@@ -24548,7 +24548,7 @@
    },
    "grossFindings": [
     {
-     "id": 1178,
+     "id": 1214,
      "organ": "Lungs"
     }
    ],
@@ -24557,7 +24557,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000301",
+   "name": "Seed case 27000301",
    "case": {
     "tissues": [
      {
@@ -24578,7 +24578,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1142n30",
+        "id": "d1178n30",
         "term": "Adenoma, bronchiolo-alveolar",
         "neoplasm": true,
         "modifier": "",
@@ -24588,11 +24588,11 @@
         "behavior": "Benign",
         "origin": "Primary",
         "correlates": [
-         1184
+         1220
         ]
        },
        {
-        "id": "d1142n31",
+        "id": "d1178n31",
         "term": "Hyperplasia, bronchiolo-alveolar",
         "neoplasm": false,
         "modifier": "",
@@ -24604,7 +24604,7 @@
         "correlates": []
        },
        {
-        "id": "d1142n32",
+        "id": "d1178n32",
         "term": "Accumulation, alveolar macrophage",
         "neoplasm": false,
         "modifier": "",
@@ -24716,7 +24716,7 @@
    },
    "grossFindings": [
     {
-     "id": 1184,
+     "id": 1220,
      "organ": "Lungs"
     }
    ],
@@ -24725,7 +24725,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000302",
+   "name": "Seed case 27000302",
    "case": {
     "tissues": [
      {
@@ -24746,7 +24746,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1144n30",
+        "id": "d1180n30",
         "term": "Carcinoma, bronchiolo-alveolar",
         "neoplasm": true,
         "modifier": "",
@@ -24756,11 +24756,11 @@
         "behavior": "Malignant",
         "origin": "Primary",
         "correlates": [
-         1190
+         1226
         ]
        },
        {
-        "id": "d1144n31",
+        "id": "d1180n31",
         "term": "Hyperplasia, bronchiolo-alveolar",
         "neoplasm": false,
         "modifier": "",
@@ -24785,7 +24785,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1144n50",
+        "id": "d1180n50",
         "term": "Hematopoiesis, extramedullary",
         "neoplasm": false,
         "modifier": "",
@@ -24885,7 +24885,7 @@
    },
    "grossFindings": [
     {
-     "id": 1190,
+     "id": 1226,
      "organ": "Lungs"
     }
    ],
@@ -24894,7 +24894,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000303",
+   "name": "Seed case 27000303",
    "case": {
     "tissues": [
      {
@@ -24915,7 +24915,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1146n30",
+        "id": "d1182n30",
         "term": "Adenoma, bronchiolo-alveolar",
         "neoplasm": true,
         "modifier": "",
@@ -24925,7 +24925,7 @@
         "behavior": "Benign",
         "origin": "Primary",
         "correlates": [
-         1196
+         1232
         ]
        }
       ]
@@ -25029,7 +25029,7 @@
    },
    "grossFindings": [
     {
-     "id": 1196,
+     "id": 1232,
      "organ": "Lungs"
     }
    ],
@@ -25038,7 +25038,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000304",
+   "name": "Seed case 27000304",
    "case": {
     "tissues": [
      {
@@ -25059,7 +25059,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1148n30",
+        "id": "d1184n30",
         "term": "Adenoma, bronchiolo-alveolar",
         "neoplasm": true,
         "modifier": "",
@@ -25069,11 +25069,11 @@
         "behavior": "Benign",
         "origin": "Primary",
         "correlates": [
-         1202
+         1238
         ]
        },
        {
-        "id": "d1148n31",
+        "id": "d1184n31",
         "term": "Hyperplasia, bronchiolo-alveolar",
         "neoplasm": false,
         "modifier": "",
@@ -25104,7 +25104,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1148n60",
+        "id": "d1184n60",
         "term": "Hematopoiesis, extramedullary, increased",
         "neoplasm": false,
         "modifier": "",
@@ -25114,7 +25114,7 @@
         "behavior": "",
         "origin": "",
         "correlates": [
-         1203
+         1239
         ]
        }
       ]
@@ -25200,11 +25200,11 @@
    },
    "grossFindings": [
     {
-     "id": 1202,
+     "id": 1238,
      "organ": "Lungs"
     },
     {
-     "id": 1203,
+     "id": 1239,
      "organ": "Spleen"
     }
    ],
@@ -25213,7 +25213,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000305",
+   "name": "Seed case 27000305",
    "case": {
     "tissues": [
      {
@@ -25234,7 +25234,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1150n30",
+        "id": "d1186n30",
         "term": "Hyperplasia, bronchiolo-alveolar",
         "neoplasm": false,
         "modifier": "",
@@ -25244,11 +25244,11 @@
         "behavior": "",
         "origin": "",
         "correlates": [
-         1209
+         1245
         ]
        },
        {
-        "id": "d1150n31",
+        "id": "d1186n31",
         "term": "Adenoma, bronchiolo-alveolar",
         "neoplasm": true,
         "modifier": "",
@@ -25279,7 +25279,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1150n60",
+        "id": "d1186n60",
         "term": "Hematopoiesis, extramedullary, increased",
         "neoplasm": false,
         "modifier": "",
@@ -25289,7 +25289,7 @@
         "behavior": "",
         "origin": "",
         "correlates": [
-         1210
+         1246
         ]
        }
       ]
@@ -25375,11 +25375,11 @@
    },
    "grossFindings": [
     {
-     "id": 1209,
+     "id": 1245,
      "organ": "Lungs"
     },
     {
-     "id": 1210,
+     "id": 1246,
      "organ": "Spleen"
     }
    ],
@@ -25388,7 +25388,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000308",
+   "name": "Seed case 27000308",
    "case": {
     "tissues": [
      {
@@ -25409,7 +25409,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1156n30",
+        "id": "d1192n30",
         "term": "Adenoma, bronchiolo-alveolar",
         "neoplasm": true,
         "modifier": "",
@@ -25419,7 +25419,7 @@
         "behavior": "Benign",
         "origin": "Primary",
         "correlates": [
-         1229
+         1265
         ]
        }
       ]
@@ -25436,7 +25436,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1156n50",
+        "id": "d1192n50",
         "term": "Vacuolation, hepatocellular",
         "neoplasm": false,
         "modifier": "centrilobular",
@@ -25455,7 +25455,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1156n60",
+        "id": "d1192n60",
         "term": "Hematopoiesis, extramedullary, increased",
         "neoplasm": false,
         "modifier": "",
@@ -25549,7 +25549,7 @@
    },
    "grossFindings": [
     {
-     "id": 1229,
+     "id": 1265,
      "organ": "Lungs"
     }
    ],
@@ -25558,7 +25558,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000319",
+   "name": "Seed case 27000319",
    "case": {
     "tissues": [
      {
@@ -25573,7 +25573,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1479s20",
+        "id": "d1573s20",
         "term": "Nephropathy, chronic progressive",
         "neoplasm": false,
         "modifier": "",
@@ -25592,7 +25592,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1479s30",
+        "id": "d1573s30",
         "term": "Ulcer",
         "neoplasm": false,
         "modifier": "",
@@ -25604,7 +25604,7 @@
         "correlates": []
        },
        {
-        "id": "d1479s31",
+        "id": "d1573s31",
         "term": "Inflammation, chronic",
         "neoplasm": false,
         "modifier": "dermal",
@@ -25630,7 +25630,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000320",
+   "name": "Seed case 27000320",
    "case": {
     "tissues": [
      {
@@ -25639,7 +25639,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1481s10",
+        "id": "d1575s10",
         "term": "Adenoma, hepatocellular",
         "neoplasm": true,
         "modifier": "",
@@ -25651,7 +25651,7 @@
         "correlates": []
        },
        {
-        "id": "d1481s11",
+        "id": "d1575s11",
         "term": "Vacuolation, hepatocellular",
         "neoplasm": false,
         "modifier": "",
@@ -25689,7 +25689,7 @@
    "problems": []
   },
   {
-   "name": "Seed case 26000321",
+   "name": "Seed case 27000321",
    "case": {
     "tissues": [
      {
@@ -25865,7 +25865,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1140n30",
+        "id": "d1176n30",
         "term": "Carcinoma, bronchiolo-alveolar",
         "neoplasm": true,
         "modifier": "",
@@ -25877,7 +25877,7 @@
         "correlates": []
        },
        {
-        "id": "d1140n31",
+        "id": "d1176n31",
         "term": "Adenoma, bronchiolo-alveolar",
         "neoplasm": true,
         "modifier": "",
@@ -25889,7 +25889,7 @@
         "correlates": []
        },
        {
-        "id": "d1140n32",
+        "id": "d1176n32",
         "term": "Hyperplasia, bronchiolo-alveolar",
         "neoplasm": false,
         "modifier": "",
@@ -26001,7 +26001,7 @@
    },
    "grossFindings": [
     {
-     "id": 1178,
+     "id": 1214,
      "organ": "Lungs"
     }
    ],
@@ -26123,8 +26123,8 @@
    "name": "ZAP2215 by group",
    "cases": [
     {
-     "subjectId": 1140,
-     "phl": "26000300",
+     "subjectId": 1176,
+     "phl": "27000300",
      "label": "1",
      "groupKey": "G1",
      "sex": "F",
@@ -26148,7 +26148,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1140n30",
+          "id": "d1176n30",
           "term": "Carcinoma, bronchiolo-alveolar",
           "neoplasm": true,
           "modifier": "",
@@ -26158,11 +26158,11 @@
           "behavior": "Malignant",
           "origin": "Primary",
           "correlates": [
-           1178
+           1214
           ]
          },
          {
-          "id": "d1140n31",
+          "id": "d1176n31",
           "term": "Adenoma, bronchiolo-alveolar",
           "neoplasm": true,
           "modifier": "",
@@ -26174,7 +26174,7 @@
           "correlates": []
          },
          {
-          "id": "d1140n32",
+          "id": "d1176n32",
           "term": "Hyperplasia, bronchiolo-alveolar",
           "neoplasm": false,
           "modifier": "",
@@ -26286,8 +26286,8 @@
      }
     },
     {
-     "subjectId": 1142,
-     "phl": "26000301",
+     "subjectId": 1178,
+     "phl": "27000301",
      "label": "2",
      "groupKey": "G1",
      "sex": "F",
@@ -26311,7 +26311,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1142n30",
+          "id": "d1178n30",
           "term": "Adenoma, bronchiolo-alveolar",
           "neoplasm": true,
           "modifier": "",
@@ -26321,11 +26321,11 @@
           "behavior": "Benign",
           "origin": "Primary",
           "correlates": [
-           1184
+           1220
           ]
          },
          {
-          "id": "d1142n31",
+          "id": "d1178n31",
           "term": "Hyperplasia, bronchiolo-alveolar",
           "neoplasm": false,
           "modifier": "",
@@ -26337,7 +26337,7 @@
           "correlates": []
          },
          {
-          "id": "d1142n32",
+          "id": "d1178n32",
           "term": "Accumulation, alveolar macrophage",
           "neoplasm": false,
           "modifier": "",
@@ -26449,8 +26449,8 @@
      }
     },
     {
-     "subjectId": 1144,
-     "phl": "26000302",
+     "subjectId": 1180,
+     "phl": "27000302",
      "label": "3",
      "groupKey": "G1",
      "sex": "F",
@@ -26474,7 +26474,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1144n30",
+          "id": "d1180n30",
           "term": "Carcinoma, bronchiolo-alveolar",
           "neoplasm": true,
           "modifier": "",
@@ -26484,11 +26484,11 @@
           "behavior": "Malignant",
           "origin": "Primary",
           "correlates": [
-           1190
+           1226
           ]
          },
          {
-          "id": "d1144n31",
+          "id": "d1180n31",
           "term": "Hyperplasia, bronchiolo-alveolar",
           "neoplasm": false,
           "modifier": "",
@@ -26513,7 +26513,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1144n50",
+          "id": "d1180n50",
           "term": "Hematopoiesis, extramedullary",
           "neoplasm": false,
           "modifier": "",
@@ -26613,8 +26613,8 @@
      }
     },
     {
-     "subjectId": 1148,
-     "phl": "26000304",
+     "subjectId": 1184,
+     "phl": "27000304",
      "label": "5",
      "groupKey": "G2",
      "sex": "F",
@@ -26638,7 +26638,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1148n30",
+          "id": "d1184n30",
           "term": "Adenoma, bronchiolo-alveolar",
           "neoplasm": true,
           "modifier": "",
@@ -26648,11 +26648,11 @@
           "behavior": "Benign",
           "origin": "Primary",
           "correlates": [
-           1202
+           1238
           ]
          },
          {
-          "id": "d1148n31",
+          "id": "d1184n31",
           "term": "Hyperplasia, bronchiolo-alveolar",
           "neoplasm": false,
           "modifier": "",
@@ -26683,7 +26683,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1148n60",
+          "id": "d1184n60",
           "term": "Hematopoiesis, extramedullary, increased",
           "neoplasm": false,
           "modifier": "",
@@ -26693,7 +26693,7 @@
           "behavior": "",
           "origin": "",
           "correlates": [
-           1203
+           1239
           ]
          }
         ]
@@ -26779,8 +26779,8 @@
      }
     },
     {
-     "subjectId": 1150,
-     "phl": "26000305",
+     "subjectId": 1186,
+     "phl": "27000305",
      "label": "6",
      "groupKey": "G2",
      "sex": "F",
@@ -26804,7 +26804,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1150n30",
+          "id": "d1186n30",
           "term": "Hyperplasia, bronchiolo-alveolar",
           "neoplasm": false,
           "modifier": "",
@@ -26814,11 +26814,11 @@
           "behavior": "",
           "origin": "",
           "correlates": [
-           1209
+           1245
           ]
          },
          {
-          "id": "d1150n31",
+          "id": "d1186n31",
           "term": "Adenoma, bronchiolo-alveolar",
           "neoplasm": true,
           "modifier": "",
@@ -26849,7 +26849,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1150n60",
+          "id": "d1186n60",
           "term": "Hematopoiesis, extramedullary, increased",
           "neoplasm": false,
           "modifier": "",
@@ -26859,7 +26859,7 @@
           "behavior": "",
           "origin": "",
           "correlates": [
-           1210
+           1246
           ]
          }
         ]
@@ -26945,8 +26945,8 @@
      }
     },
     {
-     "subjectId": 1156,
-     "phl": "26000308",
+     "subjectId": 1192,
+     "phl": "27000308",
      "label": "9",
      "groupKey": "G3",
      "sex": "M",
@@ -26970,7 +26970,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1156n30",
+          "id": "d1192n30",
           "term": "Adenoma, bronchiolo-alveolar",
           "neoplasm": true,
           "modifier": "",
@@ -26980,7 +26980,7 @@
           "behavior": "Benign",
           "origin": "Primary",
           "correlates": [
-           1229
+           1265
           ]
          }
         ]
@@ -26997,7 +26997,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1156n50",
+          "id": "d1192n50",
           "term": "Vacuolation, hepatocellular",
           "neoplasm": false,
           "modifier": "centrilobular",
@@ -27016,7 +27016,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1156n60",
+          "id": "d1192n60",
           "term": "Hematopoiesis, extramedullary, increased",
           "neoplasm": false,
           "modifier": "",
@@ -27324,43 +27324,43 @@
    },
    "animals": [
     {
-     "id": 1140,
-     "phl": "26000300",
+     "id": 1176,
+     "phl": "27000300",
      "label": "1",
      "group": "G1",
      "sex": "F"
     },
     {
-     "id": 1142,
-     "phl": "26000301",
+     "id": 1178,
+     "phl": "27000301",
      "label": "2",
      "group": "G1",
      "sex": "F"
     },
     {
-     "id": 1144,
-     "phl": "26000302",
+     "id": 1180,
+     "phl": "27000302",
      "label": "3",
      "group": "G1",
      "sex": "F"
     },
     {
-     "id": 1148,
-     "phl": "26000304",
+     "id": 1184,
+     "phl": "27000304",
      "label": "5",
      "group": "G2",
      "sex": "F"
     },
     {
-     "id": 1150,
-     "phl": "26000305",
+     "id": 1186,
+     "phl": "27000305",
      "label": "6",
      "group": "G2",
      "sex": "F"
     },
     {
-     "id": 1156,
-     "phl": "26000308",
+     "id": 1192,
+     "phl": "27000308",
      "label": "9",
      "group": "G3",
      "sex": "M"
@@ -27370,57 +27370,57 @@
     {
      "organ": "Heart",
      "status": {
-      "1140": "-",
-      "1142": "-",
-      "1144": "-",
-      "1148": "-",
-      "1150": "-",
-      "1156": "-"
+      "1176": "-",
+      "1178": "-",
+      "1180": "-",
+      "1184": "-",
+      "1186": "-",
+      "1192": "-"
      },
      "diagnoses": []
     },
     {
      "organ": "Lungs",
      "status": {
-      "1140": "+",
-      "1142": "+",
-      "1144": "+",
-      "1148": "+",
-      "1150": "+",
-      "1156": "+"
+      "1176": "+",
+      "1178": "+",
+      "1180": "+",
+      "1184": "+",
+      "1186": "+",
+      "1192": "+"
      },
      "diagnoses": [
       {
        "term": "Carcinoma, bronchiolo-alveolar",
        "cells": {
-        "1140": "M",
-        "1144": "M"
+        "1176": "M",
+        "1180": "M"
        }
       },
       {
        "term": "Adenoma, bronchiolo-alveolar",
        "cells": {
-        "1140": "B",
-        "1142": "B",
-        "1148": "B",
-        "1150": "B",
-        "1156": "B"
+        "1176": "B",
+        "1178": "B",
+        "1184": "B",
+        "1186": "B",
+        "1192": "B"
        }
       },
       {
        "term": "Hyperplasia, bronchiolo-alveolar",
        "cells": {
-        "1140": "3",
-        "1142": "2",
-        "1144": "3",
-        "1148": "1",
-        "1150": "2"
+        "1176": "3",
+        "1178": "2",
+        "1180": "3",
+        "1184": "1",
+        "1186": "2"
        }
       },
       {
        "term": "Accumulation, alveolar macrophage",
        "cells": {
-        "1142": "1"
+        "1178": "1"
        }
       }
      ]
@@ -27428,24 +27428,24 @@
     {
      "organ": "Liver",
      "status": {
-      "1140": "-",
-      "1142": "-",
-      "1144": "+",
-      "1148": "-",
-      "1150": "-",
-      "1156": "+"
+      "1176": "-",
+      "1178": "-",
+      "1180": "+",
+      "1184": "-",
+      "1186": "-",
+      "1192": "+"
      },
      "diagnoses": [
       {
        "term": "Hematopoiesis, extramedullary",
        "cells": {
-        "1144": "1"
+        "1180": "1"
        }
       },
       {
        "term": "Vacuolation, hepatocellular",
        "cells": {
-        "1156": "2"
+        "1192": "2"
        }
       }
      ]
@@ -27453,20 +27453,20 @@
     {
      "organ": "Spleen",
      "status": {
-      "1140": "-",
-      "1142": "-",
-      "1144": "-",
-      "1148": "+",
-      "1150": "+",
-      "1156": "+"
+      "1176": "-",
+      "1178": "-",
+      "1180": "-",
+      "1184": "+",
+      "1186": "+",
+      "1192": "+"
      },
      "diagnoses": [
       {
        "term": "Hematopoiesis, extramedullary, increased",
        "cells": {
-        "1148": "3",
-        "1150": "2",
-        "1156": "2"
+        "1184": "3",
+        "1186": "2",
+        "1192": "2"
        }
       }
      ]
@@ -27493,8 +27493,8 @@
    "name": "Submitted slides, one group",
    "cases": [
     {
-     "subjectId": 1479,
-     "phl": "26000319",
+     "subjectId": 1573,
+     "phl": "27000319",
      "label": "1",
      "groupKey": "All",
      "sex": "",
@@ -27512,7 +27512,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1479s20",
+          "id": "d1573s20",
           "term": "Nephropathy, chronic progressive",
           "neoplasm": false,
           "modifier": "",
@@ -27531,7 +27531,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1479s30",
+          "id": "d1573s30",
           "term": "Ulcer",
           "neoplasm": false,
           "modifier": "",
@@ -27543,7 +27543,7 @@
           "correlates": []
          },
          {
-          "id": "d1479s31",
+          "id": "d1573s31",
           "term": "Inflammation, chronic",
           "neoplasm": false,
           "modifier": "dermal",
@@ -27565,8 +27565,8 @@
      }
     },
     {
-     "subjectId": 1481,
-     "phl": "26000320",
+     "subjectId": 1575,
+     "phl": "27000320",
      "label": "2",
      "groupKey": "All",
      "sex": "",
@@ -27578,7 +27578,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1481s10",
+          "id": "d1575s10",
           "term": "Adenoma, hepatocellular",
           "neoplasm": true,
           "modifier": "",
@@ -27590,7 +27590,7 @@
           "correlates": []
          },
          {
-          "id": "d1481s11",
+          "id": "d1575s11",
           "term": "Vacuolation, hepatocellular",
           "neoplasm": false,
           "modifier": "",
@@ -27713,15 +27713,15 @@
    },
    "animals": [
     {
-     "id": 1479,
-     "phl": "26000319",
+     "id": 1573,
+     "phl": "27000319",
      "label": "1",
      "group": "All",
      "sex": ""
     },
     {
-     "id": 1481,
-     "phl": "26000320",
+     "id": 1575,
+     "phl": "27000320",
      "label": "2",
      "group": "All",
      "sex": ""
@@ -27731,20 +27731,20 @@
     {
      "organ": "Liver",
      "status": {
-      "1479": "-",
-      "1481": "+"
+      "1573": "-",
+      "1575": "+"
      },
      "diagnoses": [
       {
        "term": "Adenoma, hepatocellular",
        "cells": {
-        "1481": "B"
+        "1575": "B"
        }
       },
       {
        "term": "Vacuolation, hepatocellular",
        "cells": {
-        "1481": "2"
+        "1575": "2"
        }
       }
      ]
@@ -27752,14 +27752,14 @@
     {
      "organ": "Kidneys",
      "status": {
-      "1479": "+",
-      "1481": "-"
+      "1573": "+",
+      "1575": "-"
      },
      "diagnoses": [
       {
        "term": "Nephropathy, chronic progressive",
        "cells": {
-        "1479": "1"
+        "1573": "1"
        }
       }
      ]
@@ -27767,20 +27767,20 @@
     {
      "organ": "Skin",
      "status": {
-      "1479": "+",
-      "1481": "-"
+      "1573": "+",
+      "1575": "-"
      },
      "diagnoses": [
       {
        "term": "Ulcer",
        "cells": {
-        "1479": "3"
+        "1573": "3"
        }
       },
       {
        "term": "Inflammation, chronic",
        "cells": {
-        "1479": "3"
+        "1573": "3"
        }
       }
      ]

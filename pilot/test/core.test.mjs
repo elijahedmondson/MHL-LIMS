@@ -131,9 +131,9 @@ test('charges: add, describe, edit, approve, void and adjust', () => {
   assert.match(err('POST', `/api/charges/${c.id}/approve`, {}), /Only pending/);
   assert.match(err('POST', `/api/requests/${r.id}/charges`, { section: 'NECRO', code: 'HP005003', units: 1 }), /not part of the NECRO section/);
 
-  const released = state.charges.find((x) => x.status === 'RELEASED' && x.units >= 12);
+  const released = state.charges.find((x) => x.status === 'RELEASED' && x.units >= 3);   // three blocks of one of Okafor's mice, charged as it moved on from Trim
   assert.match(err('POST', `/api/charges/${released.id}/void`, {}), /Released charges cannot be voided/);
-  const adj = ok('POST', `/api/charges/${released.id}/adjust`, { unitsDelta: -2, reason: 'Two animals not necropsied' }).charge;
+  const adj = ok('POST', `/api/charges/${released.id}/adjust`, { unitsDelta: -2, reason: 'Two blocks not made' }).charge;
   assert.equal(adj.sourceType, 'ADJUSTMENT');
   assert.equal(adj.amount, -2 * released.unitPrice);
   assert.match(err('POST', `/api/charges/${released.id}/adjust`, { unitsDelta: -(released.units - 1), reason: 'too much' }), /reverse more units/);
@@ -225,6 +225,7 @@ test('groups and subjects can be edited with validation', () => {
   assert.match(err('PUT', `/api/studies/${study.id}/groups`, { groups: [{ code: 'C' }] }), /still has animals/);
   ok('PUT', `/api/studies/${study.id}/groups`, { groups: [...study.groups, { code: 'X', name: 'Extra', sex: 'F' }] });
   const subj = state.subjects.find((s) => s.studyId === study.id);
+  if (state.necropsies[subj.id]) ok('PUT', '/api/settings', { role: 'LAB_MANAGER' });   // after necropsy starts, only the lab manager or a pathologist (question 58)
   ok('PATCH', `/api/subjects/${subj.id}`, { groupCode: 'X' });
   assert.equal(subj.groupCode, 'X');
   assert.equal(subj.sex, 'M', 'a sex already recorded is kept (it decides the necropsy organ list)');

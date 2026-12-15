@@ -21,6 +21,7 @@ import { renderEstimates, renderEstimate, renderEstimatePrint, renderEstimateEma
 import { renderPathWorklist, renderPathCase, renderPathGroups } from './views/pathviews.js';
 import { renderCalendar } from './views/calendarviews.js';
 import { renderReport, renderReportSet } from './views/reports.js';
+import { renderLabReports } from './views/labreportviews.js';
 import { renderProtocols, renderProtocol } from './views/protocolviews.js';
 import { renderTerminology } from './views/terms.js';
 import { renderBloodwork, renderBloodResult, renderCytology, renderBloodReport, renderCapture } from './views/bloodviews.js';
@@ -63,7 +64,9 @@ async function route() {
     if (parts[0] === 'bloodwork') { setTab('bloodwork'); return await renderBloodwork(app, parts[1] || 'review'); }
     if (parts[0] === 'report' && parts[2] === 'bloodwork') { setTab('bloodwork'); return await renderBloodReport(app, Number(parts[1])); }
     if (parts[0] === 'report') { setTab(parts[2] === 'necropsy' ? 'necropsy' : 'pathology'); return await renderReport(app, Number(parts[1]), parts[2] === 'necropsy' ? 'necropsy' : 'pathology'); }
-    if (parts[0] === 'reports') { setTab('pathology'); return await renderReportSet(app, parts[1] === 'study' ? 'study' : 'request', Number(parts[2]), parts[3] === 'necropsy' ? 'necropsy' : 'pathology'); }
+    // #/reports/request/:id/... and #/reports/study/:id/... are the printable report sets; #/reports itself is the Reports tab.
+    if (parts[0] === 'reports' && (parts[1] === 'request' || parts[1] === 'study')) { setTab('pathology'); return await renderReportSet(app, parts[1], Number(parts[2]), parts[3] === 'necropsy' ? 'necropsy' : 'pathology'); }
+    if (parts[0] === 'reports') { setTab('reports'); return await renderLabReports(app, parts[1] || 'staff', params); }
     // Molecular (formerly IHC); #/ihc/... addresses still work.
     if (parts[0] === 'molecular' || parts[0] === 'ihc') {
       setTab('molecular');

@@ -19,10 +19,10 @@ const lims = path.resolve(here, '..');
 // In dependency order is not required (modules load on first use), but the app module must come last.
 const FILES = [
   path.join(lims, 'tools', 'rules-reference', 'rules.mjs'),
-  ...['stats', 'defs', 'ihc', 'pathology', 'necrules', 'terminology', 'protocols', 'bloodwork', 'sheets', 'dilution', 'wsi', 'estimates', 'estimatemail', 'xenium', 'animallist', 'xlsxwrite', 'outside', 'calendar', 'antibodystock', 'nasimport', 'pdfwrite', 'protocolpdf', 'core', 'seed'].map((m) => path.join(here, 'core', `${m}.mjs`)),
+  ...['stats', 'defs', 'ihc', 'pathology', 'necrules', 'terminology', 'protocols', 'bloodwork', 'sheets', 'dilution', 'wsi', 'estimates', 'estimatemail', 'xenium', 'animallist', 'xlsxwrite', 'outside', 'calendar', 'antibodystock', 'nasimport', 'workcharges', 'labreports', 'pdfwrite', 'protocolpdf', 'core', 'seed'].map((m) => path.join(here, 'core', `${m}.mjs`)),
   path.join(here, 'web', 'ui.js'),
   ...['lookup', 'request', 'intake', 'necropsy', 'studies', 'billing', 'labels', 'settings', 'assays', 'ihcviews', 'pathviews', 'reports',
-    'protocolviews', 'terms', 'bloodviews', 'calculator', 'wsiviews', 'tracking', 'estimateviews', 'xeniumviews', 'charts', 'studyreports', 'outsideviews', 'calendarviews', 'multiplex', 'nasviews'].map((m) => path.join(here, 'web', 'views', `${m}.js`)),
+    'protocolviews', 'terms', 'bloodviews', 'calculator', 'wsiviews', 'tracking', 'estimateviews', 'xeniumviews', 'charts', 'studyreports', 'outsideviews', 'calendarviews', 'multiplex', 'nasviews', 'labreportviews'].map((m) => path.join(here, 'web', 'views', `${m}.js`)),
   path.join(here, 'web', 'app.js'),
 ];
 

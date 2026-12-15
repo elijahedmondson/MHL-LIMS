@@ -147,10 +147,11 @@ async function prefill(params) {
     calc.slides.source = `${assay.name} (#${assay.id})`;
   } else {
     const d = await api('GET', `/api/requests/${Number(params.get('request'))}/ihc`);
-    const slides = d.blocks.length + 1;   // one slide per block plus a control slide
+    const stained = d.blocks.filter((b) => !b.leftOut).length;   // blocks left out on the worksheet get no slides
+    const slides = stained + 1;   // one slide per block plus a control slide
     calc.slides.rows = d.stains.flatMap((s) => (s.protocol ? rowFromAssay(s.protocol, slides)
       : [{ name: `${s.newAntibody.name} (new antibody)`, assayId: null, group: '', first: true, catalog: 'to optimize', dilution: '', stock: '', stocku: 'mg/mL', slides, perSlide: DEFAULT_PER_SLIDE_UL }]));
-    calc.slides.source = `${d.request.number} (${d.web.number}): ${d.blocks.length} blocks plus one control slide per stain`;
+    calc.slides.source = `${d.request.number} (${d.web.number}): ${stained} blocks${stained < d.blocks.length ? ` (${d.blocks.length - stained} left out)` : ''} plus one control slide per stain`;
   }
 }
 

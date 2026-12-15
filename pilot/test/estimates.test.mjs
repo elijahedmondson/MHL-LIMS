@@ -181,7 +181,10 @@ test('an accepted estimate links to a NAS request, whose scope New request then 
   assert.deepEqual(res.scope, [['TRIM_EMBED', 'HP003003', 12], ['STAIN', 'HP005003', 12]]);
   const nas = t.state.nas.find((n) => n.id === abernathy.id);
   assert.equal(nas.estimateLabel, est(t, id).number);
-  assert.deepEqual(nas.scopeLeftOut, ['Oil Red O on frozen sections (12 x $18.50)']);
+  // Work not on the price list comes to New request as labor, HP009002, with what it was (the lab, December 2026):
+  // 12 x $18.50 = $222.00 is about 9 quarter hours at $24.95.
+  assert.deepEqual(nas.scopeLeftOut, []);
+  assert.deepEqual(nas.scopeLabor, [{ section: 'STAIN', code: 'HP009002', units: 9, note: `Oil Red O on frozen sections (estimate ${est(t, id).number}: 12 x $18.50)` }]);
   assert.match(t.fails('POST', `/api/estimates/${id}/nas`, { nasId: abernathy.id }), /already linked/);
   const d = t.call('GET', `/api/estimates/${id}`);
   assert.equal(d.nas.number, abernathy.number);
@@ -296,13 +299,14 @@ test('a NAS request made from an estimate records what its scope leaves out, and
   const a = make();
   const ra = t.call('POST', `/api/estimates/${a}/nas`, { create: true, type: 'TRM-HSTAIN', n: 12, phases: [0] });
   const na = t.state.nas.find((n) => n.id === ra.nasId);
-  assert.deepEqual([na.scopeFromEstimate, na.scopeLeftOut], [true, ['Oil Red O on frozen sections (12 x $18.50)']]);
+  assert.deepEqual([na.scopeFromEstimate, na.scopeLeftOut, na.scopeLabor.map((l) => [l.code, l.units])], [true, [], [['HP009002', 9]]]);
   const b = make();
   assert.match(t.fails('POST', `/api/estimates/${b}/nas`, { create: true, type: 'TRM-HSTAIN', n: 2, phases: [1] }), /come to \$0\.00.*enter the amount NAS authorized/);
   const rb = t.call('POST', `/api/estimates/${b}/nas`, { create: true, type: 'TRM-HSTAIN', n: 2, phases: [1], authorized: 500 });
   const nb = t.state.nas.find((n) => n.id === rb.nasId);
   assert.deepEqual([nb.scope, nb.scopeFromEstimate], [null, false], 'only a line not on the list: no scope at all');
   assert.deepEqual(nb.scopeLeftOut, ['Xenium run (2 x price to be confirmed)'], 'but New request is still told about it');
+  assert.deepEqual(nb.scopeLabor, [], 'with no price it cannot become labor');
   // A code with no list price is priced by hand on the estimate but cannot be charged as it is, so it is left out too.
   const c = make();
   const rc = t.call('POST', `/api/estimates/${c}/nas`, { create: true, type: 'NEC-PATH', n: 3, phases: [2] });

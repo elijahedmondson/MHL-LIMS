@@ -1,10 +1,12 @@
 // Request page. Every request has the same tabs in the same order: Overview (journey, MHL numbers, moves), Labels,
 // Estimate, Necropsy, Bloodwork, Pathology, Slide images, Charges and History; a tab that does not apply says so. An IHC
 // order's bench worksheet is under Molecular.
-import { $, $$, api, esc, money, fmtDate, fmtDateTime, getMeta, getPriceList, areaName, sectionName, statusBadge, act, pageTop, options, code128Svg, subjectLabel, animalDetails } from '../ui.js';
+import { $, $$, api, esc, money, fmtDate, fmtDateTime, getMeta, getPriceList, areaName, sectionName, statusBadge, act, toast, pageTop, options, code128Svg, subjectLabel, animalDetails } from '../ui.js';
 import { amount } from '../lib/rules.mjs';
 import { pathologySummaryHtml, wireSummary, casesTable } from './reports.js';
 import { requestImagesHtml } from './wsiviews.js';
+import * as ANIMALS from '../lib/animallist.mjs';
+import { readSheets } from '../lib/sheets.mjs';
 
 const chargeFilter = {};
 const R_sum = (xs) => Math.round(xs.reduce((a, x) => a + x, 0) * 100) / 100;
@@ -115,6 +117,8 @@ function meter(f) {
 function overviewTab(box, d, meta, reload) {
   const r = d.request;
   const hasNecro = r.areas.includes('NECRO');
+  // An animal list that arrives after the request was made updates its MHL numbers until necropsy starts (open question 58).
+  const canList = !r.followOf && r.status !== 'Cancelled' && d.subjects.length > 0 && !d.ihcOrder;
   const necDone = d.subjects.filter((s) => s.necropsy === 'APPROVED').length;
   const allComplete = d.subjects.every((s) => meta.terminalAreas.includes(s.area));
   const groups = d.subjects.some((s) => s.groupCode);
@@ -141,10 +145,13 @@ function overviewTab(box, d, meta, reload) {
             <dt>ACUC protocol</dt><dd>${esc(d.study.acuc || 'Not recorded')}</dd>` : ''}
           ${hasNecro ? `<dt>Necropsy</dt><dd>${necDone} of ${d.subjects.length} approved <a href="#/necropsy">Open necropsy worklist</a></dd>` : ''}
           <dt>Description</dt><dd>${esc(r.description || '')}</dd>
+          <dt>Assigned to</dt><dd><span class="row" style="gap:6px"><input id="assignto" class="inp" style="width:6em" list="assignstaff" maxlength="4" value="${esc(r.assignedTo || '')}" aria-label="Team member assigned (initials)" placeholder="Initials"><datalist id="assignstaff">${(d.staff || []).map((x) => `<option value="${esc(x)}">`).join('')}</datalist><button class="btn small quiet" type="button" id="doassign">Save</button></span><span class="src">the contact on the tracking sheet</span></dd>
           ${r.tissueDisp ? `<dt>Tissue disposition</dt><dd>${esc(r.tissueDisp)}</dd>` : ''}
           ${r.numberEnteredByHand ? `<dt>Request number</dt><dd>${esc(r.number)} <span class="muted small">entered by hand at intake</span></dd>` : ''}
-          ${r.animalList ? `<dt>Animal list</dt><dd>${r.animalList.animals} animals${r.animalList.fileName ? ` from ${esc(r.animalList.fileName)}` : ''} <span class="muted small">read by ${esc(r.animalList.by)}, ${fmtDateTime(r.animalList.at)}</span></dd>` : ''}
+          ${r.animalList || canList ? `<dt>Animal list</dt><dd>${r.animalList ? `${r.animalList.animals} animals${r.animalList.fileName ? ` from ${esc(r.animalList.fileName)}` : ''} <span class="muted small">read by ${esc(r.animalList.by)}, ${fmtDateTime(r.animalList.at)}</span>` : '<span class="muted">None yet</span>'}
+            ${canList ? `<br><label class="btn small quiet" style="margin-top:4px">${r.animalList ? 'Read a new animal list' : 'Read the animal list'}<input type="file" id="alupd" accept=".xlsx,.xls,.csv,.txt" hidden></label>` : ''}</dd>` : ''}
         </dl>
+        <div id="alupdbox"></div>
         ${followOnPanel(d)}
         ${r.status === 'Open' ? `<div class="actions"><button class="btn quiet" id="complete" type="button" ${allComplete ? '' : 'disabled title="Every MHL number must reach Complete first"'}>Complete request</button>
           ${r.areas.includes('PATHO') ? '' : '<button class="btn quiet" id="addpath" type="button" title="Adds the Pathology work area so a pathologist can read and report these samples">Add pathology review</button>'}</div>` : ''}
@@ -157,6 +164,7 @@ function overviewTab(box, d, meta, reload) {
           <button class="btn small" type="button" id="move">Move</button>
           <span class="small muted" id="selcount">0 selected</span>
         </div>
+        ${r.status === 'Open' && r.chargeType === 'C' && r.areas.some((a) => ['TRIMM', 'EMBED', 'MICRO', 'STAIN'].includes(a)) ? '<p class="small muted" style="margin:0 0 8px">Moving MHL numbers on from Trim, Embed, Microtomy or Stain charges that work, once per MHL number: its share of the estimate\'s lines for the section.</p>' : ''}
         <table class="t" id="subjects">
           <thead><tr><th><input type="checkbox" id="all" aria-label="Select all"></th><th>MHL#</th><th>${d.study ? 'Animal' : d.ihcOrder ? 'Sample' : 'ID'}</th>${groups ? '<th>Group</th>' : ''}<th>Where</th><th>Since</th>${hasNecro ? '<th>Necropsy</th>' : ''}${r.areas.includes('PATHO') ? '<th>Pathology</th>' : ''}</tr></thead>
           <tbody>${d.subjects.map((s) => `
@@ -176,13 +184,49 @@ function overviewTab(box, d, meta, reload) {
   const count = () => { $('#selcount').textContent = `${sel().length} selected`; };
   $$('.sel', box).forEach((c) => c.addEventListener('change', count));
   $('#all').addEventListener('change', (e) => { $$('.sel', box).forEach((c) => { c.checked = e.target.checked; }); count(); });
-  $('#move').addEventListener('click', (e) => act(e.currentTarget, async () => {
-    const res = await api('POST', `/api/requests/${r.id}/move`, { to: $('#to').value, subjectIds: sel() });
-    await reload();
-    return res;
-  }, (res) => `${res.moved} moved to ${areaName(meta, $('#to')?.value) || 'the new area'}`));
+  $('#move').addEventListener('click', (e) => {
+    const to = $('#to').value;
+    act(e.currentTarget, async () => {
+      const res = await api('POST', `/api/requests/${r.id}/move`, { to, subjectIds: sel() });
+      await reload();
+      // Moving on from Trim, Embed, Microtomy or Stain charges that work (core/workcharges.mjs); say what was charged or skipped.
+      for (const msg of res.work?.skipped || []) toast(msg, 'warn');
+      return res;
+    }, (res) => `${res.moved} moved to ${areaName(meta, to) || 'the new area'}${workMessage(res.work)}`);
+  });
   $('#complete')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/requests/${r.id}/complete`, {}); await reload(); }, 'Request completed'));
   $('#addpath')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/requests/${r.id}/add-pathology`, {}); location.hash = `#/request/${r.id}/pathology`; }, 'Pathology review added'));
+  $('#alupd')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    const out = $('#alupdbox');
+    if (!f) return;
+    try {
+      if (f.size > 10 * 1024 * 1024) throw new Error('That file is larger than 10 MB; an animal list should be much smaller.');
+      const { sheets } = await readSheets(new Uint8Array(await f.arrayBuffer()), f.name, { fillMerged: true });
+      const pick = ANIMALS.sheetCandidates(sheets)[0] || { sheet: sheets[0], header: null };
+      const p = ANIMALS.parseAnimalList(pick.sheet.grid, { header: pick.header, phi: ANIMALS.phiSpecies(r.species), study: !!d.study, today: meta.today, necropsy: hasNecro, date1904: !!pick.sheet.date1904 });
+      const n = d.subjects.length;
+      const started = d.subjects.filter((s) => s.necropsy);
+      const special = ['LAB_MANAGER', 'PATHOLOGIST'].includes(meta.settings.role);
+      const problems = [...p.problems, ...(p.animals.length && p.animals.length !== n ? [`The list has ${p.animals.length} animals and this request has ${n} MHL numbers. They are matched in order, so the counts must agree.`] : [])];
+      out.innerHTML = `<div class="panel section" style="padding:10px 12px">
+        <p style="margin:0 0 6px"><strong>${esc(f.name)}</strong>: ${p.animals.length} animal${p.animals.length === 1 ? '' : 's'}, matched to the MHL numbers in order (${esc(d.subjects[0].phl)} gets the first).</p>
+        ${problems.length ? `<div class="note"><strong>Put these right in the spreadsheet and read it again:</strong><ul class="assume" style="color:inherit">${problems.slice(0, 10).map((x) => `<li>${esc(x)}</li>`).join('')}${problems.length > 10 ? `<li>and ${problems.length - 10} more</li>` : ''}</ul></div>` : ''}
+        ${p.warnings.length ? `<ul class="assume">${p.warnings.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+        <p class="small muted" style="margin:0 0 6px">Updates ${ANIMALS.COLUMNS.filter((c) => p.columns.includes(c.key)).map((c) => esc(c.title)).join(', ')}; what the list has no column for stays as it is.</p>
+        ${started.length ? `<p class="small note">Necropsy has started on ${started.map((s) => esc(s.phl)).join(', ')}. ${special ? `As ${esc(meta.roles[meta.settings.role].toLowerCase())}, the list updates ${started.length === 1 ? 'it' : 'them'} too.` : `${started.length === 1 ? 'It keeps its' : 'They keep their'} details; only the lab manager or a pathologist may change them.`}</p>` : ''}
+        <div class="actions"><button class="btn" type="button" id="alapply" ${problems.length || !p.animals.length ? 'disabled' : ''}>Update ${special ? n : n - started.length} MHL numbers from this list</button><button class="btn quiet" type="button" id="alcancel">Cancel</button></div></div>`;
+      $('#alcancel').addEventListener('click', () => { out.innerHTML = ''; });
+      $('#alapply')?.addEventListener('click', (ev) => act(ev.currentTarget, async () => {
+        const res = await api('PUT', `/api/requests/${r.id}/animal-list`, { animals: ANIMALS.forRequest(p.animals), animalFile: f.name, columns: p.columns });
+        if (res.warning) toast(res.warning, 'warn');
+        await reload();
+        return res;
+      }, (res) => `${res.changed} MHL numbers updated from ${f.name}`));
+    } catch (err) { toast(err.message, 'error'); }
+  });
+  $('#doassign')?.addEventListener('click', (e) => act(e.currentTarget, async () => { const to = $('#assignto').value.trim().toUpperCase(); await api('PUT', `/api/requests/${r.id}/assign`, { to }); await reload(); return to; }, (to) => (to ? `Assigned to ${to}` : 'Unassigned')));
   $('#dolink')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/requests/${r.id}/nas`, { nasId: Number($('#linknas').value) }); await reload(); }, 'NAS request linked'));
 }
 
@@ -198,6 +242,24 @@ function followOnPanel(d) {
           <dt>Follow-ons</dt><dd>${list.length ? list.map((x) => `${x.id === d.request.id ? `<strong class="idtxt">${esc(x.number)}</strong>` : `<a class="idtxt" href="#/request/${x.id}">${esc(x.number)}</a>`} <span class="muted small">${esc(x.type)}, ${x.subjects} MHL number${x.subjects === 1 ? '' : 's'}, ${esc(x.status)}</span>`).join('<br>') : 'None yet'}</dd></dl>` : ''}
         ${f.canFollowOn ? `<div class="actions" style="margin-top:8px"><a class="btn quiet" id="followon" href="#/new?followon=${d.request.id}">Make follow-on request ${esc(f.next)}</a></div>`
           : '<p class="small muted">No follow-on can be made from this request.</p>'}`;
+}
+
+// What a move charged, for its message: "; 12 charges made: HP004001 x 36 ($487.80)".
+function workMessage(w) {
+  if (!w?.charges) return '';
+  return `; ${w.charges} charge${w.charges === 1 ? '' : 's'} made for the work: ${w.byCode.map((c) => `${c.code} × ${c.units}`).join(', ')} (${money(w.amount)}), pending billing QC`;
+}
+
+// Where a charge came from, beside its description.
+function chargeSource(c, meta) {
+  if (c.sourceType === 'ADJUSTMENT') return '<span class="src">adjustment</span>';
+  if (c.workSection) return `<span class="src" title="Made when the MHL number moved on from ${esc(areaName(meta, c.workArea))}">auto: ${esc(areaName(meta, c.workArea))} done</span>`;
+  if (c.necropsySubjectId) return '<span class="src">from necropsy</span>';
+  if (c.pathologySubjectId) return '<span class="src">from pathology sign-out</span>';
+  if (c.bloodworkResultId) return '<span class="src">from bloodwork</span>';
+  if (c.sourceType === 'IHC_REAGENT') return '<span class="src">IHC reagent at cost</span>';
+  if (c.sourceType === 'EVENT') return '<span class="src">from the work</span>';
+  return '';
 }
 
 async function chargesTab(box, d, meta, reload) {
@@ -222,7 +284,7 @@ async function chargesTab(box, d, meta, reload) {
               <td class="code">${esc(c.code)}</td>
               <td>${esc(c.codeDescription)}${c.note ? `<br><span class="muted">${esc(c.note)}</span>` : ''}
                 ${c.phl ? `<br><span class="small muted">${esc(c.phl)}</span>` : ''}
-                ${c.sourceType === 'EVENT' ? '<span class="src">from necropsy</span>' : ''}${c.sourceType === 'ADJUSTMENT' ? '<span class="src">adjustment</span>' : ''}
+                ${chargeSource(c, meta)}
                 ${c.status === 'VOID' && c.voidReason ? `<br><span class="small muted keep">Void: ${esc(c.voidReason)}</span>` : ''}</td>
               <td class="n">${c.units}</td>
               <td class="n">${money(c.amount)}</td>
@@ -243,7 +305,7 @@ async function chargesTab(box, d, meta, reload) {
         <h2>Charges</h2>
         ${d.charges.length ? `<div class="filters" role="group" aria-label="Show charges">${FILTERS.map(([k, label]) => `<button type="button" data-filter="${k}" aria-pressed="${k === filter}">${label} (${countOf(k)})</button>`).join('')}</div>
         <div id="chargelist"></div>`
-        : '<p class="empty">No charges yet. Add one below, or approve a necropsy to create its charges.</p>'}
+        : '<p class="empty">No charges yet. Charges are made as the work is recorded (a necropsy approved, MHL numbers moved on from Trim, Embed, Microtomy or Stain, a pathology report signed out); add any others below.</p>'}
         ${pending.length ? `<div class="actions"><button class="btn" id="approve-all" type="button">Approve all ${pending.length} pending</button></div>` : ''}
 
         <h2 class="section">Add a charge</h2>
@@ -299,6 +361,7 @@ async function chargesTab(box, d, meta, reload) {
     act(e.submitter, async () => {
       const res = await api('POST', `/api/requests/${r.id}/charges`, { section: $('#sec').value, code: codeSel.value, units: Number($('#units').value), date: $('#date').value, subjectId: $('#subj').value ? Number($('#subj').value) : null, note: $('#note').value });
       await reload();
+      if (res.warning) toast(res.warning, 'warn');
       return res;
     }, (res) => `Added ${res.charge.code}, ${money(res.charge.amount)}`);
   });
@@ -345,7 +408,7 @@ function estimateTab(box, d, meta) {
         <p class="muted">Planned units entered at intake, priced from the ${esc(meta.priceList.name)} list on ${fmtDate(r.received)}. This is the "planned" side of the billing worksheet.</p>
         <table class="t"><thead><tr><th>Code</th><th>Description</th><th class="n">Units</th><th class="n">Price</th><th class="n">Amount</th></tr></thead>
           <tbody>${[...bySection].map(([s, lines]) => `<tr class="sec"><td colspan="5">${esc(sectionName(meta, s))}</td></tr>` + lines.map((l) => `
-            <tr><td class="code">${esc(l.code)}</td><td>${esc(l.description)}</td><td class="n">${l.units}</td><td class="n">${money(l.unitPrice)}</td><td class="n">${money(l.amount)}</td></tr>`).join('')).join('')}
+            <tr><td class="code">${esc(l.code)}</td><td>${esc(l.description)}${l.note ? `<br><span class="small muted">${esc(l.note)}</span>` : ''}</td><td class="n">${l.units}</td><td class="n">${money(l.unitPrice)}</td><td class="n">${money(l.amount)}</td></tr>`).join('')).join('')}
             <tr class="total"><td colspan="4">Estimate</td><td class="n">${money(r.estimateTotal)}</td></tr>
           </tbody></table>
       </div>

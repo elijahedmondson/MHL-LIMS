@@ -1,7 +1,7 @@
 // Molecular (formerly the IHC tab): IHC requests, assigned and worked with their bench worksheet; Xenium runs
 // (xeniumviews.js); the assay catalog (assays.js) and the dilution calculator (calculator.js). Every IHC request is
 // ordered with a new request (New request > Stains, IHC and RNAscope); the investigator web form was taken out in version 10.
-import { $, $$, api, esc, money, fmtDate, fmtDateTime, getMeta, sectionName, act, pageTop, options, kindBadge } from '../ui.js';
+import { $, $$, api, esc, money, fmtDate, fmtDateTime, getMeta, sectionName, act, toast, pageTop, options, kindBadge } from '../ui.js';
 import { multiplexBuilder } from './multiplex.js';
 import { fmtPerUl } from '../lib/antibodystock.mjs';
 
@@ -276,7 +276,7 @@ export function requestSummary(meta, w, { stains = w.stains, matches = [], linkA
 
 const factsHtml = (w) => `<div class="facts">
       <span><b>${esc(w.requester.last)}${w.requester.first ? `, ${esc(w.requester.first)}` : ''}</b></span>
-      <span>${w.source === 'NEW_REQUEST' ? 'Ordered' : 'Sent from the old web form'} <b>${fmtDate(w.submittedOn)}</b></span><span>${w.samples.length} block${w.samples.length === 1 ? '' : 's'}</span>
+      <span>${w.source === 'NEW_REQUEST' ? 'Ordered' : 'Sent from the old web form'} <b>${fmtDate(w.submittedOn)}</b></span><span>${w.samples.length} block${w.samples.length === 1 ? '' : 's'}${w.samples.some((x) => x.leftOut) ? ` (${w.samples.filter((x) => x.leftOut).length} left out)` : ''}</span>
       <span>${w.stains.length} stain${w.stains.length === 1 ? '' : 's'}</span>
     </div>`;
 const historyHtml = (d) => `<h2 class="section">History</h2>
@@ -339,7 +339,7 @@ function reagentPanel(box, d, reload) {
   const chargedFor = (key) => R.charged.filter((c) => c.key === key && c.status !== 'VOID');
   if (!R.uses.length) { box.innerHTML = '<p class="small muted">No catalog antibodies on this request (RNAscope probes and new antibodies are not priced from the price sheets).</p>'; return; }
   box.innerHTML = `
-    <p class="small muted" style="max-width:900px">Worked out at ${R.perSlideUl} µL a slide and one slide per block (${w.samples.length}), from each catalog dilution, at the cost per µL on the antibody price sheet. ${R.atCost ? 'The estimate includes this as ' + esc(R.code) + '.' : 'This request was ordered without antibodies at cost, so the estimate does not include them; charges can still be added here.'} Correct the µL to what the bench used, then add the charges.</p>
+    <p class="small muted" style="max-width:900px">Worked out at ${R.perSlideUl} µL a slide and one slide per block stained (${w.samples.filter((x) => !x.leftOut).length}), from each catalog dilution, at the cost per µL on the antibody price sheet. ${R.atCost ? 'The estimate includes this as ' + esc(R.code) + '.' : 'This request was ordered without antibodies at cost, so the estimate does not include them; charges can still be added here.'} Correct the µL to what the bench used, then add the charges.</p>
     <div class="scroll-x"><table class="t"><thead><tr><th>Antibody</th><th>Kept at</th><th class="n">µL a slide</th><th class="n">µL used</th><th class="n">Cost per µL</th><th class="n">Charge</th><th>Charged so far</th></tr></thead><tbody>
       ${R.uses.map((u) => `<tr>
         <td><strong>${esc(u.name)}</strong>${u.stain !== u.name ? `<br><span class="small muted">in ${esc(u.stain)}</span>` : ''}<br><span class="small muted">${esc([u.manufacturer, u.catalog].filter(Boolean).join(' '))}</span></td>
@@ -372,6 +372,9 @@ function reagentPanel(box, d, reload) {
 export async function ihcWorksheetTab(box, requestId) {
   const d = await api('GET', `/api/requests/${requestId}/ihc`);
   const w = d.web;
+  // Leaving MHL numbers out (open question 34): while the request is open and the work is not done.
+  const editable = w.requestOpen && w.workStatus !== 'Done';
+  const left = d.blocks.filter((b) => b.leftOut).length;
   const slides = [w.he.on && `H&E x${w.he.perBlock}`, w.unstained.on && `Unstained x${w.unstained.perBlock}`, ...d.stains.map((s) => (s.protocol ? s.protocol.name : s.newAntibody.name))].filter(Boolean);
   box.innerHTML = `
     <div class="row noprint"><p class="muted" style="margin:0">Protocols as they were in the catalog when each stain was ordered (${esc(w.number)}, ${fmtDate(w.submittedOn)}).</p><span class="spacer"></span>
@@ -387,9 +390,21 @@ export async function ihcWorksheetTab(box, requestId) {
       <h3 class="section">Stains</h3>
       <div class="panel" style="padding:6px 10px"><table class="t">${STAIN_HEAD}<tbody>${stainRows(d.stains)}</tbody></table></div>
       <h3 class="section">Blocks and slides</h3>
-      <table class="t"><thead><tr><th>MHL#</th><th>Organ or tissue</th><th>Block</th>${slides.map((s) => `<th>${esc(s)}</th>`).join('')}</tr></thead>
-        <tbody>${d.blocks.map((b) => `<tr><td class="code">${esc(b.phl)}</td><td>${esc(b.tissue)}</td><td>${b.source ? `<a href="#/request/${b.source.requestId}">${esc(b.source.phl)}</a> <span class="muted small">from ${esc(b.source.requestNumber)}</span>` : esc(b.blockNo)}</td>${slides.map(() => '<td class="tick"><span class="box" aria-hidden="true"></span></td>').join('')}</tr>`).join('')}</tbody></table>
+      ${editable ? '<p class="small muted noprint" style="max-width:820px">Every MHL number gets the same stains. Untick <b>Stain</b> to leave an MHL number out; its slides come off the request\'s estimate, and the change is kept in the history.</p>' : ''}
+      <table class="t"><thead><tr>${editable ? '<th class="noprint">Stain</th>' : ''}<th>MHL#</th><th>Organ or tissue</th><th>Block</th>${slides.map((s) => `<th>${esc(s)}</th>`).join('')}</tr></thead>
+        <tbody>${d.blocks.map((b) => `<tr${b.leftOut ? ' class="leftout"' : ''}>${editable ? `<td class="noprint mid"><input type="checkbox" class="stainblk" value="${b.index}" ${b.leftOut ? '' : 'checked'} aria-label="Stain ${esc(b.phl)}"></td>` : ''}<td class="code">${esc(b.phl)}</td><td>${esc(b.tissue)}</td><td>${b.source ? `<a href="#/request/${b.source.requestId}">${esc(b.source.phl)}</a> <span class="muted small">from ${esc(b.source.requestNumber)}</span>` : esc(b.blockNo)}</td>${b.leftOut ? `<td colspan="${slides.length || 1}" class="muted small">Left out: not stained</td>` : slides.map(() => '<td class="tick"><span class="box" aria-hidden="true"></span></td>').join('')}</tr>`).join('')}</tbody></table>
+      ${editable ? `<div class="row noprint" style="margin-top:8px"><input id="lo-reason" class="inp" style="max-width:360px" maxlength="300" placeholder="Reason (optional), e.g. no tumor in this block" aria-label="Reason for leaving MHL numbers out"><button class="btn small" type="button" id="lo-save">Save stained MHL numbers</button><span class="small muted">${left ? `${left} of ${d.blocks.length} left out` : ''}</span></div>` : left ? `<p class="small muted">${left} of ${d.blocks.length} MHL numbers left out.</p>` : ''}
       <p class="small muted">Tick each slide when it is cut and stained. In production each slide gets its own barcode and is scanned at every step.</p>
     </div>`;
+  $('#lo-save')?.addEventListener('click', (e) => {
+    const leftOut = $$('.stainblk', box).filter((c) => !c.checked).map((c) => Number(c.value));
+    act(e.currentTarget, async () => {
+      const res = await api('PUT', `/api/ihc/requests/${w.id}/left-out`, { leftOut, reason: $('#lo-reason').value });
+      if (res.warning) toast(res.warning, 'warn');
+      // The whole page: the reagent counts and the header's block count change too.
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+      return res;
+    }, (res) => `${res.change}${res.estimateAfter != null && res.estimateAfter !== res.estimateBefore ? `. Estimate ${money(res.estimateBefore)} → ${money(res.estimateAfter)}` : ''}`);
+  });
   $('#print').addEventListener('click', () => window.print());
 }

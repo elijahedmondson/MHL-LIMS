@@ -36,10 +36,12 @@ export async function renderSettings(app) {
     <div class="split section">
       <div>
         <h2>You</h2>
-        <form class="form" id="me" style="grid-template-columns: 1fr auto; max-width: 420px; align-items: end">
+        <form class="form" id="me" style="grid-template-columns: 1fr 1fr auto; max-width: 420px; align-items: end">
           <div class="field"><label for="ini">Your initials</label><input id="ini" maxlength="4" value="${esc(meta.settings.initials)}" style="text-transform:uppercase"></div>
+          <div class="field"><label for="role">Your role</label><select id="role" class="inp">${Object.entries(meta.roles || {}).map(([k, v]) => `<option value="${k}" ${(meta.settings.role || 'STAFF') === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
           <button class="btn" type="submit">Save</button>
         </form>
+        <p class="small muted" style="max-width:420px">Once an animal's necropsy has started, only the lab manager or a pathologist may change its details. The pilot has no sign-on, so it takes your word for your role; the LIMS will take it from your account.</p>
 
         <h2 class="section">Pricing in the pilot</h2>
         <p>The pilot charges everything at the ${esc(meta.priceList.name)} prices from the billing worksheet (${meta.priceList.codes} codes) for any date on or after:</p>
@@ -73,7 +75,7 @@ export async function renderSettings(app) {
   pageTop(app);
   $('#me').addEventListener('submit', (e) => {
     e.preventDefault();
-    act(e.submitter, async () => { await api('PUT', '/api/settings', { initials: $('#ini').value }); await getMeta(true); await refreshWho(); }, 'Initials saved');
+    act(e.submitter, async () => { await api('PUT', '/api/settings', { initials: $('#ini').value, role: $('#role').value }); await getMeta(true); await refreshWho(); }, 'Saved');
   });
   $('#pricing').addEventListener('submit', (e) => {
     e.preventDefault();

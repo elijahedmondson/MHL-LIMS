@@ -232,6 +232,7 @@ pre.code { background: var(--hema); color: #EDEAFB; padding: 14px 16px; border-r
 #toasts { position: fixed; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 8px; z-index: 50; max-width: 420px; }
 .toast { background: var(--hema); color: #fff; padding: 10px 14px; border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.18); font-size: 14px; transition: opacity .5s; }
 .toast.error { background: var(--bad); }
+.toast.warn { background: var(--amber); }
 .toast.out { opacity: 0; }
 dialog { border: 0; border-radius: 12px; padding: 22px 24px; max-width: 460px; box-shadow: 0 20px 60px rgba(0,0,0,.25); color: var(--hema); }
 dialog::backdrop { background: rgba(43,35,80,.35); }
@@ -389,16 +390,17 @@ tr.flag td { background: #FFF7E8; }
 .ts-prio { margin-left: auto; font: 700 11pt Arial, sans-serif; }
 .ts-pg { font-size: 8pt; color: #555; }
 .ts-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.ts-table th, .ts-table td { border: 1px solid #666; padding: 0 2px; height: 0.25in; font-size: 8pt; overflow: hidden; }
+.ts-table th, .ts-table td { border: 1px solid #666; padding: 0 2px; height: 0.19in; font-size: 8pt; overflow: hidden; }
 .ts-table th { height: auto; font: 700 8pt/1.15 Arial, sans-serif; text-align: center; vertical-align: bottom; padding: 2px 1px; }
-.ts-table .ts-phl { width: 1in; text-align: left; vertical-align: top; }
+.ts-table .ts-phl { width: 1.05in; text-align: left; vertical-align: top; }
 .ts-table .ts-date { width: 0.36in; text-align: center; }
 .ts-table .ts-area { text-align: center; }
 .ts-table .ts-lbl { width: 0.42in; font-size: 7pt; color: #333; border-left: 2px solid #000; }
 .ts-table tbody.ts-row { border-top: 2px solid #000; }
-.ts-phlbox { display: flex; flex-direction: column; justify-content: space-between; height: 0.7in; padding: 2px 0; }
-.ts-phlbox b { font-size: 10pt; }
-.ts-phlbox span { font-size: 8pt; }
+.ts-phlbox { display: flex; flex-direction: column; justify-content: space-between; height: 0.55in; padding: 1px 0; overflow: hidden; }
+.ts-phlbox b { font-size: 9pt; line-height: 1.1; }
+.ts-phlbox span { font-size: 7pt; line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ts-phlbar svg { width: 0.95in; height: 0.2in; display: block; }
 .ts-off { background: #e6e6e6; }
 .ts-foot { margin-top: auto; font-size: 7pt; color: #555; text-align: right; padding-top: 4px; }
 @page tracking { size: letter landscape; margin: 0.35in; }
@@ -512,3 +514,31 @@ button.cal-line:hover { background: var(--hema-wash); }
 #serialpill.busy { background: var(--amber-wash); color: var(--amber); }
 #serialpill.lost { background: var(--eosin-wash); color: var(--eosin-deep); }
 @media print { #serialpill { display: none; } }
+
+/* Reports tab (staff productivity, services by investigator) */
+.report-period { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: end; }
+.report-period .field { min-width: 150px; }
+.report-period input[disabled] { background: var(--glass); color: var(--muted); }
+.kpis { display: flex; flex-wrap: wrap; gap: 10px 28px; margin: 6px 0 18px; }
+.kpis div { font-size: 13px; color: var(--muted); max-width: 170px; }
+.kpis b { display: block; font: 600 24px/1.2 var(--id); color: var(--hema); }
+.rep-matrix td.n, .rep-inv td.n { line-height: 1.25; }
+.rep-matrix th, .rep-inv th { white-space: normal; vertical-align: bottom; }
+details.person { border: 1px solid var(--line); border-radius: 8px; background: var(--paper); padding: 8px 14px; margin: 8px 0; max-width: 980px; }
+details.person summary { cursor: pointer; }
+details.person[open] summary { margin-bottom: 8px; }
+/* the person or investigator column stays in view while the wide table scrolls sideways */
+.rep-matrix > * > tr > :first-child, .rep-inv > thead > tr > th:first-child, .rep-inv > tbody > tr:not(.inv-detail) > td:first-child { position: sticky; left: 0; background: var(--glass); z-index: 1; }
+.rep-inv > tbody > tr:not(.inv-detail) > td:first-child { min-width: 200px; }
+.t tr.inv-detail > td { background: #ECEEF3; padding: 12px 0 16px; }
+.inv-split { gap: 24px; position: sticky; left: 0; width: min(1180px, calc(100vw - 100px)); padding: 0 14px; }
+@media print {
+  .scroll-x { overflow: visible; }
+  .rep-matrix, .rep-inv { font-size: 11px; }
+  details.person { border: 0; padding: 0; break-inside: avoid; }
+  details.person:not([open]) { display: none; }
+  .inv-split { position: static; width: auto; }
+  .rep-matrix > * > tr > :first-child, .rep-inv > thead > tr > th:first-child, .rep-inv > tbody > tr:not(.inv-detail) > td:first-child { position: static; }
+  .kpis b { font-size: 18px; }
+}
+tr.leftout td { color: var(--muted, #777); background: #f4f4f4; }

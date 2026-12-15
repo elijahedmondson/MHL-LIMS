@@ -24,7 +24,7 @@ export const FREEZES = ['', 'Snap freeze (LN2)', 'OCT block', 'Dry ice', 'RNAlat
 export const DEFAULT_TUBES = { cbc: 'EDTA (purple top)', chemistry: 'Heparin (green top)' };
 export const COLLECTIONS = [
   { key: 'cbc', label: 'CBC', group: 'blood', tube: 'cbcTube' },
-  { key: 'chemistry', label: 'Chemistry', group: 'blood', tube: 'chemistryTube' },
+  { key: 'chemistry', label: 'Plasma chemistry', group: 'blood', tube: 'chemistryTube' },   // heparin gives plasma (the lab, December 2026)
   { key: 'otherBlood', label: 'Other bloodwork', group: 'blood', tube: 'otherBloodTube', test: 'otherBloodTest' },
   { key: 'tailSnip', label: 'Tail snip (for genotyping)', group: 'other' },
   { key: 'cytology', label: 'Cytology', group: 'other' },

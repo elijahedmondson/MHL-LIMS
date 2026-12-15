@@ -93,6 +93,7 @@ function draw(app, d, meta, pl) {
       <button class="btn small quiet" type="button" id="next" ${d.nextId ? '' : 'disabled'}>Next animal</button>
     </div>
     ${s.notes ? `<p class="note info" style="margin-top:6px">From the investigator's animal list: ${esc(s.notes)}</p>` : ''}
+    ${s.necropsyDate || s.tissues ? `<p class="note info small">${s.necropsyDate ? `<strong>Requested necropsy date:</strong> ${fmtDate(s.necropsyDate)}. ` : ''}${s.tissues ? `<strong>Tissues asked for</strong> (instead of the protocol's): ${esc(s.tissues)}` : ''}</p>` : ''}
     <p class="muted small">${esc(d.request.piName)}. Necropsy protocol: <a href="#/protocol/necropsy/${d.protocol.necropsyId}">${esc(d.protocol.name)}</a>${d.protocol.trimId ? `; trim protocol: <a href="#/protocol/trim/${d.protocol.trimId}">${esc(d.protocol.trimName)}</a>` : ''}.${d.study ? '' : ' This request has no study, so the standard protocol is used.'}</p>
     ${d.protocol.instructions ? `<p class="note info small">${esc(d.protocol.instructions)}</p>` : ''}
     ${collectionsText(d.protocol.collections) ? `<p class="note info small"><strong>Also collect:</strong> ${esc(collectionsText(d.protocol.collections))}</p>` : ''}

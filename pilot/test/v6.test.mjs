@@ -155,7 +155,10 @@ test('the tracking sheet can show who finished each work area, from the recorded
   let sheet = t.call('GET', `/api/requests/${res.id}/tracking-sheet`);
   assert.equal(sheet.header.number, '270333');
   assert.equal(sheet.header.tissueDisp, 'RTRN');
-  assert.equal(sheet.header.contact, 'TT');
+  assert.equal(sheet.header.contact, '', 'the contact is the team member assigned, and nobody is yet (question 43)');
+  t.call('PUT', `/api/requests/${res.id}/assign`, { to: 'kd' });
+  sheet = t.call('GET', `/api/requests/${res.id}/tracking-sheet`);
+  assert.equal(sheet.header.contact, 'KD');
   assert.ok(sheet.groups.flatMap((g) => g.rows).every((r) => Object.keys(r.done).length === 0), 'a new request has nothing done');
   const ids = t.raw.subjects.filter((s) => s.requestId === res.id).map((s) => s.id);
   t.call('POST', `/api/requests/${res.id}/move`, { to: 'TRIMM', subjectIds: ids });

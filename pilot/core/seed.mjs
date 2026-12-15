@@ -62,6 +62,10 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
   const subjectsOf = (requestId) => state.subjects.filter((s) => s.requestId === requestId).sort((a, b) => a.phl.localeCompare(b.phl));
   const moveAll = (requestId, to, pick = (list) => list) => call('POST', `/api/requests/${requestId}/move`, { to, subjectIds: pick(subjectsOf(requestId)).map((s) => s.id) });
   const charge = (requestId, section, code, units, note) => call('POST', `/api/requests/${requestId}/charges`, { section, code, units, note, date: clock.day }).charge;
+  // Trim/embed, microtomy and staining are charged as the MHL numbers move on from those areas (core/workcharges.mjs):
+  // billing QC approves those charges like any other.
+  const approveWork = (requestId, section) => state.charges.filter((c) => c.requestId === requestId && c.workSection === section && c.status === 'PENDING')
+    .forEach((c) => call('POST', `/api/charges/${c.id}/approve`, {}));
   const nas = (who, number, extra) => call('POST', '/api/nas', { ...PEOPLE[who], number, ...extra }).nas;
   const ids = {};
 
@@ -69,9 +73,9 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
   on(-58, 'BA'); ids.nasNak = nas('nakamura', 'CS900389', { project: '25X0011873.04', authorized: 900, type: 'TRM-HSTAIN', n: 20, species: 'MOUSE', description: 'Histology on 20 fixed tissues from a dosing study.' }).id;
   on(-55, 'KT'); ids.nak = call('POST', '/api/requests', { nasId: ids.nasNak, type: 'TRM-HSTAIN', n: 20, species: 'MOUSE', lines: lines([['TRIM_EMBED', 'HP003003', 20], ['MICROTOMY', 'HP004001', 20], ['STAIN', 'HP005003', 20]]) }).id;
   on(-53, 'KT'); moveAll(ids.nak, 'TRIMM');
-  on(-52, 'KT'); moveAll(ids.nak, 'EMBED'); charge(ids.nak, 'TRIM_EMBED', 'HP003003', 20);
-  on(-47, 'JM'); moveAll(ids.nak, 'MICRO'); charge(ids.nak, 'MICROTOMY', 'HP004001', 20);
-  on(-41, 'JM'); moveAll(ids.nak, 'STAIN'); charge(ids.nak, 'STAIN', 'HP005003', 20);
+  on(-52, 'KT'); moveAll(ids.nak, 'EMBED');   // moving on from Trim charges the blocks (HP003003)
+  on(-47, 'JM'); moveAll(ids.nak, 'MICRO');
+  on(-41, 'JM'); moveAll(ids.nak, 'STAIN');   // from Microtomy: the sections (HP004001)
 
   // ---- Okafor: necropsy study ZAP2215 ----
   on(-38, 'BA'); ids.nasOka = nas('okafor', 'CS900412', { project: '25X0012345.01', authorized: 4200, type: 'NEC-PATH', n: 12, species: 'MOUSE', description: 'Necropsy, histology and pathology for 12 KrasG12D; Trp53fl/fl mice, three tissues per animal.' }).id;
@@ -170,7 +174,7 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
     call('POST', `/api/bloodwork/cytology/${bm}/sign`, {});
   }
 
-  on(-33, 'JM'); moveAll(ids.nak, 'QC-PA');
+  on(-33, 'JM'); moveAll(ids.nak, 'QC-PA');   // from Stain: the H&E slides (HP005003)
   on(-32, 'JM'); call('POST', `/api/requests/${ids.nak}/complete`, {});
   on(-30, 'BA'); call('POST', `/api/nas/${ids.nasNak}/close`, {});   // the work is done: no more requests from this NAS request
   on(-28, 'KT'); moveAll(ids.oka, 'EMBED');
@@ -189,32 +193,29 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
   call('POST', `/api/requests/${ids.nak}/review`, { outcome: 'OK' });
   call('POST', '/api/billing/batches', { lab: 'HP', start: addDays(today, -60), end: addDays(today, -21) });
 
-  on(-19, 'JM'); moveAll(ids.lin, 'MICRO'); ids.linCut = charge(ids.lin, 'MICROTOMY', 'HP004001', 8).id;
-  on(-18, 'KT'); ids.okaBlocks = charge(ids.oka, 'TRIM_EMBED', 'HP003003', 36).id;
+  on(-19, 'JM'); moveAll(ids.lin, 'MICRO');
 
   // ---- Petrakis: Xenium on organoid lines ----
   on(-17, 'BA'); ids.nasPet = nas('petrakis', 'CS900441', { project: '25X0020011.01', authorized: 2400, type: 'XENIUM', n: 3, species: 'ORGANOID', description: 'Xenium 5K panel on three colon organoid lines, with H&E and 40x scans. The Xenium run itself has no code on the CY2027 list.' }).id;
   on(-14, 'JM');
   ids.pet = call('POST', '/api/requests', { nasId: ids.nasPet, type: 'XENIUM', n: 3, species: 'ORGANOID', lines: lines([['MICROTOMY', 'HP004001', 3], ['STAIN', 'HP005003', 3], ['IMAGE', 'HP001007', 3]]) }).id;
   subjectsOf(ids.pet).forEach((s, i) => call('PATCH', `/api/subjects/${s.id}`, { label: `ORG-${i + 1} (passage P${8 + i})` }));
-  ids.okaCut = charge(ids.oka, 'MICROTOMY', 'HP004001', 36).id;
 
   on(-12, 'JM');
   moveAll(ids.oka, 'STAIN'); moveAll(ids.lin, 'STAIN'); moveAll(ids.pet, 'MICRO');
-  charge(ids.lin, 'STAIN', 'HP009002', 6, 'Opal panel optimization');
-  ids.petCut = charge(ids.pet, 'MICROTOMY', 'HP004001', 3).id;
-  on(-11, 'JM'); moveAll(ids.pet, 'STAIN'); ids.petHE = charge(ids.pet, 'STAIN', 'HP005003', 3).id;
+  charge(ids.lin, 'STAIN', 'HP009002', 6, 'Opal panel optimization');   // labor is never charged automatically
+  on(-11, 'JM'); moveAll(ids.pet, 'STAIN');
 
   on(-10, 'BA');
-  for (const id of [ids.okaBlocks, ids.okaCut, ids.linCut, ids.petCut, ids.petHE]) call('POST', `/api/charges/${id}/approve`, {});
-  on(-10, 'JM'); charge(ids.oka, 'STAIN', 'HP005003', 36); charge(ids.pet, 'IMAGE', 'HP001007', 3);
+  for (const id of [ids.oka, ids.lin, ids.pet]) approveWork(id, 'MICROTOMY');
+  on(-10, 'JM'); charge(ids.pet, 'IMAGE', 'HP001007', 3);
 
   // ---- Haddad and Rivera: pathology review and scanning ----
   on(-9, 'BA'); ids.nasHad = nas('haddad', 'CS900446', { project: '25X0016402.01', authorized: 600, type: 'PATH-ONLY', n: 6, species: 'MOUSE', description: 'Pathology review of 18 submitted slides from 6 animals.' }).id;
   on(-9, 'JM'); charge(ids.oka, 'STAIN', 'HP005017', 6, 'Masson trichrome, lungs');
   on(-7, 'BA'); ids.nasRiv = nas('rivera', 'CS900452', { project: '25X0019930.01', authorized: 650, type: 'IMAGE-WSI', n: 2, species: 'OTHER', description: 'Whole-slide scanning of 40 slides at 40x, in two boxes.' }).id;
   on(-7, 'JM'); ids.had = call('POST', '/api/requests', { nasId: ids.nasHad, type: 'PATH-ONLY', n: 6, species: 'MOUSE', lines: lines([['PATH', 'PA001002', 18]]) }).id;
-  on(-6, 'JM'); moveAll(ids.had, 'PATHO'); charge(ids.lin, 'STAIN', 'HP006014', 8);
+  on(-6, 'JM'); moveAll(ids.had, 'PATHO');
   on(-6, 'BA'); nas('abernathy', 'CS900471', { project: '25X0021004.01', authorized: 5000, type: 'NEC-PATH', n: 16, species: 'MOUSE', description: 'Necropsy, histology and pathology for a 16-mouse neuroblastoma PDX efficacy study, three tissues per animal.' });
   on(-5, 'JM');
   ids.riv = call('POST', '/api/requests', { nasId: ids.nasRiv, type: 'IMAGE-WSI', n: 2, species: 'OTHER', lines: lines([['IMAGE', 'HP001007', 40]]) }).id;
@@ -379,9 +380,10 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
       svs('17244503.svs', -3, '14:17', { barcode: labelOf(nth(307), '2', 'Lung') })] });
     call('POST', '/api/wsi/import', { source: 'folder', label: 'Aperio GT 450 output folder',
       files: [1, 2, 3].map((n) => svs(`${nth(325)}-S0${n}.svs`, -3, `15:0${n * 2}`, { gt: true, barcode: `${nth(325)}-S0${n}` })).concat([svs('Slide_0017.svs', -3, '15:09', { gt: true })]) });
-    // Nothing is charged by importing: scan charges are entered on the request like any other charge (these requests
-    // were charged their scans in one line each, as PHL.exe staff do), and each request's Slide images tab shows its
-    // images by scan code beside those charges.
+    // Importing makes no scan charges: those are entered on the request like any other charge (these requests were
+    // charged their scans in one line each, as PHL.exe staff do), and each request's Slide images tab shows its images
+    // by scan code beside them. (An import that moves an MHL number on to Scan charges the area it leaves, Stain as a
+    // rule, but not areas it skipped; these MHL numbers were already at Scan.)
     on(-1, 'JM');
     const opal = [['DAPI', ''], ['Opal 480', 'CD8'], ['Opal 520', 'PD-L1'], ['Opal 570', 'CD68'], ['Opal 620', 'FoxP3'], ['Opal 690', 'PanCK'], ['Opal 780', 'Ki-67']];
     call('POST', '/api/wsi/import', { source: 'folder', label: 'PhenoImager HT output folder', files: [{

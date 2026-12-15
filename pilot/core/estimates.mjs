@@ -158,11 +158,37 @@ export function optionalOf(est, phaseIndexes = null) {
 }
 
 // Lines of the chosen phases that the scope cannot carry: not on the price list, or a code with no list price (optional
-// lines are listed separately by optionalOf).
-export function leftOutOfScope(est, phaseIndexes = null) {
+// lines are listed separately by optionalOf). With skipPriced, only those that laborLinesOf cannot turn into labor.
+export function leftOutOfScope(est, phaseIndexes = null, { skipPriced = false } = {}) {
   const pick = phaseIndexes == null ? null : new Set(phaseIndexes.map(Number));
-  return (est.phases || []).flatMap((ph, i) => (pick && !pick.has(i) ? [] : (ph.lines || []).filter((l) => !l.optional && (!l.code || l.priceByHand))
+  return (est.phases || []).flatMap((ph, i) => (pick && !pick.has(i) ? [] : (ph.lines || []).filter((l) => !l.optional && (!l.code || l.priceByHand) && !(skipPriced && laborable(l)))
     .map((l) => `${l.code ? `${l.code} ${l.description || ''}`.trim() : l.description || 'A line not on the price list'} (${l.units} x ${l.unitPrice ? `$${Number(l.unitPrice).toFixed(2)}` : 'price to be confirmed'}${l.code ? ', no list price' : ''})`)));
+}
+
+// Work not on the price list (Xenium runs, optimizing a new antibody, other custom work) is charged as labor, HP009002
+// per quarter hour, with its description (the lab, December 2026: open question 47). When a request is made from the
+// estimate, each such line with a price becomes a labor line of about the same amount: the estimate's amount over the
+// labor price, rounded to whole quarter hours (at least one). Lines with no price, and codes on the list that have no
+// list price yet (priced by hand on the estimate), stay listed for staff to add.
+export const LABOR_CODE = 'HP009002';
+const pricedAmount = (l) => round2((Number(l.units) || 0) * (Number(l.unitPrice) || 0));
+// Pathology work off the list is the pathologist's (PA001004 with a note, the lab's answer 22), not histology labor, so
+// it stays listed for staff to add.
+const laborable = (l) => !l.optional && !l.code && l.section !== 'PATH' && pricedAmount(l) > 0;
+export function laborLinesOf(est, phaseIndexes = null, { laborPrice, laborSections = [] } = {}) {
+  if (!(laborPrice > 0)) return [];
+  const pick = phaseIndexes == null ? null : new Set(phaseIndexes.map(Number));
+  return (est.phases || []).flatMap((ph, i) => (pick && !pick.has(i) ? [] : (ph.lines || [])
+    .filter(laborable)
+    .map((l) => {
+      const what = l.description || 'Work not on the price list';
+      return {
+        section: laborSections.includes(l.section) ? l.section : laborSections.includes('STAIN') ? 'STAIN' : laborSections[0] || 'STAIN',
+        code: LABOR_CODE,
+        units: Math.max(1, Math.round(pricedAmount(l) / laborPrice)),
+        note: `${what} (estimate ${estimateLabel(est)}: ${l.units} x $${Number(l.unitPrice).toFixed(2)})`.slice(0, 200),
+      };
+    })));
 }
 
 // The lines a new request starts from (New request, step 4). base: the estimate phase's (or NAS request's) lines, or the
@@ -179,7 +205,9 @@ export const HE_CODE = 'HP005003';
 const isStainCode = (l) => l.section === 'STAIN' && l.code !== HE_CODE;
 export function requestStartLines({ base, estimateIhc = [], stainLines = [], fromEstimate = false, ihcRequest = false }) {
   const usedBase = fromEstimate || !(ihcRequest && stainLines.length);
-  let lines = (usedBase ? base : []).map((l) => ({ ...l }));
+  // Lines with a note (labor for work not on the price list) are kept apart, so stains never take their units.
+  const noted = (usedBase ? base : []).filter((l) => l.note).map((l) => ({ ...l }));
+  let lines = (usedBase ? base : []).filter((l) => !l.note).map((l) => ({ ...l }));
   let replacedLike = null;
   const sameAs = (a, b) => a.code === b.code && a.section === b.section;
   if (fromEstimate && estimateIhc.length) {
@@ -206,7 +234,7 @@ export function requestStartLines({ base, estimateIhc = [], stainLines = [], fro
     const same = lines.find((m) => m.code === l.code && m.section === l.section);
     if (same) same.units = round2(same.units + l.units); else lines.push({ ...l });
   }
-  return { lines, usedBase, replacedIhc: fromEstimate && estimateIhc.length ? estimateIhc : null, replacedLike, replacedBase: usedBase ? null : base };
+  return { lines: [...lines, ...noted], usedBase, replacedIhc: fromEstimate && estimateIhc.length ? estimateIhc : null, replacedLike, replacedBase: usedBase ? null : base };
 }
 
 // The total of the chosen phases (all phases if none are named).
@@ -233,7 +261,7 @@ export function termsOf(e, p, { until, listName = '', listStatus = '' }) {
   return [
     ...(e.assumptions || []),
     'This is an estimate, not an invoice. Charges are made for the work actually done, at the prices in effect when it is done.',
-    `Prices are from the MHL ${e.priceListName} price list${listStatus && listStatus !== 'APPROVED' && e.priceListName === listName ? ` (${listStatus.toLowerCase()})` : ''}. Work done under a later price list is charged at its prices.`,
+    `Prices are from the MHL ${e.priceListName} price list${listStatus && listStatus !== 'APPROVED' && e.priceListName === listName ? ` (${listStatus.toLowerCase()})` : ''}. Every phase is quoted at today's prices; prices change each contract year (on 31 August), and work done under a later price list is charged at its prices.`,
     `The estimate is valid until ${fmtDay(until)}.`,
     `To go ahead, submit a NAS request for ${fmtMoney(p.total)}${p.optionalTotal ? ' (plus any optional lines you want)' : ''} and quote estimate ${label}.`,
   ];

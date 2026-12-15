@@ -33,7 +33,7 @@ export function nasFlags(n, today) {
 }
 
 export async function renderNasBudgets(box, meta, reload) {
-  const { nas, closed, lastImport } = await api('GET', `/api/nas${showClosed ? '?all=1' : ''}`);
+  const { nas, closed, lastImport, yearEnd } = await api('GET', `/api/nas${showClosed ? '?all=1' : ''}`);
   const today = meta.today;
   const rows = nas.map((n) => ({ n, flags: nasFlags(n, today) }));
   const open = rows.filter((x) => !x.n.closed);   // the filters other than "All" show open NAS requests only
@@ -54,6 +54,8 @@ export async function renderNasBudgets(box, meta, reload) {
       The LIMS reads each request's status, estimate and Total Billed Amount, shows what would change, and changes nothing until you press <strong>Update NAS budgets</strong>.</p>
     ${lastImport ? `<p class="small">Last import ${fmtDateTime(lastImport.at)} by ${esc(lastImport.by)}, from ${esc(lastImport.fileName)}: ${lastImport.rows} NAS requests read, ${lastImport.updated} updated, ${lastImport.added} added${lastImport.closed ? `, ${lastImport.closed} closed` : ''}.</p>`
       : '<p class="small muted">No NAS export has been imported yet.</p>'}
+    ${yearEnd?.due ? `<p class="note info">NAS requests close at the end of each contract year (a new one starts on 31 August). ${yearEnd.due} open NAS request${yearEnd.due === 1 ? ' was' : 's were'} made in the LIMS in an earlier contract year and never came from NAS (${yearEnd.numbers.map(esc).join(', ')}${yearEnd.due > yearEnd.numbers.length ? ' …' : ''}).
+      <button class="btn small" type="button" id="yearend">Close ${yearEnd.due === 1 ? 'it' : 'them'}</button></p>` : ''}
     <div id="nasplan"></div>
     <div class="toolbar">
       <input class="inp" id="nasfind" type="search" placeholder="Find NAS#, requester or project" value="${esc(search)}" style="max-width:280px" aria-label="Find a NAS request">
@@ -63,6 +65,8 @@ export async function renderNasBudgets(box, meta, reload) {
     </div>
     <div id="naslist"></div>`;
 
+  $('#yearend', box)?.addEventListener('click', (e) => act(e.currentTarget, async () => { const r = await api('POST', '/api/nas/close-year-end', {}); await reload(); return r; },
+    (r) => `${r.closed} NAS request${r.closed === 1 ? '' : 's'} closed`));
   const list = $('#naslist', box);
   const draw = () => {
     const q = search.trim().toLowerCase();

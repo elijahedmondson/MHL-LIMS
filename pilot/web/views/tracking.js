@@ -1,9 +1,9 @@
 // The MHL Request Tracking Form: a landscape sheet printed when a request is created, which staff fill in by hand
 // (initials, procedure, units and date under each work area) as the samples move through the lab. Laid out like the
-// form PHL.exe printed (d_cmp001), with a new page for each priority and six MHL numbers to a page.
+// form PHL.exe printed (d_cmp001), with a new page for each priority and nine MHL numbers to a page (open question 43), each with its own Code 128 barcode (question 44).
 import { $, api, esc, money, fmtDate, pageTop, code128Svg } from '../ui.js';
 
-const PER_PAGE = 6;
+const PER_PAGE = 9;
 let showDone = false;
 const shortDate = (iso) => (iso ? `${+iso.slice(5, 7)}/${+iso.slice(8, 10)}/${iso.slice(2, 4)}` : '');
 const CHARGE = { C: 'C', L: 'L', N: 'N' };
@@ -44,7 +44,7 @@ function tableHtml(columns, rows) {
   const head = `<tr><th class="ts-phl">MHL No</th>${columns.map((c) => `<th class="ts-area ${c.inRequest ? '' : 'ts-off'}">${esc(c.label).replace('/', '/<br>')}</th><th class="ts-date ${c.inRequest ? '' : 'ts-off'}">Date</th>`).join('')}<th class="ts-lbl"></th></tr>`;
   const body = rows.map((r) => {
     const sub = ['inits', 'proc', 'units'].map((k, i) => `<tr class="ts-sub ts-${k}">
-      ${i === 0 ? `<td class="ts-phl" rowspan="3"><div class="ts-phlbox"><b>${esc(r.phl)}</b><span>${r.restricted || !/^\d+$/.test(String(r.label)) ? esc(r.label) : `An# ${esc(r.label)}`}${r.groupCode ? ` · ${esc(r.groupCode)}` : ''}${r.sex ? ` ${esc(r.sex)}` : ''}</span></div></td>` : ''}
+      ${i === 0 ? `<td class="ts-phl" rowspan="3"><div class="ts-phlbox"><b>${esc(r.phl)}</b><span class="ts-phlbar">${code128Svg(r.phl, 20)}</span><span>${r.restricted || !/^\d+$/.test(String(r.label)) ? esc(r.label) : `An# ${esc(r.label)}`}${r.groupCode ? ` · ${esc(r.groupCode)}` : ''}${r.sex ? ` ${esc(r.sex)}` : ''}</span></div></td>` : ''}
       ${columns.map((c) => {
         const d = showDone ? r.done[c.code] : null;
         const parts = d ? shortDate(d.date).split('/') : [];

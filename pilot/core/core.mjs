@@ -23,6 +23,8 @@ import * as OUT from './outside.mjs';
 import * as CALX from './calendar.mjs';
 import * as STOCK from './antibodystock.mjs';
 import * as NASX from './nasimport.mjs';
+import * as WC from './workcharges.mjs';
+import * as LR from './labreports.mjs';
 import { DEFAULT_PER_SLIDE_UL } from './dilution.mjs';
 import { describe, sig, fisherExact } from './stats.mjs';
 import { AREAS, AREA_ORDER, TERMINAL_AREAS, REQUEST_TYPES, DEFAULT_TYPE, OLD_TYPE_CODES, REQUEST_FIXATIVES, TISSUE_DISPOSITIONS, ihcFixativeOf, SPECIES, DICTIONARIES, NECROPSY_EXTRAS, PERFUSION_CODES, PATHOLOGISTS } from './defs.mjs';
@@ -511,13 +513,109 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   const getWeb = (id) => state.ihcRequests.find((w) => w.id === Number(id)) || (() => { throw new HttpError(404, 'IHC request not found.'); })();
 
   // ---------- tracking ----------
-  function move(subject, to, note = '') {
+  // opts.via: what made the move when it was not a person moving the MHL number on ('signout', 'amend', 'image'); the
+  // Reports tab does not count those moves, or the charges they make, as the person's work in the areas. opts.through:
+  // count the skipped areas as done even when the move goes straight to Complete (a sign-out: the slides read were cut
+  // and stained). opts.areaLeftOnly: charge only the area the MHL number leaves, not those it skipped (a slide image
+  // import, which may have matched the wrong MHL number or the wrong line of an animal on a follow-on).
+  function move(subject, to, note = '', opts = {}) {
     if (!AREA_ORDER.includes(to)) fail(`Unknown work area ${to}.`);
     if (subject.area === to) return false;
-    state.events.push({ id: nextId(), subjectId: subject.id, requestId: subject.requestId, from: subject.area, to, date: clock.today(), at: clock.now(), by: by(), note });
+    const from = subject.area;
+    state.events.push({ id: nextId(), subjectId: subject.id, requestId: subject.requestId, from, to, date: clock.today(), at: clock.now(), by: by(), note, ...(opts.via ? { via: opts.via } : {}) });
     subject.area = to;
     subject.since = clock.today();
+    chargeWork(subject, from, to, opts);
     return true;
+  }
+
+  // ---------- charges for histology work ----------
+  // Moving an MHL number on from Trim, Embed, Microtomy or Stain charges that work to its request, whatever moved it
+  // (the request page, a slide image imported for it, and so on). The rules are in core/workcharges.mjs. workLog keeps
+  // what the moves of the current call charged or skipped, for its answer and one audit line per request.
+  let workLog = [];
+  // The request's lines whose IHC block was left out on the worksheet (matched as the worksheet matches them).
+  function ihcLeftOutIds(request) {
+    const w = request.webRequestId ? state.ihcRequests.find((x) => x.id === request.webRequestId) : null;
+    if (!w || !w.samples?.some((x) => x.leftOut)) return new Set();
+    const subjects = subjectsOf(request);
+    return new Set(w.samples.map((x, i) => (x.leftOut ? (subjects.find((s) => s.sampleIndex === i) || subjects[i])?.id : null)).filter((id) => id != null));
+  }
+  const areaLabel = (code) => AREAS.find((a) => a.code === code)?.name || code;
+  function chargeWork(subject, from, to, opts = {}) {
+    const request = state.requests.find((r) => r.id === subject.requestId);
+    if (!request || request.status !== 'Open' || request.chargeType !== 'C') return;
+    const all = WC.sectionsFinished(from, to, request.areas, AREA_ORDER, 'QC-PA', { through: !!opts.through });
+    const finished = opts.areaLeftOnly ? all.filter((x) => !x.skipped) : all;
+    if (!finished.length && !all.length) return;
+    // MHL numbers the IHC team left out on the worksheet (open question 34) get no slides, so they are not charged, and the
+    // estimate (already lowered for them) is shared over the MHL numbers stained.
+    const leftOut = ihcLeftOutIds(request);
+    if (leftOut.has(subject.id)) return;
+    const subjects = subjectsOf(request).filter((s) => !leftOut.has(s.id));
+    const index = subjects.findIndex((s) => s.id === subject.id);
+    const log = (x) => workLog.push({ requestId: request.id, subjectId: subject.id, phl: subject.phl, ...x });
+    if (finished.length < all.length) log({ imageSkipped: all.filter((x) => x.skipped).map((x) => sectionLabel(x.section)), toName: areaLabel(to), fromName: areaLabel(from) });
+    for (const { section, area, skipped } of finished) {
+      const mine = state.charges.filter((c) => c.requestId === request.id && c.subjectId === subject.id && c.workSection === section && c.sourceType !== 'ADJUSTMENT');
+      // Charged already, the first time it passed (a recut does not charge again).
+      if (mine.some((c) => c.status !== 'VOID')) continue;
+      // Its charge was voided: charged again only if it has come back to the section's areas since (moved on by mistake,
+      // the charge voided, moved back, now moved on for real). Events and charges share one id counter, so a later id
+      // is a later step. Otherwise the void stands: someone decided not to charge it.
+      if (mine.length) {
+        const last = Math.max(...mine.map((c) => c.id));
+        const upTo = Math.max(...WC.areasOfSection(section).map((a) => AREA_ORDER.indexOf(a)));
+        if (!state.events.some((e) => e.subjectId === subject.id && e.id > last && AREA_ORDER.indexOf(e.to) <= upTo)) continue;
+      }
+      const live = state.charges.filter((c) => c.requestId === request.id && c.status !== 'VOID');
+      const lines = WC.workLines({ section, estimateLines: request.estimateLines, plan: REQUEST_TYPES[request.type]?.plan || [], count: subjects.length, index, items: priceList.items,
+        // The blocks the animal's necropsy made, for the request that made them (the first request, if it trims and
+        // embeds); a follow-on working on those blocks is charged its estimate's share.
+        blocks: request.areas.includes('EMBED') && !request.followOf && !subject.originId ? WC.blocksMade(state.necropsies[mat(subject)]) : null });
+      if (!lines.length) { log({ section, area, nothing: request.estimateLines.some((l) => l.section === section) ? 'byHandOnly' : 'none' }); continue; }
+      for (const line of lines) {
+        if (!(line.units > 0)) continue;   // its share is nothing (3 blocks over 5 MHL numbers)
+        // Entered by hand already, for this MHL number or for the whole request (as PHL.exe staff charge).
+        const byHand = live.find((c) => !c.workSection && c.section === section && c.code === line.code && (c.subjectId == null || c.subjectId === subject.id));
+        if (byHand) { log({ section, area, code: line.code, byHand: byHand.subjectId == null ? 'request' : 'subject' }); continue; }
+        try {
+          const note = WC.workNote({ areaName: areaLabel(area), toName: areaLabel(to), skipped, line, count: subjects.length });
+          const c = newCharge(request, { section, code: line.code, date: clock.today(), units: line.units, note, subjectId: subject.id }, 'EVENT',
+            { workSection: section, workArea: area, ...(opts.via ? { workVia: opts.via } : {}) });
+          log({ section, area, code: c.code, units: c.units, amount: c.amount, chargeId: c.id });
+        } catch (e) {
+          log({ section, area, code: line.code, problem: e.message });
+        }
+      }
+    }
+  }
+  // What workLog says, for a call's answer: the charges made, by code, and anything skipped.
+  function workSummary(entries = workLog) {
+    const made = entries.filter((x) => x.chargeId);
+    const byCode = new Map();
+    for (const x of made) { const k = byCode.get(x.code) || { code: x.code, units: 0, amount: 0, mhl: 0 }; k.units = round2(k.units + x.units); k.amount = round2(k.amount + x.amount); k.mhl++; byCode.set(x.code, k); }
+    const skipped = []; const seen = new Set();
+    const once = (k, msg) => { if (!seen.has(k)) { seen.add(k); skipped.push(msg); } };
+    for (const x of entries) {
+      if (x.byHand === 'request') once(`r${x.requestId}${x.code}`, `${x.code} was not charged automatically: the request already has ${x.code} charged by hand for all its MHL numbers.`);
+      else if (x.byHand === 'subject') once(`s${x.subjectId}${x.code}`, `${x.code} was not charged to ${x.phl}: it already has one entered by hand.`);
+      else if (x.nothing === 'byHandOnly') once(`n${x.requestId}${x.section}`, `Nothing was charged automatically for ${sectionLabel(x.section)}: the estimate's lines for it are labor, reagents or custom stains, which are entered by hand.`);
+      else if (x.nothing) once(`n${x.requestId}${x.section}`, `Nothing was charged for ${sectionLabel(x.section)}: the estimate has no line for it and the request type no usual work for it.`);
+      else if (x.problem) once(`p${x.requestId}${x.code}`, `${x.code} could not be charged: ${x.problem}`);
+      else if (x.imageSkipped) once(`i${x.subjectId}`, `${x.phl} was moved on to ${x.toName} from ${x.fromName} by a slide image, so the areas it skipped (${x.imageSkipped.join(', ')}) were not charged: charge them on the request if the work was done.`);
+    }
+    return { charges: made.length, amount: R.sumMoney(made.map((x) => x.amount)), byCode: [...byCode.values()], skipped };
+  }
+  const sectionLabel = (code) => priceList.sections.find((s) => s.code === code)?.name || code;
+  // One audit line per request for the work charges a call made.
+  function auditWork() {
+    for (const rid of new Set(workLog.map((x) => x.requestId))) {
+      const s = workSummary(workLog.filter((x) => x.requestId === rid));
+      if (!s.charges && !s.skipped.length) continue;
+      const made = s.byCode.map((c) => `${c.code} x ${c.units} for ${c.mhl} MHL number${c.mhl === 1 ? '' : 's'}`).join(', ');
+      audit('WORK_CHARGED', 'request', rid, `${made ? `Work charged as samples moved on: ${made} (${s.amount.toFixed(2)})` : 'Samples moved on'}${s.skipped.length ? `. ${s.skipped.join(' ')}` : ''}`);
+    }
   }
 
   function nextAreaAfter(request, area) {
@@ -584,7 +682,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function meta() {
     const unpriced = priceList.items.filter((i) => i.price == null).map((i) => i.code);
     return {
-      today: clock.today(), settings: state.settings, areas: AREAS, terminalAreas: TERMINAL_AREAS, requestTypes: REQUEST_TYPES, defaultType: DEFAULT_TYPE,
+      today: clock.today(), settings: state.settings, roles: ROLES, areas: AREAS, terminalAreas: TERMINAL_AREAS, requestTypes: REQUEST_TYPES, defaultType: DEFAULT_TYPE,
       requestFixatives: REQUEST_FIXATIVES, tissueDispositions: TISSUE_DISPOSITIONS, contractYear: R.contractYear(clock.today()),
       species: SPECIES, dictionaries: lists(), extras: NECROPSY_EXTRAS, perfusionCodes: PERFUSION_CODES,
       protocols: {
@@ -692,7 +790,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       // The IHC order made with this request (r.webRequestId is its id: a name kept from the old web form).
       ihcOrder: order ? { id: order.id, number: order.number, orderedOn: order.submittedOn, stains: order.stains.length, fromWebForm: order.source !== 'NEW_REQUEST' } : null,
       openNas: r.nasId ? [] : state.nas.filter((n) => !n.closed).map((n) => ({ id: n.id, number: n.number, requester: n.requester, authorized: n.authorized, requests: requestsOfNas(n).length })),
-      subjects, track,
+      subjects, track, staff: staffInitials(),
       charges: chargesOf(r).sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id).map(chargeView),
       financials: financials(r),
       reviews: state.reviews.filter((v) => v.requestId === r.id),
@@ -742,7 +840,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return {
       header: {
         lab: r.lab, number: r.number, typeCode: r.type, typeName: REQUEST_TYPES[r.type].name, investigatorLast: r.pi.last, investigatorFirst: r.pi.first || '',
-        fixative: r.fixative || '', tissueDisp: r.tissueDisp || '', species: SPECIES[r.species]?.name || r.species, contact: r.createdBy || '',
+        fixative: r.fixative || '', tissueDisp: r.tissueDisp || '', species: SPECIES[r.species]?.name || r.species, contact: r.assignedTo || '',
         // The pathologists assigned in the LIMS; failing that, one asked for on an IHC request from the old web form.
         pathologist: pathologists.join(', ') || (order?.pathologist && order.pathologist !== PATHOLOGISTS[0] ? order.pathologist : ''),
         zap: study?.zap || '', studyTitle: study?.title || '', acuc: study?.acuc || '', description: r.description || '',
@@ -774,7 +872,31 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const all = query.all === '1';
     const list = state.nas.filter((n) => all || !n.closed).map(nasView);
     list.sort((a, b) => Number(a.closed) - Number(b.closed) || Number(a.usage.requests.length > 0) - Number(b.usage.requests.length > 0) || String(a.submitted || '').localeCompare(String(b.submitted || '')));
-    return { nas: list, closed: state.nas.filter((n) => n.closed).length, lastImport: (state.nasImports || []).at(-1) || null };
+    return { nas: list, closed: state.nas.filter((n) => n.closed).length, lastImport: (state.nasImports || []).at(-1) || null, yearEnd: yearEndView() };
+  }
+
+  // NAS requests close at the end of each contract year (31 August), as NAS itself closes them (the lab, December 2026:
+  // open question 52). Those NAS keeps in its open-work export follow NAS (the import closes what NAS finished); those
+  // never synchronized with NAS (made in the LIMS) are closed here, at the end of the contract year they were submitted in.
+  const yearEndDue = () => {
+    const cy = R.contractYear(clock.today());
+    return state.nas.filter((n) => !n.closed && !n.syncedOn && n.submitted && R.contractYear(n.submitted) < cy);
+  };
+  const yearEndView = () => {
+    const due = yearEndDue();
+    return { contractYear: R.contractYear(clock.today()), due: due.length, numbers: due.slice(0, 20).map((n) => n.number) };
+  };
+  function closeYearEnd() {
+    const due = yearEndDue();
+    if (!due.length) fail('No open NAS request is from an earlier contract year.');
+    for (const nas of due) {
+      const cy = R.contractYear(nas.submitted);
+      const end = R.CONTRACT_YEARS.find((y) => y.year === cy)?.end || `${cy}-08-30`;
+      Object.assign(nas, { closed: true, closedBy: by(), closedOn: clock.today(), closedReason: `Contract year ${cy} ended (on ${end})` });
+      audit('NAS_CLOSED', 'nas', nas.id, `NAS# ${nas.number}: ${nas.closedReason}, ${requestsOfNas(nas).length} requests made from it`);
+    }
+    commit();
+    return { closed: due.length, numbers: due.map((n) => n.number) };
   }
 
   function getNas({ params }) {
@@ -948,10 +1070,20 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       request.areas = AREA_ORDER.filter((x) => request.areas.includes(x) || add.includes(x));
     }
     audit('REQUEST_CREATED', 'request', request.id, `${request.number}${request.numberEnteredByHand ? ' (number entered by hand)' : ''}${follow ? `, follow-on to ${follow.root.number}` : ''} from NAS# ${nas.number}${earlier ? ` (request ${earlier + 1} on it)` : ''}${request.estimatePhase ? `, estimate phase "${request.estimatePhase}"` : ''}, ${phls.length} MHL numbers${follow ? ` of ${follow.root.number}` : ''}${request.animalList ? ` from the animal list${request.animalList.fileName ? ` ${request.animalList.fileName}` : ''}` : ''}${order ? `, with IHC order ${order.number}` : ''}`);
-    if (follow) audit('FOLLOW_ON_CREATED', 'request', follow.root.id, `${request.number}: ${phls.length} of its MHL numbers, ${REQUEST_TYPES[request.type].name}, NAS# ${nas.number}`);
+    // Any NAS request may pay for a follow-on, with a warning when it is another investigator's (open question 90).
+    const otherPi = follow && !samePerson(nas.requester, follow.root.pi) ? piName(follow.root.pi) : '';
+    if (follow) audit('FOLLOW_ON_CREATED', 'request', follow.root.id, `${request.number}: ${phls.length} of its MHL numbers, ${REQUEST_TYPES[request.type].name}, NAS# ${nas.number}${otherPi ? ` (${piName(nas.requester)}'s, not ${otherPi}'s)` : ''}`);
     commit();
-    return { id: request.id, number: request.number, phls, ihcNumber: order?.number || null, followOf: follow?.root.number || null };
+    return { id: request.id, number: request.number, phls, ihcNumber: order?.number || null, followOf: follow?.root.number || null,
+      warning: otherPi ? `NAS# ${nas.number} is ${piName(nas.requester)}'s, not ${otherPi}'s; ${request.number} is charged to it and lists ${piName(nas.requester)} as its investigator.` : '' };
   }
+
+  // The same investigator: the same last name, and the same first name when both have one (a middle initial ignored).
+  const samePerson = (a, b) => {
+    const n = (v) => String(v || '').trim().toLowerCase();
+    const first = (v) => n(v).split(/[\s.]+/)[0] || '';
+    return n(a?.last) === n(b?.last) && (!first(a?.first) || !first(b?.first) || first(a.first) === first(b.first));
+  };
 
   // The MHL numbers chosen for a follow-on: lines of its first request (a line of another follow-on stands for its animal).
   function followOnRows(requestId, subjectIds) {
@@ -1003,10 +1135,51 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       // A treatment that differs from its group's goes into the animal's notes, so it is not lost.
       const ownTreatment = a.treatment && a.treatment !== groupTreatment(code) ? `Treatment: ${a.treatment}` : '';
       Object.assign(s, { groupCode: code, sex: a.sex || null, strain: a.strain, genotype: a.genotype, dob: a.dob || null, age: a.age, cage: a.cage,
-        notes: [a.notes, ownTreatment].filter(Boolean).join('. ') });
+        necropsyDate: a.necropsyDate || null, tissues: a.tissues || '', notes: [a.notes, ownTreatment].filter(Boolean).join('. ') });
       if (a.priority === 'S' || a.priority === 'P') s.priority = a.priority;
     });
     request.animalList = { fileName, animals: animals.length, by: by(), at: clock.now() };
+  }
+
+  // An animal list that arrives after the request was made (open question 58): it updates the MHL numbers' details
+  // (labels, sex, groups ...), in MHL-number order as at intake, until each animal's necropsy starts. Animals whose
+  // necropsy has started keep their details unless the lab manager or a pathologist applies the list. A study's or a
+  // request's groups gain the list's new groups; a follow-on uses its first request's animals, so the list goes there.
+  function updateAnimalList({ params, body }) {
+    const r = getRequest(params[0]);
+    if (r.followOf) fail(`Request ${r.number} is a follow-on; apply the animal list to ${rootOf(r).number}, whose MHL numbers it shares.`);
+    if (r.status === 'Cancelled') fail(`Request ${r.number} is cancelled.`);
+    const subjects = subjectsOf(r).slice().sort((a, b) => a.phl.localeCompare(b.phl));
+    const animals = readAnimals(body.animals, r.species);
+    if (animals.length !== subjects.length) fail(`The list has ${animals.length} animal${animals.length === 1 ? '' : 's'} and request ${r.number} has ${subjects.length} MHL numbers. They are matched in order, so the counts must agree.`);
+    const started = subjects.filter(necropsyStarted);
+    const kept = mayEditAfterNecropsy() ? [] : started;
+    const snap = (s) => Object.fromEntries([...ANIMAL_FIELDS, 'priority'].map((k) => [k, s[k]]));
+    const keep = new Map(kept.map((s) => [s.id, snap(s)]));
+    // Only the columns the list has change an animal: a list without a Group column leaves the groups set in the LIMS.
+    // (columns: the list's column keys, as the browser read them; without it, every column counts.)
+    const cols = Array.isArray(body.columns) ? new Set(body.columns.map(String)) : null;
+    const absent = cols ? ANIMAL_FIELDS.filter((k) => k !== 'label' && !cols.has(k) && !(k === 'notes' && cols.has('treatment'))) : [];
+    const was = new Map(subjects.map((s) => [s.id, snap(s)]));
+    applyAnimals(r, animals, text(body.animalFile, 200));
+    subjects.forEach((s, i) => { s.label = animals[i].label; });   // at intake the label is given when the MHL number is made
+    for (const s of subjects) {
+      if (keep.has(s.id)) Object.assign(s, keep.get(s.id));
+      else for (const k of absent) s[k] = was.get(s.id)[k];
+      syncCopies(s);
+    }
+    // An animal that kept its details keeps its ID, which must not be given to another MHL number (handle() rolls back).
+    const seen = new Map();
+    for (const s of subjects) {
+      const k = String(s.label || '').toLowerCase();
+      if (k && seen.has(k)) fail(`Animal ID ${s.label} would be both ${seen.get(k)} and ${s.phl}; ${kept.length ? 'an animal whose necropsy has started keeps its ID, so ' : ''}check the list's order.`);
+      seen.set(k, s.phl);
+    }
+    const changed = subjects.length - kept.length;
+    audit('ANIMAL_LIST_APPLIED', 'request', r.id, `${r.number}: animal list${body.animalFile ? ` ${text(body.animalFile, 200)}` : ''} applied to ${changed} MHL numbers${kept.length ? `; ${kept.length} kept their details (necropsy started: ${kept.map((s) => s.phl).join(', ')})` : ''}${started.length && !kept.length ? ` (including ${started.length} after necropsy started, ${ROLES[state.settings.role]})` : ''}`);
+    commit();
+    return { ok: true, changed, kept: kept.map((s) => s.phl),
+      warning: kept.length ? `Necropsy has started on ${kept.map((s) => s.phl).join(', ')}, so ${kept.length === 1 ? 'it keeps its' : 'they keep their'} details. Only the lab manager or a pathologist may change them.` : '' };
   }
 
   // ---------- request numbers ----------
@@ -1076,7 +1249,12 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   const animalRows = (s) => { const o = originOf(s); return [o, ...copiesOf(o)]; };
   // The animal (first line's id) of the line with this id, for records kept per line (bloodwork, cytology).
   const matOfId = (id) => { const x = state.subjects.find((y) => y.id === id); return x ? mat(x) : null; };
-  const ANIMAL_FIELDS = ['label', 'groupCode', 'sex', 'strain', 'genotype', 'dob', 'age', 'cage', 'notes'];
+  // Once an animal's necropsy has started (a draft or approved necropsy), only the lab manager or a pathologist may
+  // change its details (open question 58).
+  const ROLES = { STAFF: 'Staff', LAB_MANAGER: 'Lab manager', PATHOLOGIST: 'Pathologist' };
+  const mayEditAfterNecropsy = () => ['LAB_MANAGER', 'PATHOLOGIST'].includes(state.settings.role);
+  const necropsyStarted = (s) => !!state.necropsies[mat(s)];
+  const ANIMAL_FIELDS = ['label', 'groupCode', 'sex', 'strain', 'genotype', 'dob', 'age', 'cage', 'necropsyDate', 'tissues', 'notes'];
   // After the animal's details change on its first line, its lines on follow-ons show the same.
   function syncCopies(origin) {
     for (const c of copiesOf(origin)) for (const k of ANIMAL_FIELDS) if (origin[k] !== undefined) c[k] = origin[k];
@@ -1124,7 +1302,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const cat = catalog();
     const estimateLines = lines.map((l) => {
       const e = R.estimateLine(cat, { section: text(l.section, 20), code: text(l.code, 10).toUpperCase(), units: Number(l.units), date: clock.today() });
-      return { section: e.section, code: e.code, description: e.description, units: e.units, unitPrice: e.unitPrice, amount: e.amount };
+      // A note says what a labor or custom line is for (work not on the price list, carried from the estimate).
+      return { section: e.section, code: e.code, description: e.description, units: e.units, unitPrice: e.unitPrice, amount: e.amount, ...(text(l.note, 200) ? { note: text(l.note, 200) } : {}) };
     });
 
     // Study: none, an existing one, or a new one created here.
@@ -1166,7 +1345,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
           priority: prio, species: o.species, subjectType: o.subjectType, restricted: o.restricted, area: null, since: today, studyId: o.studyId ?? studyId, sampleIndex: null,
           sourceSubjectId: null, originId: o.id,
         };
-        for (const k of ['strain', 'genotype', 'dob', 'age', 'cage', 'notes']) if (o[k] !== undefined) subject[k] = o[k];
+        for (const k of ['strain', 'genotype', 'dob', 'age', 'cage', 'necropsyDate', 'tissues', 'notes']) if (o[k] !== undefined) subject[k] = o[k];
         state.subjects.push(subject);
         move(subject, 'ENTRY', `Accessioned on follow-on ${number} (first on ${follow.root.number})`);
       }
@@ -1213,7 +1392,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     for (const s of subjects) if (move(s, to, text(body.note, 200))) moved++;
     if (moved) audit('SUBJECTS_MOVED', 'request', r.id, `${moved} to ${AREAS.find((a) => a.code === to)?.name || to}`);
     commit();
-    return { moved };
+    // The charges the moves made for the work done (Trim, Embed, Microtomy, Stain): see chargeWork.
+    return { moved, work: workSummary() };
   }
 
   function completeRequest({ params, body }) {
@@ -1231,12 +1411,20 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return { ok: true };
   }
 
+  // Pathologist labor (PA001004) is only for time beyond reading the slides (consults, image analysis, special scoring),
+  // so a hand-entered one says what it was for (the lab, December 2026: open question 22).
+  const NOTE_NEEDED = { PA001004: 'Say what the extra pathologist time was for (a consult, image analysis or special scoring).' };
   function addCharge({ params, body }) {
     const r = getRequest(params[0]);
+    const want = NOTE_NEEDED[text(body.code, 10).toUpperCase()];
+    if (want && !text(body.note)) fail(want);
     const c = newCharge(r, { section: body.section, code: body.code, date: body.date, units: body.units, note: body.note, subjectId: body.subjectId || null });
     audit('CHARGE_ADDED', 'request', r.id, `${c.code} x ${c.units} = ${c.amount.toFixed(2)}`);
     commit();
-    return { charge: chargeView(c) };
+    // Typed by hand after the samples moving on have charged the same code: say so, in case it is the same work twice.
+    const auto = chargesOf(r).filter((x) => x.workSection && x.status !== 'VOID' && x.sourceType !== 'ADJUSTMENT' && x.code === c.code && (c.subjectId == null || x.subjectId === c.subjectId));
+    const warning = auto.length ? `${c.code} was already charged on ${r.number} as its MHL numbers moved on (${auto.length} line${auto.length === 1 ? '' : 's'}, ${R.sumMoney(auto.map((x) => x.units))} units). Check this is not the same work charged twice; void one if it is.` : '';
+    return { charge: chargeView(c), warning };
   }
 
   function editCharge({ params, body }) {
@@ -1247,6 +1435,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     R.validateUnits(units);
     const note = body.note == null ? c.note : text(body.note);
     if (codeInfo(c.code)?.requiresDescription && !note) fail(`${c.code} needs a description of the work.`);
+    if (NOTE_NEEDED[c.code] && !note) fail(NOTE_NEEDED[c.code]);
     c.units = units; c.note = note; c.amount = R.amount(units, c.unitPrice);
     audit('CHARGE_EDITED', 'request', c.requestId, `${c.code} now x ${units}`);
     commit();
@@ -1498,6 +1687,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     // The animal's details are kept on its first line and shown on its follow-ons' lines; priority belongs to each request.
     const subj = originOf(row);
     const study = subj.studyId ? state.studies.find((s) => s.id === subj.studyId) : null;
+    const detail = ['groupCode', 'sex', 'label', 'dob', 'necropsyDate', 'tissues'].some((k) => body[k] !== undefined);
+    if (detail && necropsyStarted(subj) && !mayEditAfterNecropsy()) fail(`Necropsy has started on ${subj.phl}, so only the lab manager or a pathologist may change its details. (In the pilot, choose your role under Settings.)`);
     if (body.groupCode !== undefined) {
       const groups = study ? study.groups : groupsOfRequest(requestOf(subj));
       const typed = text(body.groupCode, 20);
@@ -1511,8 +1702,11 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (body.label !== undefined) subj.label = text(body.label, 40) || subj.label;
     if (body.priority !== undefined && ['R', 'P', 'S'].includes(body.priority)) row.priority = body.priority;
     if (body.dob !== undefined) subj.dob = isDate(body.dob) ? body.dob : null;
+    // From the animal list, or corrected here (not kept for human samples or organoid lines, like a date of birth).
+    if (body.necropsyDate !== undefined) subj.necropsyDate = isDate(body.necropsyDate) && !ANIMALS.phiSpecies(subj.species) ? body.necropsyDate : null;
+    if (body.tissues !== undefined) subj.tissues = text(body.tissues, 300);
     syncCopies(subj);
-    audit('SUBJECT_EDITED', 'request', row.requestId, row.phl);
+    audit('SUBJECT_EDITED', 'request', row.requestId, `${row.phl}${detail && necropsyStarted(subj) ? ` after necropsy started (${ROLES[state.settings.role]})` : ''}`);
     commit();
     return { subject: row };
   }
@@ -1570,16 +1764,20 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       want.set(s.id, { groupCode: g.code, sex: undefined });
     }
     let changed = 0;
+    const locked = [];
     for (const s of subjects) {
       const w = want.get(s.id);
       if (!w) continue;
       const before = `${s.groupCode || ''}|${s.sex || ''}`;
+      const isLocked = necropsyStarted(s) && !mayEditAfterNecropsy();
+      if (isLocked && ((w.groupCode || '').toUpperCase() !== (s.groupCode || '').toUpperCase() || (w.sex !== undefined && (w.sex || '') !== (s.sex || '')))) { locked.push(s.phl); continue; }
       s.groupCode = w.groupCode;
       if (w.sex !== undefined) s.sex = w.sex;
       const g = w.groupCode ? byCode.get(w.groupCode.toUpperCase()) : null;
-      if (g && (g.sex === 'F' || g.sex === 'M') && !s.sex) s.sex = g.sex;   // a group of one sex fills in an animal's missing sex
+      if (g && (g.sex === 'F' || g.sex === 'M') && !s.sex && !isLocked) s.sex = g.sex;   // a group of one sex fills in an animal's missing sex
       if (`${s.groupCode || ''}|${s.sex || ''}` !== before) changed++;
     }
+    if (locked.length) fail(`Necropsy has started on ${locked.join(', ')}, so only the lab manager or a pathologist may change ${locked.length === 1 ? 'its' : 'their'} group or sex. (In the pilot, choose your role under Settings.)`);
     const was = (r.groups || []).map((g) => g.code).join(', ');
     const now = groups.map((g) => g.code).join(', ');
     r.groups = groups;
@@ -2004,7 +2202,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     c.versions = [...(c.versions || []), { version: c.version, signedBy: c.signedBy, signedAt: now, tissues: structuredClone(c.tissues), causeOfDeath: { ...c.causeOfDeath }, comment: c.comment }];
     c.history = [...(c.history || []), { at: now, by: by(), action: `Signed out${c.version > 1 ? ` (version ${c.version})` : ''}; ${slides} slide${slides === 1 ? '' : 's'}; ${created.length} charge${created.length === 1 ? '' : 's'} created` }];
     state.pathology[mat(subject)] = c;
-    if (!TERMINAL_AREAS.includes(subject.area)) move(subject, nextAreaAfter(request, 'PATHO'), 'Pathology signed out');
+    if (!TERMINAL_AREAS.includes(subject.area)) move(subject, nextAreaAfter(request, 'PATHO'), 'Pathology signed out', { via: 'signout', through: slides > 0 });
     const dxCount = c.tissues.reduce((a, t) => a + t.diagnoses.length, 0);
     audit('PATHOLOGY_SIGNED', 'request', request.id, `${subject.phl}: v${c.version}, ${slides} slides, ${dxCount} diagnoses${created.length ? `, ${created.map((x) => `${x.code} x ${x.units}`).join(', ')}` : ''}`);
     commit();
@@ -2024,7 +2222,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     c.status = 'DRAFT'; c.version += 1; c.signedBy = null; c.signedAt = null;
     c.amendments = [...(c.amendments || []), { version: c.version, at: clock.now(), by: by(), reason }];
     c.history = [...c.history, { at: clock.now(), by: by(), action: `Reopened for amendment (version ${c.version}): ${reason}` }];
-    move(subject, 'PATHO', `Pathology report being amended: ${reason}`);
+    move(subject, 'PATHO', `Pathology report being amended: ${reason}`, { via: 'amend' });
     audit('PATHOLOGY_AMENDED', 'request', subject.requestId, `${subject.phl}: version ${c.version}. ${reason}`);
     commit();
     return getCase({ params });
@@ -2043,6 +2241,18 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     for (const rid of new Set(subjects.map((s) => s.requestId))) audit('PATHOLOGIST_ASSIGNED', 'request', rid, `${subjects.filter((s) => s.requestId === rid).length} cases to ${ini || 'nobody'}`);
     commit();
     return { assigned: subjects.length };
+  }
+
+  // The team member assigned to a request: the contact printed on its tracking sheet (open question 43).
+  function assignRequest({ params, body }) {
+    const r = getRequest(params[0]);
+    if (r.status === 'Cancelled') fail(`Request ${r.number} is cancelled.`);
+    const to = initialsOf(body.to);
+    if ((r.assignedTo || '') === to) return { ok: true, changed: 0 };
+    Object.assign(r, { assignedTo: to || null, assignedBy: by(), assignedAt: clock.now() });
+    audit(to ? 'REQUEST_ASSIGNED' : 'REQUEST_UNASSIGNED', 'request', r.id, to ? `${r.number} assigned to ${to}` : `${r.number} unassigned`);
+    commit();
+    return { ok: true, changed: 1 };
   }
 
   function addPathologyArea({ params }) {
@@ -2197,7 +2407,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
 
   // What the antibodies of an IHC request use, per stain and antibody, for one slide per block at 150 µL a slide.
   function orderReagents(w, perSlideUl = DEFAULT_PER_SLIDE_UL) {
-    const slides = (w.samples || []).length;
+    const slides = (w.samples || []).filter((x) => !x.leftOut).length;
     const seen = new Map();
     return (w.stains || []).flatMap((s, si) => {
       if (!s.assayId) return [];
@@ -2214,7 +2424,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   // The HP009003 line for an IHC draft or request, if antibodies are charged at cost and any has a cost per µL.
   function reagentFor(draft, lookup) {
     if (draft.reagentAtCost === false) return { line: null, uses: [] };
-    const slides = (draft.samples || []).length;
+    const slides = (draft.samples || []).filter((x) => !x.leftOut).length;   // blocks left out on the worksheet get no slides
     const uses = (draft.stains || []).flatMap((s) => {
       if (!s.assayId) return [];
       const base = lookup(s.assayId); const cur = assayById(s.assayId);
@@ -2889,6 +3099,83 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return { charges: made.map(chargeView), total: R.sumMoney(made.map((c) => c.amount)) };
   }
 
+  // After the stains or blocks on an IHC request change: the request's estimate changes by the difference, code by code
+  // (before: the lines as they were). Fails if a new line cannot be priced, and handle() then rolls the change back.
+  function reviseIhcEstimate(w, r, before, result, why, notChanged = 'nothing was changed') {
+    const after = ihcLinesOf(w, stainLookup(w), { addOn: !!w.addOn });
+    const was = r.estimateTotal;
+    const key = (l) => `${l.section}|${l.code}`;
+    const delta = new Map();
+    for (const l of before.lines) delta.set(key(l), round2((delta.get(key(l)) || 0) - l.units));
+    for (const l of after.lines) delta.set(key(l), round2((delta.get(key(l)) || 0) + l.units));
+    const cat = catalog(); const notPriced = [];
+    const reprice = (section, code, units) => {
+      try { const e = R.estimateLine(cat, { section, code, units, date: clock.today() }); return { section: e.section, code: e.code, description: e.description, units: e.units, unitPrice: e.unitPrice, amount: e.amount }; }
+      catch (e) { notPriced.push(`${code}: ${e.message}`); return null; }
+    };
+    // Fewer units come off the request's lines with that code in order (a code can be on more than one line);
+    // more units go on the first line with that code, or on a new line.
+    const lines = [];
+    for (const l of r.estimateLines) {
+      const k = key(l); let d = delta.get(k) || 0;
+      if (!d) { lines.push(l); continue; }
+      let units = l.units;
+      if (d < 0) { const take = Math.min(units, -d); units = round2(units - take); d = round2(d + take); } else { units = round2(units + d); d = 0; }
+      delta.set(k, d);
+      if (units > 0) { const p = units === l.units ? l : reprice(l.section, l.code, units); if (p) lines.push(p); }
+    }
+    for (const [k, d] of delta) {
+      if (d <= 0) continue;
+      const [section, code] = k.split('|');
+      const p = reprice(section, code, d);
+      if (p) lines.push(p);
+    }
+    if (notPriced.length) fail(`The estimate could not be updated, so ${notChanged}: ${notPriced.join('; ')}.`);
+    r.estimateLines = lines;
+    r.estimateTotal = R.sumMoney(lines.map((l) => l.amount));
+    if (w.source !== 'NEW_REQUEST') r.description = text(IHC.summarize(w, stainLookup(w)), 1000);
+    if (r.estimateTotal !== was) audit('REQUEST_ESTIMATE_CHANGED', 'request', r.id, `${r.number}: estimate $${was.toFixed(2)} → $${r.estimateTotal.toFixed(2)} after ${why}`);
+    Object.assign(result, { estimateBefore: was, estimateAfter: r.estimateTotal });
+    const nas = nasOf(r);
+    if (nas) { const u = nasUsage(nas); if (u.over) result.warning = `The requests on NAS# ${nas.number}${u.outside ? ', with what NAS billed before them,' : ''} now come to $${u.committed.toFixed(2)}, more than the $${nas.authorized.toFixed(2)} authorized.`; }
+  }
+
+  // Leave some MHL numbers out of an IHC request's stains (open question 34): every MHL number gets the same stains by
+  // default; the IHC team leaves out the ones not to be stained, on the worksheet, with no review step. Left-out blocks
+  // get no slides, so the request's estimate comes down by their share (and goes back up if they are put back).
+  function leaveOutIhcBlocks({ params, body }) {
+    const w = getWeb(params[0]);
+    if (w.status !== 'Accepted') fail(`${w.number} is ${String(w.status).toLowerCase()}.`);
+    const r = w.requestId ? getRequest(w.requestId) : null;
+    if (r && r.status !== 'Open') fail(`Request ${r.number} is ${r.status.toLowerCase()}; its IHC worksheet can no longer be changed.`);
+    if ((w.workStatus || 'Not started') === 'Done') fail(`${w.number} is marked done. Set its work back to In progress first.`);
+    const n = w.samples.length;
+    const out = [...new Set((Array.isArray(body.leftOut) ? body.leftOut : []).map(Number))];
+    if (out.some((i) => !Number.isInteger(i) || i < 0 || i >= n)) fail('Choose blocks on this IHC request.');
+    if (out.length >= n) fail('Keep at least one block. To stain nothing, cancel the request instead.');
+    const was = w.samples.map((x, i) => (x.leftOut ? i : -1)).filter((i) => i >= 0);
+    const now = new Set(out);
+    const added = out.filter((i) => !was.includes(i)); const back = was.filter((i) => !now.has(i));
+    if (!added.length && !back.length) fail('Nothing changed.');
+    const reason = text(body.reason, 300);
+    const subjects = r ? subjectsOf(r) : [];
+    const name = (i) => subjects.find((x) => x.sampleIndex === i)?.phl || subjects[i]?.phl || `block ${i + 1}`;
+    const before = r ? ihcLinesOf(w, stainLookup(w), { addOn: !!w.addOn }) : null;
+    w.samples.forEach((x, i) => { if (now.has(i)) x.leftOut = true; else delete x.leftOut; });
+    const parts = [added.length && `Left out ${added.map(name).join(', ')}`, back.length && `Put back ${back.map(name).join(', ')}`].filter(Boolean);
+    const result = { ok: true, change: parts.join('; '), leftOut: out.length };
+    if (r) reviseIhcEstimate(w, r, before, result, `${parts.join('; ').toLowerCase()} on ${w.number}`);
+    // Work already charged for a block now left out is not undone: say so, so it can be voided on the Charges tab.
+    if (r) {
+      const ids = new Set(added.map((i) => (subjects.find((x) => x.sampleIndex === i) || subjects[i])?.id).filter((id) => id != null));
+      const charged = [...new Set(state.charges.filter((c) => c.requestId === r.id && c.workSection && c.status !== 'VOID' && ids.has(c.subjectId)).map((c) => subjects.find((x) => x.id === c.subjectId)?.phl))];
+      if (charged.length) result.warning = [result.warning, `Work is already charged for ${charged.join(', ')}; void those charges on the request's Charges tab if the work was not done.`].filter(Boolean).join(' ');
+    }
+    audit('IHC_BLOCKS_LEFT_OUT', 'ihc', w.id, `${parts.join('; ')}${reason ? `. Reason: ${reason}` : ''}`);
+    commit();
+    return result;
+  }
+
   // Change the stains on an IHC request: replace a wrong protocol (say a human CD8 chosen for mouse tissue), add a stain
   // to work already under way, or remove one, while the request is open and the work is not done. A reason is required
   // and kept in the history. Stains that stay keep the protocol (and status) as it was when they were requested; only
@@ -2969,44 +3256,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const before = r ? ihcLinesOf(w, stainLookup(w), { addOn: !!w.addOn }) : null;
     w.stains = next;
     const result = { ok: true, change: parts.join('; ') };
-    if (r) {
-      const after = ihcLinesOf(w, stainLookup(w), { addOn: !!w.addOn });
-      const was = r.estimateTotal;
-      const key = (l) => `${l.section}|${l.code}`;
-      const delta = new Map();
-      for (const l of before.lines) delta.set(key(l), round2((delta.get(key(l)) || 0) - l.units));
-      for (const l of after.lines) delta.set(key(l), round2((delta.get(key(l)) || 0) + l.units));
-      const cat = catalog(); const notPriced = [];
-      const reprice = (section, code, units) => {
-        try { const e = R.estimateLine(cat, { section, code, units, date: clock.today() }); return { section: e.section, code: e.code, description: e.description, units: e.units, unitPrice: e.unitPrice, amount: e.amount }; }
-        catch (e) { notPriced.push(`${code}: ${e.message}`); return null; }
-      };
-      // Fewer units come off the request's lines with that code in order (a code can be on more than one line);
-      // more units go on the first line with that code, or on a new line.
-      const lines = [];
-      for (const l of r.estimateLines) {
-        const k = key(l); let d = delta.get(k) || 0;
-        if (!d) { lines.push(l); continue; }
-        let units = l.units;
-        if (d < 0) { const take = Math.min(units, -d); units = round2(units - take); d = round2(d + take); } else { units = round2(units + d); d = 0; }
-        delta.set(k, d);
-        if (units > 0) { const p = units === l.units ? l : reprice(l.section, l.code, units); if (p) lines.push(p); }
-      }
-      for (const [k, d] of delta) {
-        if (d <= 0) continue;
-        const [section, code] = k.split('|');
-        const p = reprice(section, code, d);
-        if (p) lines.push(p);
-      }
-      if (notPriced.length) fail(`The estimate could not be updated, so the stains were not changed: ${notPriced.join('; ')}.`);
-      r.estimateLines = lines;
-      r.estimateTotal = R.sumMoney(lines.map((l) => l.amount));
-      if (w.source !== 'NEW_REQUEST') r.description = text(IHC.summarize(w, stainLookup(w)), 1000);
-      if (r.estimateTotal !== was) audit('REQUEST_ESTIMATE_CHANGED', 'request', r.id, `${r.number}: estimate $${was.toFixed(2)} → $${r.estimateTotal.toFixed(2)} after a stain change on ${w.number}`);
-      Object.assign(result, { estimateBefore: was, estimateAfter: r.estimateTotal });
-      const nas = nasOf(r);
-      if (nas) { const u = nasUsage(nas); if (u.over) result.warning = `The requests on NAS# ${nas.number}${u.outside ? ', with what NAS billed before them,' : ''} now come to $${u.committed.toFixed(2)}, more than the $${nas.authorized.toFixed(2)} authorized.`; }
-    }
+    if (r) reviseIhcEstimate(w, r, before, result, `a stain change on ${w.number}`, 'the stains were not changed');
     audit('IHC_STAINS_CHANGED', 'ihc', w.id, `${parts.join('; ')}${reason ? `. Reason: ${reason}` : ''}`);
     commit();
     return result;
@@ -3022,7 +3272,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       const subj = subjects.find((x) => x.sampleIndex === i) || subjects[i];
       const src = subj?.sourceSubjectId ? state.subjects.find((x) => x.id === subj.sourceSubjectId) : null;
       const srcReq = src ? state.requests.find((x) => x.id === src.requestId) : null;
-      return { ...s, phl: subj?.phl || '', source: src ? { phl: src.phl, requestId: srcReq.id, requestNumber: srcReq.number } : null };
+      return { ...s, index: i, leftOut: !!s.leftOut, phl: subj?.phl || '', source: src ? { phl: src.phl, requestId: srcReq.id, requestNumber: srcReq.number } : null };
     });
     const uses = orderReagents(w);
     const stains = w.stains.map((s, si) => ({
@@ -3030,7 +3280,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       kindLabel: s.snapshot ? IHC.kindLabel(s.snapshot) : 'New antibody',
       antibodies: uses.filter((u) => u.stainIndex === si).map(useView),
     }));
-    return { request: { id: r.id, number: r.number, piName: piName(r.pi), due: r.due }, web: { id: w.id, number: w.number, pathologist: w.pathologist, submittedOn: w.submittedOn, he: w.he, unstained: w.unstained, scan: w.scan, additional: w.additional, species: w.species, fixativeUsed: w.fixativeUsed, fixDate: w.fixDate }, blocks, stains, perSlideUl: DEFAULT_PER_SLIDE_UL };
+    return { request: { id: r.id, number: r.number, piName: piName(r.pi), due: r.due }, web: { id: w.id, number: w.number, workStatus: w.workStatus || 'Not started', requestOpen: r.status === 'Open', pathologist: w.pathologist, submittedOn: w.submittedOn, he: w.he, unstained: w.unstained, scan: w.scan, additional: w.additional, species: w.species, fixativeUsed: w.fixativeUsed, fixDate: w.fixDate }, blocks, stains, perSlideUl: DEFAULT_PER_SLIDE_UL };
   }
 
   // ---------- terminology library (INHAND / SEND) ----------
@@ -4453,19 +4703,27 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     // A NAS request that came with its own scope keeps it; otherwise the estimate's price list lines become its scope.
     const ownScope = Array.isArray(nas.scope) && nas.scope.length > 0;
     const fromEstimate = !ownScope && scope.length > 0;
+    // Work not on the price list goes to New request as labor (HP009002) with its description; see ESTX.laborLinesOf.
+    const laborItem = priceList.items.find((i) => i.code === ESTX.LABOR_CODE);
+    const laborOpts = { laborPrice: laborItem?.price, laborSections: laborItem?.sections || [] };
+    const laborOk = laborOpts.laborPrice > 0;
     if (fromEstimate) {
       nas.scope = scope;
       nas.scopeIhc = ESTX.ihcScopeOf(e, phaseIdx);
       nas.scopeIhcOrders = ESTX.ihcOrdersOf(e, phaseIdx);
       // Each phase on its own too, so each request made from the NAS request can start from its phase (pilot, main study).
       const picked = phaseIdx || e.phases.map((_, i) => i);
-      nas.estimatePhases = picked.map((i) => ({ name: e.phases[i].name, n: e.phases[i].n ?? null, scope: ESTX.scopeOf(e, [i]), leftOut: ESTX.leftOutOfScope(e, [i]),
+      nas.estimatePhases = picked.map((i) => ({ name: e.phases[i].name, n: e.phases[i].n ?? null, scope: ESTX.scopeOf(e, [i]),
+        leftOut: ESTX.leftOutOfScope(e, [i], { skipPriced: laborOk }), labor: ESTX.laborLinesOf(e, [i], laborOpts),
         optional: ESTX.optionalOf(e, [i]), ihcScope: ESTX.ihcScopeOf(e, [i]),
         // Each order with its stains' names, so New request can show which is which (estimate orders often have no tissue).
         ihc: ESTX.ihcOrdersOf(e, [i]).map((o) => ({ ...o, names: (o.stains || []).map((x) => (x.assayId ? assayById(x.assayId)?.name || `#${x.assayId}` : x.newAntibody?.name || 'a new antibody')) })),
-        ihcByOrder: Object.fromEntries(ESTX.ihcOrdersOf(e, [i]).map((o) => [o.id, ESTX.ihcScopeOf(e, [i], o.id)])) })).filter((x) => x.scope.length);
+        ihcByOrder: Object.fromEntries(ESTX.ihcOrdersOf(e, [i]).map((o) => [o.id, ESTX.ihcScopeOf(e, [i], o.id)])) })).filter((x) => x.scope.length || x.labor.length);
     }
-    if (!ownScope) { nas.scopeLeftOut = ESTX.leftOutOfScope(e, phaseIdx); nas.scopeOptional = ESTX.optionalOf(e, phaseIdx); }   // New request lists them
+    if (!ownScope) {   // New request lists them, and adds the labor lines
+      nas.scopeLeftOut = ESTX.leftOutOfScope(e, phaseIdx, { skipPriced: laborOk }); nas.scopeOptional = ESTX.optionalOf(e, phaseIdx);
+      nas.scopeLabor = ESTX.laborLinesOf(e, phaseIdx, laborOpts);
+    }
     nas.scopeFromEstimate = fromEstimate;
     e.nasLinks = [...links, { nasId: nas.id, phases: phaseIdx || e.phases.map((_, i) => i) }];
     e.nasId ||= nas.id;
@@ -4863,10 +5121,12 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       fail(`This image has a scan charge (${c.code}, ${c.status.toLowerCase()}) on ${req?.number || 'its request'} from before version 12. Void or adjust it on that request's Charges tab before ${doing}.`);
     }
   }
-  // Work events drive tracking: an image of a slide means the slide was scanned.
+  // Work events drive tracking: an image of a slide means the slide was scanned. Moving on to Scan charges the area the
+  // MHL number leaves (Stain, as a rule: its slides were stained) but not areas it skipped, since the image may have been
+  // matched to the wrong MHL number, or to the wrong line of an animal on a follow-on; the audit says what was skipped.
   function scannedEvent(subject, why) {
     const req = requestOf(subject);
-    if (req.areas.includes('IMAGE') && AREA_ORDER.indexOf(subject.area) < AREA_ORDER.indexOf('IMAGE')) move(subject, 'IMAGE', why);
+    if (req.areas.includes('IMAGE') && AREA_ORDER.indexOf(subject.area) < AREA_ORDER.indexOf('IMAGE')) move(subject, 'IMAGE', why, { via: 'image', areaLeftOnly: true });
   }
 
   // Put an image on the right MHL number: one whose barcode could not be read, or one matched to the wrong slide. Block
@@ -4997,6 +5257,12 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       const ini = text(body.initials, 4).toUpperCase();
       if (!/^[A-Z]{2,4}$/.test(ini)) fail('Initials are two to four letters.');
       state.settings.initials = ini;
+    }
+    // Lab manager or pathologist, for what only they may do (open question 58). The pilot has no sign-on, so this is on
+    // trust; production takes the role from the user's account.
+    if (body.role != null) {
+      if (!Object.hasOwn(ROLES, body.role)) fail('Choose a role.');
+      if (body.role === 'STAFF') delete state.settings.role; else state.settings.role = body.role;
     }
     if (body.pricingFrom != null) {
       if (!isDate(body.pricingFrom)) fail('Enter a valid date.');
@@ -5129,6 +5395,110 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return { people: added.people.length, events: added.events.length };
   }
 
+  // ---------- Reports tab ----------
+  // Staff productivity and services by investigator, for a period (a preset or two dates). The facts come from the
+  // records the work leaves (moves, approvals, sign-outs, releases, charges); core/labreports.mjs turns them into rows.
+  function reportPeriod(query) {
+    const p = LR.readPeriod({ preset: text(query.preset, 20), from: text(query.from, 10), to: text(query.to, 10) }, clock.today());
+    if (p.problem) fail(p.problem);
+    return p;
+  }
+  const periodView = (p) => ({ key: p.key, label: p.label, from: p.from, to: p.to });
+  const mhlCounts = () => { const m = new Map(); for (const s of state.subjects) m.set(s.requestId, (m.get(s.requestId) || 0) + 1); return m; };
+  const dayOf = (iso) => String(iso || '').slice(0, 10);
+
+  function productivityFacts() {
+    const facts = []; const value = [];
+    const counts = mhlCounts();
+    for (const r of state.requests) facts.push({ who: r.createdBy, key: 'requests', date: dayOf(r.createdAt) || r.received, units: counts.get(r.id) || 0, unit: 'MHL number' });
+    for (const n of Object.values(state.necropsies)) if (n?.status === 'APPROVED') facts.push({ who: n.prosector || n.approvedBy, key: 'necropsy', date: n.date || dayOf(n.approvedAt) });
+    // Blocks and slides: the work charges of each MHL number (adjustments included), credited to whoever moved it on
+    // from the area the first time; a later pass (a recut) counts as a move with no units.
+    const unitOf = (code) => priceList.items.find((i) => i.code === code)?.unit || '';
+    const work = new Map();
+    for (const c of state.charges) {
+      if (!c.workSection || c.status === 'VOID' || c.subjectId == null) continue;
+      const k = `${c.subjectId}|${c.workSection}`;
+      const w = work.get(k) || { units: 0, nouns: new Set() };
+      w.units = round2(w.units + c.units); w.nouns.add(unitOf(c.code));
+      work.set(k, w);
+    }
+    const passed = new Set();
+    // Moves made by a sign-out, an amendment or a slide image import are not someone's work in the area they left (older
+    // data has no `via`, so those are known by their note). Ids give the order: one counter for everything.
+    const madeBy = (e) => e.via || (/^(Pathology signed out|Pathology report being amended|Slide image (imported|assigned))/.test(e.note || '') ? 'note' : '');
+    const moves = [...state.events].sort((a, b) => a.id - b.id);
+    for (const e of moves) {
+      if (!LR.ACTIVITY_KEYS.includes(e.from) || AREA_ORDER.indexOf(e.to) <= AREA_ORDER.indexOf(e.from)) continue;
+      const k = `${e.subjectId}|${e.from}`;
+      if (madeBy(e)) { passed.add(k); continue; }   // its blocks or slides are nobody's to be credited with later
+      let units = 0; let unit = '';
+      if (!passed.has(k)) {
+        passed.add(k);
+        const w = WC.SECTION_OF_AREA[e.from] ? work.get(`${e.subjectId}|${WC.SECTION_OF_AREA[e.from]}`) : null;
+        if (w) { units = w.units; unit = w.nouns.size === 1 ? [...w.nouns][0] : ''; }
+      }
+      facts.push({ who: e.by, key: e.from, date: e.date, units, unit });
+    }
+    for (const x of state.wsi.images) { const h = x.history?.[0]; if (h) facts.push({ who: h.by, key: 'images', date: dayOf(h.at) }); }
+    for (const w of state.ihcRequests) {
+      if (w.workStatus !== 'Done' || !w.doneOn) continue;
+      facts.push({ who: w.assignedTo || w.workBy, key: 'ihc', date: w.doneOn, units: (w.samples || []).filter((x) => !x.leftOut).length * ((w.stains || []).length + (w.he?.on ? Number(w.he.perBlock) || 0 : 0)), unit: 'slide' });
+    }
+    for (const c of Object.values(state.pathology)) for (const v of c?.versions || []) facts.push({ who: v.signedBy, key: 'pathology', date: dayOf(v.signedAt), units: PATH.slidesRead({ tissues: v.tissues || [] }), unit: 'slide' });
+    for (const r of state.bloodwork.results) if (r.status === 'RELEASED' && r.reviewedBy) facts.push({ who: r.reviewedBy, key: 'bloodwork', date: dayOf(r.reviewedAt) || r.testedOn });
+    for (const c of state.bloodwork.cytology) for (const v of c.versions || []) facts.push({ who: v.signedBy, key: 'cytology', date: dayOf(v.signedAt) });
+    for (const e of state.estimates) if (e.sentBy && e.sentOn) facts.push({ who: e.sentBy, key: 'estimates', date: e.sentOn });
+    for (const c of state.charges) {
+      if (c.status === 'VOID') continue;
+      if (c.approvedBy && c.approvedAt) facts.push({ who: c.approvedBy, key: 'qc', date: dayOf(c.approvedAt) });
+      // Work charged: the charges the person's own work made (necropsy approvals, sign-outs, releases, samples moved on),
+      // not histology charged by a sign-out's or an image's move.
+      if (c.sourceType === 'EVENT' && !c.workVia) value.push({ who: c.enteredBy, date: c.date, amount: c.amount });
+    }
+    return { facts, value };
+  }
+
+  function productivityReport({ query }) {
+    const period = reportPeriod(query);
+    const { facts, value } = productivityFacts();
+    return { period: periodView(period), presets: period.presets, activities: LR.ACTIVITIES, ...LR.productivity(facts, value, period) };
+  }
+
+  function productivityCsv({ query }) {
+    const rep = productivityReport({ query });
+    const acts = rep.used.map((k) => LR.ACTIVITIES.find((a) => a.key === k));
+    const head = ['Initials', ...acts.flatMap((a) => (a.units ? [a.label, `${a.label} (${a.units})`] : [a.label])), 'Work charged ($)'];
+    const row = (who, get, value) => [who, ...acts.flatMap((a) => { const x = get(a.key) || { count: 0, units: 0 }; return a.units ? [x.count, x.units] : [x.count]; }), value.toFixed(2)];
+    const rows = [head, ...rep.people.map((p) => row(p.who, (k) => p.activities[k], p.value)), row('All staff', (k) => rep.totals[k], rep.value)];
+    return csvFile(`staff-productivity-${rep.period.from}-to-${rep.period.to}.csv`, [[`Staff productivity, ${rep.period.label}: ${rep.period.from} to ${rep.period.to}`], ...rows]);
+  }
+
+  function investigatorReport({ query }) {
+    const period = reportPeriod(query);
+    const status = LR.INVESTIGATOR_STATUSES.some(([k]) => k === query.status) ? query.status : 'all';
+    const counts = mhlCounts();
+    const requests = state.requests.map((r) => ({ id: r.id, number: r.number, type: REQUEST_TYPES[r.type]?.name || r.type, status: r.status, received: r.received, pi: r.pi,
+      nasNumber: nasOf(r)?.number || '', mhl: counts.get(r.id) || 0 }));
+    const out = LR.investigatorServices({ charges: state.charges, requests, items: priceList.items, sections: priceList.sections, period, status });
+    return { period: periodView(period), presets: period.presets, status, statuses: LR.INVESTIGATOR_STATUSES, sectionNames: Object.fromEntries(priceList.sections.map((s) => [s.code, s.name])), ...out };
+  }
+
+  function investigatorCsv({ query }) {
+    const rep = investigatorReport({ query });
+    const statusLabel = LR.INVESTIGATOR_STATUSES.find(([k]) => k === rep.status)[1];
+    const rows = [[`Services by investigator, ${rep.period.label}: ${rep.period.from} to ${rep.period.to}; ${statusLabel}`],
+      ['Investigator', 'Institute', 'Requests', 'Section', 'Code', 'Description', 'Unit', 'Units', 'Amount ($)']];
+    for (const g of rep.investigators) {
+      const reqs = g.requests.map((r) => r.number).join(' ');
+      for (const s of g.services) rows.push([g.name, g.inst, reqs, rep.sectionNames[s.section] || s.section, s.code, s.description, s.unit, s.units, s.amount.toFixed(2)]);
+      if (!g.services.length) rows.push([g.name, g.inst, reqs, '', '', 'No charges in the period yet', '', '', '0.00']);
+      rows.push([g.name, g.inst, reqs, 'Total', '', '', '', '', g.total.toFixed(2)]);
+    }
+    rows.push(['All investigators', '', '', 'Total', '', '', '', '', rep.totals.total.toFixed(2)]);
+    return csvFile(`services-by-investigator-${rep.period.from}-to-${rep.period.to}.csv`, rows);
+  }
+
   function exportAll() {
     return { __file: { name: `mhl-lims-pilot-backup-${clock.today()}.json`, type: 'application/json', content: JSON.stringify(state, null, 2) } };
   }
@@ -5167,6 +5537,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['GET', /^\/api\/nas$/, listNas],
     ['POST', /^\/api\/nas\/import\/check$/, checkNasImport],
     ['POST', /^\/api\/nas\/import$/, applyNasImport],
+    ['POST', /^\/api\/nas\/close-year-end$/, closeYearEnd],
     ['GET', /^\/api\/nas\/imports$/, listNasImports],
     ['POST', /^\/api\/nas$/, addNas],
     ['GET', /^\/api\/price-list$/, getPriceList],
@@ -5205,6 +5576,10 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['POST', /^\/api\/pathology\/(\d+)\/signout$/, signOutCase],
     ['POST', /^\/api\/pathology\/(\d+)\/amend$/, amendCase],
     ['GET', /^\/api\/reports\/(\d+)$/, animalReport],
+    ['GET', /^\/api\/reports\/productivity$/, productivityReport],
+    ['GET', /^\/api\/reports\/productivity\.csv$/, productivityCsv],
+    ['GET', /^\/api\/reports\/investigators$/, investigatorReport],
+    ['GET', /^\/api\/reports\/investigators\.csv$/, investigatorCsv],
     ['GET', /^\/api\/studies\/(\d+)\/pathology$/, studyPathology],
     ['GET', /^\/api\/studies\/(\d+)\/report\/necropsy$/, studyNecropsyReport],
     ['GET', /^\/api\/studies\/(\d+)\/report\/pathology$/, studyPathologyReport],
@@ -5213,6 +5588,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['GET', /^\/api\/requests\/(\d+)\/pathology$/, requestPathology],
     ['GET', /^\/api\/requests\/(\d+)\/pathology\.csv$/, ({ params }) => { const r = getRequest(params[0]); return pathologyCsv(subjectsOf(r), `${r.number}-pathology.csv`); }],
     ['POST', /^\/api\/requests\/(\d+)\/add-pathology$/, addPathologyArea],
+    ['PUT', /^\/api\/requests\/(\d+)\/assign$/, assignRequest],
+    ['PUT', /^\/api\/requests\/(\d+)\/animal-list$/, updateAnimalList],
     ['GET', /^\/api\/ihc\/assays$/, listAssays],
     ['GET', /^\/api\/ihc\/choices$/, assayChoices],
     ['POST', /^\/api\/ihc\/assays$/, addAssay],
@@ -5239,6 +5616,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['POST', /^\/api\/ihc\/requests\/assign$/, assignIhc],
     ['POST', /^\/api\/ihc\/requests\/(\d+)\/work$/, ihcWork],
     ['PUT', /^\/api\/ihc\/requests\/(\d+)\/stains$/, changeIhcStains],
+    ['PUT', /^\/api\/ihc\/requests\/(\d+)\/left-out$/, leaveOutIhcBlocks],
     ['GET', /^\/api\/xenium$/, listXenium],
     ['POST', /^\/api\/xenium\/runs$/, createRun],
     ['GET', /^\/api\/xenium\/runs\/(\d+)$/, runDetail],
@@ -5336,7 +5714,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
         if (m !== method) continue;
         const match = path.match(re);
         if (!match) continue;
+        workLog = [];
         const result = fn({ params: match.slice(1), query, body: body || {} });
+        if (workLog.length) { auditWork(); workLog = []; commit(); }
         if (result && result.__file) return { status: 200, file: result.__file };
         return { status: 200, json: result };
       }

@@ -196,7 +196,7 @@ test('every request has a Necropsy tab summary: status, prosector, weights and f
   const order = [...src.match(/const TABS = \[([\s\S]*?)\];/)[1].matchAll(/'(\w+)', '([^']+)'/g)].map((m) => m[2]);
   assert.deepEqual(order, ['Overview', 'Labels', 'Estimate', 'Necropsy', 'Bloodwork', 'Pathology', 'Slide images', 'Charges', 'History']);
   const nav = readFileSync(path.join(here, '..', 'web', 'index.html'), 'utf8');
-  assert.deepEqual([...nav.matchAll(/data-tab="\w+"[^>]*>([^<]+)</g)].map((m) => m[1]), ['Look up', 'Estimates', 'New request', 'Necropsy', 'Bloodwork', 'Pathology', 'Molecular', 'WSI', 'Billing', 'Calendar']);
+  assert.deepEqual([...nav.matchAll(/data-tab="\w+"[^>]*>([^<]+)</g)].map((m) => m[1]), ['Look up', 'Estimates', 'New request', 'Necropsy', 'Bloodwork', 'Pathology', 'Molecular', 'WSI', 'Billing', 'Reports', 'Calendar']);
 });
 
 // ---------- study reports ----------

@@ -99,7 +99,7 @@ test('the template is a real workbook: request details on top, the headings, dro
   const { format, sheets } = await readSheets(bytes, 'template.xlsx');
   assert.deepEqual([format, sheets.map((s) => s.name)], ['xlsx', ['Animals', 'Instructions']]);
   const pick = A.pickSheet(sheets);
-  assert.deepEqual([pick.sheet.name, pick.header.row, Object.keys(pick.header.map).length], ['Animals', 6, 11]);
+  assert.deepEqual([pick.sheet.name, pick.header.row, Object.keys(pick.header.map).length], ['Animals', 6, 13]);
   assert.equal(sheets[0].grid[1][1], 'Abernathy, Grace');
   const xml = new TextDecoder().decode(bytes);
   assert.match(xml, /<dataValidation type="list"[^>]*sqref="C8:C/);

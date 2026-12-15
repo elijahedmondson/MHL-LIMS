@@ -26,11 +26,17 @@ export const COLUMNS = [
   { key: 'treatment', title: 'Treatment', max: 200, help: 'The treatment or dose of the animal\'s group.', example: 'Vehicle, daily oral gavage',
     aliases: ['treatment', 'treatments', 'dose', 'dosing', 'compound', 'test article', 'regimen', 'drug'] },
   { key: 'priority', title: 'Priority', max: 20, help: 'Routine, or STAT if MHL should do it first.', example: 'Routine', aliases: ['priority', 'stat', 'urgent', 'urgency'] },
+  // Optional (the lab, December 2026: open question 57): when the investigator wants the necropsy, and the tissues
+  // wanted when they differ from the necropsy protocol. Shown on the animal's necropsy page.
+  { key: 'necropsyDate', title: 'Requested necropsy date', max: 30, help: 'Optional. The day you would like the necropsy, year-month-day.', example: '2026-12-21',
+    aliases: ['requested necropsy date', 'necropsy date', 'date of necropsy', 'harvest date', 'sac date', 'euthanasia date', 'termination date', 'takedown date'] },
+  { key: 'tissues', title: 'Tissues, if different from the protocol', max: 300, help: 'Optional. The tissues wanted for this animal, if they differ from the necropsy protocol.', example: 'Lung, liver and tumor only',
+    aliases: ['tissues if different from the protocol', 'tissues', 'tissue', 'tissues wanted', 'tissues to collect', 'organs wanted', 'organs to collect'] },
   { key: 'notes', title: 'Notes', max: 300, help: 'Anything MHL should know about this animal.', example: 'Tumor ulcerated', aliases: ['notes', 'note', 'comments', 'comment', 'remarks', 'observations', 'other'] },
 ];
 // Header words that can start a longer header ("Sex (M/F)", "Date of birth (yyyy-mm-dd)"); generic words such as
 // "animal" or "id" match only on their own.
-const PREFIXES = ['animal id', 'mouse id', 'ear tag', 'group', 'sex', 'gender', 'strain', 'genotype', 'date of birth', 'dob', 'birth date', 'age', 'cage', 'treatment', 'priority', 'notes', 'comments'];
+const PREFIXES = ['animal id', 'mouse id', 'ear tag', 'group', 'sex', 'gender', 'strain', 'genotype', 'date of birth', 'dob', 'birth date', 'age', 'cage', 'treatment', 'priority', 'requested necropsy date', 'necropsy date', 'tissues', 'notes', 'comments'];
 // IDs that could head any table (an instrument export has "Sample ID"): enough for a header only beside another column.
 const GENERIC_ID = ['id', 'sample', 'sample id', 'subject', 'subject id', 'case', 'case id', 'specimen id', 'tag', 'tag no'];
 
@@ -143,7 +149,7 @@ export function parsePriority(v) {
 
 // One animal, checked. phi: human material, where a date of birth is not kept. Used for the spreadsheet's lines and
 // again by the core for what the browser sends.
-export function normalizeAnimal(raw, { phi = false, today, order = null, date1904 = false }) {
+export function normalizeAnimal(raw, { phi = false, today, order = null, necropsyOrder = null, date1904 = false }) {
   const problems = []; const warnings = [];
   const txt = (k) => String(raw[k] ?? '').replace(/[\r\n\t]+/g, ' ').trim();
   const a = {};
@@ -165,6 +171,19 @@ export function normalizeAnimal(raw, { phi = false, today, order = null, date190
       else if (d.value > today) problems.push(`The date of birth ${d.value} is in the future.`);
       else if (d.value < oldest) problems.push(`The date of birth reads as ${d.value}, more than 30 years ago. Check the column: a year or an ID in it reads as a date.`);
       if (d.value) a.dob = d.value;
+    }
+  }
+  // The column is optional, so a date that cannot be read ("TBD", "week 12") is left out with a warning, never a problem
+  // that stops the list; like a date of birth, it is not kept for human samples or organoid lines.
+  if (a.necropsyDate) {
+    if (phi) { warnings.push('Requested necropsy dates are not kept for human samples or organoid lines; they were left out.'); a.necropsyDate = ''; }
+    else {
+      const d = parseDate(a.necropsyDate, today, { order: necropsyOrder, date1904 });
+      if (d.error) { warnings.push(`The requested necropsy date “${a.necropsyDate}” could not be read as a date, so it was left out; use year-month-day.`); a.necropsyDate = ''; }
+      else {
+        a.necropsyDate = d.value;
+        if (d.value < today) warnings.push('Some requested necropsy dates have passed.');
+      }
     }
   }
   // An age over 89 identifies a person; it is kept as "90 or older".
@@ -197,10 +216,12 @@ export function parseAnimalList(grid, { phi = false, groups = null, study = true
   for (let r = end; r < grid.length; r++) if (!blank(r)) below.push(r + 1);
   if (below.length) warnings.push(`Line${below.length === 1 ? '' : 's'} ${below.length === 1 ? below[0] : `${below[0]} to ${below.at(-1)}`}, below ${stoppedAt ? 'a totals or signature line' : 'an empty line'}, ${below.length === 1 ? 'was' : 'were'} not read. If ${below.length === 1 ? 'it is an animal' : 'they are animals'}, ${stoppedAt ? 'move them above it' : 'remove the empty line'} and read the file again.`);
   const order = h.map.dob != null ? dateOrder(animals.map((a) => cell(a.row - 1, 'dob'))) : 'MDY';
+  // The necropsy dates are read in their own column's order (day first if any day is over 12), not the dates of birth's.
+  const nOrder = h.map.necropsyDate != null ? dateOrder(animals.map((a) => cell(a.row - 1, 'necropsyDate'))) : null;
   if (order === 'MIXED') problems.push('The dates of birth mix day-first and month-first (some read as 16/7, others as 7/16). Write them as year-month-day, for example 2026-05-04.');
   for (const a of animals) {
     const raw = Object.fromEntries(Object.keys(h.map).map((k) => [k, cell(a.row - 1, k)]));
-    const { animal, problems: p, warnings: w } = normalizeAnimal(raw, { phi, today, order: order === 'MIXED' ? null : order, date1904 });
+    const { animal, problems: p, warnings: w } = normalizeAnimal(raw, { phi, today, order: order === 'MIXED' ? null : order, necropsyOrder: nOrder === 'MIXED' ? null : nOrder, date1904 });
     Object.assign(a, animal, { problems: p, warnings: w });
   }
   if (!animals.length) problems.push('The sheet has a header row but no animals under it.');
@@ -269,7 +290,7 @@ export function groupsFromAnimals(animals) {
 // The sheets for xlsxwrite.writeXlsx: the list itself (request details at the top, the header row, drop-downs) and
 // the instructions. phi leaves out the date of birth.
 export function templateSheets({ investigator = '', nasNumber = '', study = '', speciesName = '', expected = null, groups = [], phi = false }) {
-  const cols = COLUMNS.filter((c) => !(phi && c.key === 'dob'));
+  const cols = COLUMNS.filter((c) => !(phi && (c.key === 'dob' || c.key === 'necropsyDate')));
   const HEADER_ROW = 6;   // zero-based: the seventh row
   const lastRow = HEADER_ROW + Math.max(expected || 0, 50) + 50;
   const at = (key) => cols.findIndex((c) => c.key === key);
@@ -286,7 +307,7 @@ export function templateSheets({ investigator = '', nasNumber = '', study = '', 
       [],
       cols.map((c) => ({ v: c.title, style: 'header' })),
     ],
-    cols: cols.map((c) => ({ label: 14, groupCode: 10, sex: 7, strain: 18, genotype: 24, dob: 14, age: 10, cage: 10, treatment: 28, priority: 10, notes: 34 }[c.key])),
+    cols: cols.map((c) => ({ label: 14, groupCode: 10, sex: 7, strain: 18, genotype: 24, dob: 14, age: 10, cage: 10, treatment: 28, priority: 10, necropsyDate: 14, tissues: 30, notes: 34 }[c.key])),
     freezeRows: HEADER_ROW + 1,
     merges: [`A5:${letter(cols.length - 1)}5`],
     validations: [
@@ -297,6 +318,7 @@ export function templateSheets({ investigator = '', nasNumber = '', study = '', 
     ],
     // IDs and cage numbers as text, so 0042 stays 0042; dates in year-month-day.
     styledColumns: [...(at('dob') >= 0 ? [{ col: at('dob'), fromRow: HEADER_ROW + 1, toRow: lastRow, style: 'date' }] : []),
+      ...(at('necropsyDate') >= 0 ? [{ col: at('necropsyDate'), fromRow: HEADER_ROW + 1, toRow: lastRow, style: 'date' }] : []),
       { col: at('label'), fromRow: HEADER_ROW + 1, toRow: lastRow, style: 'text' }, { col: at('cage'), fromRow: HEADER_ROW + 1, toRow: lastRow, style: 'text' }],
   };
   const instructions = {
