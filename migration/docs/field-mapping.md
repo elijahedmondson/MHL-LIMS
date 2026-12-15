@@ -73,7 +73,7 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 | Legacy | Target | Rule | Basis |
 |---|---|---|---|
 | `tblOrgans` | `ref.Organ` | name is the code; `OrganID` → `LegacyZaphodOrganId`; paired-organ flag not loaded | Assumed columns |
-| `tblDiagnosis` | `ref.Diagnosis`, `ref.DiagnosisOrgan` | one row per term; Code N → neoplasm | Assumed columns; N **Guess** (open questions 21, 28) |
+| `tblDiagnosis` | `ref.Diagnosis`, `ref.DiagnosisOrgan` | one row per term; Code `Np` → neoplasm (Code says what entry asks for: `Gr` severity + distribution, `Np` neoplasm type, `HN` a `tblHN` value, `Hx` paired-organ side) | Columns confirmed by the December 2026 snapshot; codes **Known** from Zaphod source (`Organs.vb`, `AvailableDiagnoses.vb`); what HN means is still open (open questions 21, 28) |
 | `tblSite/Morphology/Shape/Color/Consistency/Fate/Condition/Distribution/PairedOrgans` | `ref.DictionaryTerm` | terms added if missing | Assumed columns |
 | `tblNecropsyProtocols`, `tblNecropsyProtocolSteps` | `path.NecropsyProtocol`, `path.NecropsyProtocolOrgan` | fixative, freeze, measure-organ, trim protocols stay in stage | Known |
 | `tblStudies` (+ `vwStudies`, `tblACUC`) | `lims.Study` | `InvestigatorID` assumed = `ssg_investigators.i_inves_no`; latest ACUC row | Known; investigator link **Assumed** |

@@ -2,7 +2,7 @@
 
 This folder brings the old tracking/billing history (PHL requests, PHL numbers, tracking, charges) and the old Zaphod studies (animals, necropsy, pathology) into the LIMS database.
 
-> **Status: written from the legacy source code, not yet run.** No legacy database or SQL Server was available while this was written, so none of these scripts has been executed. Expect a round of small fixes on the first real run, exactly as with the C# code. Everything is built to fail safely: legacy databases are only ever read, each loader runs in one transaction, and every correction or skipped row is logged.
+> **Status: written from the legacy source code; the loaders have not been run yet.** No SQL Server was available while they were written. The read-only snapshot ran on 14 December 2026 and found every column the loaders need in ZAPHOD and FASDATA, but no copy or load has been run. Expect a round of small fixes on the first real run, exactly as with the C# code. Everything is built to fail safely: legacy databases are only ever read, each loader runs in one transaction, and every correction or skipped row is logged.
 
 ## How it works
 
@@ -29,6 +29,7 @@ This folder brings the old tracking/billing history (PHL requests, PHL numbers, 
 |---|---|---|---|
 | 1 | Copy `config\sources.example.psd1` to `config\sources.psd1` and fill in server and database names | — | no user names or passwords go in this file |
 | 2 | Look at the legacy schemas (read-only) | `.\scripts\Invoke-LegacySchemaSnapshot.ps1 -ConfigPath .\config\sources.psd1` | "read-only access confirmed"; row counts and date ranges in `out\*.csv` |
+| 2a | Optional: answer open questions from the legacy data (read-only) | `.\scripts\Invoke-OpenQuestionLookups.ps1 -ConfigPath .\config\sources.psd1` | `out\lookup-summary.csv`; each `out\lookup-NN-*.csv` is the "Lookup NN" named in `docs\open-questions.md` (codes, counts, dates and amounts only) |
 | 3 | Create the support objects | `sqlcmd -S <server> -d <lims db> -E -I -f 65001 -i sql\000_support.sql` | no errors |
 | 4 | Copy the legacy tables into `stage` | `.\scripts\Copy-LegacyToStage.ps1 -ConfigPath .\config\sources.psd1` (add `-WhatIf` first) | row counts match the snapshot |
 | 5 | Check the stage tables have the columns the loaders need | run `sql\010_check_stage.sql`; **fix every BLOCKING item** | see below |
