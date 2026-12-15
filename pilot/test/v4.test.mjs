@@ -134,7 +134,7 @@ test('saved data from version 3 upgrades: protocols split, studies and necropsie
   for (const n of Object.values(old.necropsies)) { delete n.necropsyProtocolId; delete n.trimProtocolId; }
   old.version = 3;
   const core = createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
-  assert.equal(old.version, 15);   // versions 5 (slide imaging), 6 (estimates), 7 to 11 run after it
+  assert.equal(old.version, 16);   // versions 5 (slide imaging), 6 (estimates), 7 to 11 run after it
   const zap = old.studies.find((s) => s.zap === 'ZAP2231');
   assert.equal(zap.necropsyProtocolId, 3); assert.equal(zap.trimProtocolId, 3);
   const study = core.handle('GET', `/api/studies/${zap.id}`).json;
@@ -229,7 +229,7 @@ function zaphodVs2(text) {
 }
 
 test('the chemistry parser reads VS2 printouts exactly as Zaphod did, and Piccolo panels by name', () => {
-  for (const f of ['VS2-26000327A.txt', 'VS2-26000328A.txt', 'VS2-26000329A.txt']) {
+  for (const f of ['VS2-27000327A.txt', 'VS2-27000328A.txt', 'VS2-27000329A.txt']) {
     const text = sample('instruments', f).toString('utf8');
     const z = zaphodVs2(text);
     const [one] = BW.splitPrintouts(text).map(BW.parseAbaxis);
@@ -258,11 +258,11 @@ test('the Hemavet DMS export is read from a real .xls (BIFF8) and from CSV, with
   assert.equal(a.results.length, 3);
   assert.deepEqual(a.results.map((r) => r.analytes.map((x) => `${x.code}=${x.value}${x.flag}`)), b.results.map((r) => r.analytes.map((x) => `${x.code}=${x.value}${x.flag}`)));
   const r = a.results[1];
-  assert.equal(r.sampleId, '26000328A'); assert.equal(r.testedOn, '2026-11-05'); assert.equal(r.testedAt, '09:18');
+  assert.equal(r.sampleId, '27000328A'); assert.equal(r.testedOn, '2026-11-05'); assert.equal(r.testedAt, '09:18');
   assert.deepEqual(r.analytes.find((x) => x.code === 'WBC'), { code: 'WBC', value: 11.92, text: '', prefix: '', unit: '', flag: 'H', range: null });
   // Without labels in column A, the layout is chosen from the rows used: the newer format reaches row 31 (PDW).
   const bare = Array.from({ length: 32 }, () => ['', '', '', '']);
-  bare[0][3] = '26000330';
+  bare[0][3] = '27000330';
   Object.entries(BW.HEMAVET_LAYOUTS.extended).forEach(([, row], k) => { bare[row - 1][2] = String(k + 1); });
   const ext = BW.parseHemavetGrid(bare);
   assert.equal(ext.layout, 'extended');
@@ -275,10 +275,10 @@ test('bloodwork imports match MHL numbers, skip repeats, and are reviewed, relea
   assert.deepEqual([res.imported, res.matched, res.unmatched], [2, 1, 1]);
   assert.equal(call('POST', '/api/bloodwork/import', { fileName: 'again.txt', text: sample('instruments', 'Piccolo-session-2026-11-05.txt').toString('utf8') }).duplicates, 2);
   const unmatched = state.bloodwork.results.find((r) => r.status === 'UNMATCHED');
-  assert.equal(unmatched.sampleId, '2600331A');
+  assert.equal(unmatched.sampleId, '2700331A');
   assert.match(fails('POST', `/api/bloodwork/results/${unmatched.id}/release`, {}), /Assign/);
   assert.match(fails('POST', `/api/bloodwork/results/${unmatched.id}/assign`, { phl: '99999999Z' }), /not an MHL number/);
-  call('POST', `/api/bloodwork/results/${unmatched.id}/assign`, { phl: '26000331a' });
+  call('POST', `/api/bloodwork/results/${unmatched.id}/assign`, { phl: '27000331a' });
   const d = call('POST', `/api/bloodwork/results/${unmatched.id}/release`, { comment: 'Sample ID mistyped on the analyzer.' });
   assert.equal(d.result.status, 'RELEASED');
   assert.equal(d.charge.code, 'HP002205'); assert.equal(d.charge.status, 'PENDING'); assert.equal(d.charge.section, 'BLOOD');
@@ -313,7 +313,7 @@ test('cytology: differential with percentages and M:E ratio, sign-out lock and a
   const { call, fails } = fresh();
   const s = BW.differentialSummary({ Myelocytes: 30, 'Segmented neutrophils': 30, Rubricytes: 20, Metarubricytes: 10, Lymphocytes: 10 }, 'Bone marrow smear');
   assert.deepEqual([s.kind, s.total, s.me, s.pct.Lymphocytes], ['marrow', 100, 2, 10]);
-  const { id } = call('POST', '/api/bloodwork/cytology', { phl: '26000327', specimen: 'Blood smear' });
+  const { id } = call('POST', '/api/bloodwork/cytology', { phl: '27000327', specimen: 'Blood smear' });
   assert.match(fails('POST', `/api/bloodwork/cytology/${id}/sign`), /interpretation/);
   call('PUT', `/api/bloodwork/cytology/${id}`, { counts: { 'Segmented neutrophils': 22, Lymphocytes: 74, Monocytes: 4 }, rbc: { Polychromasia: '1+', Bogus: '4+' }, nrbc: 2,
     platelets: 'Adequate', interpretation: 'No significant abnormalities.' });
@@ -327,7 +327,7 @@ test('cytology: differential with percentages and M:E ratio, sign-out lock and a
 // ---------- IHC from New request ----------
 test('New request can order catalog stains: the estimate adds them, and the request gets an IHC worksheet', () => {
   const { state, call } = fresh();
-  const nas = state.nas.find((n) => !n.requestId && n.type === 'NECRO-FULL');
+  const nas = state.nas.find((n) => !n.requestId && n.type === 'NEC-PATH');
   const cd8 = state.assays.find((a) => a.status === 'Active' && a.name === 'CD8' && a.speciesTags.includes('Mouse')) || state.assays.find((a) => a.status === 'Active' && a.speciesTags.includes('Mouse'));
   const ihc = { tissue: 'Lungs', sampleType: 'BLOCK', addOn: true, he: { on: false, perBlock: 1 }, unstained: { on: true, perBlock: 2 }, scan: { x20: true, x40: false }, stains: [{ assayId: cd8.id, chromogen: 'DAB' }] };
   const est = call('POST', '/api/requests/ihc-estimate', { n: 4, species: 'MOUSE', fixative: '10%NBF', ihc });
@@ -336,7 +336,7 @@ test('New request can order catalog stains: the estimate adds them, and the requ
   assert.equal(codes.HP004002, 12, 'two unstained plus one stained slide per block, as extra sections');
   assert.equal(codes.HP006004, 4); assert.equal(codes.HP001006, 4);
   const lines = [{ section: 'NECRO', code: 'HP002001', units: 4 }, ...est.estimate.lines.map((l) => ({ section: l.section, code: l.code, units: l.units }))];
-  const res = call('POST', '/api/requests', { nasId: nas.id, type: 'NECRO-FULL', n: 4, species: 'MOUSE', lines, study: { mode: 'none' }, ihc });
+  const res = call('POST', '/api/requests', { nasId: nas.id, type: 'NEC-PATH', n: 4, species: 'MOUSE', lines, study: { mode: 'none' }, ihc });
   assert.match(res.ihcNumber, /^MH\d{2}-\d{4}$/);
   const w = state.ihcRequests.find((x) => x.number === res.ihcNumber);
   assert.deepEqual([w.status, w.source, w.requestId, w.samples.length], ['Accepted', 'NEW_REQUEST', res.id, 4]);
@@ -345,7 +345,7 @@ test('New request can order catalog stains: the estimate adds them, and the requ
   assert.deepEqual(ws.blocks.map((b) => b.phl), res.phls);
   // An IHC request (MOLEC) without stains gets no IHC order.
   const nas2 = state.nas.find((n) => !n.requestId);
-  const plain = call('POST', '/api/requests', { nasId: nas2.id, type: 'HISTO', n: 1, species: 'MOUSE', lines: [{ section: 'TRIM_EMBED', code: 'HP003003', units: 1 }], ihc: { ...ihc, stains: [], unstained: { on: false, perBlock: 1 } } });
+  const plain = call('POST', '/api/requests', { nasId: nas2.id, type: 'TRM-HSTAIN', n: 1, species: 'MOUSE', lines: [{ section: 'TRIM_EMBED', code: 'HP003003', units: 1 }], ihc: { ...ihc, stains: [], unstained: { on: false, perBlock: 1 } } });
   assert.equal(plain.ihcNumber, null);
 });
 
@@ -397,17 +397,17 @@ function tinyXlsx(sheetXml, strings) {
 
 test('xlsx cells written as <c .../> and empty rows written as <row .../> keep everything in place', async () => {
   const xml = '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" s="1"/><c r="D1" t="s"><v>1</v></c></row><row r="2"/><row r="3"><c r="C3"><v>11.92</v></c><c r="D3" t="inlineStr"><is><t>H</t></is></c></row></sheetData></worksheet>';
-  const { format, grid } = await readSheet(tinyXlsx(xml, ['ID', '26000327']), 'x.xlsx');
+  const { format, grid } = await readSheet(tinyXlsx(xml, ['ID', '27000327']), 'x.xlsx');
   assert.equal(format, 'xlsx');
-  assert.deepEqual(grid, [['ID', '', '', '26000327'], [], ['', '', '11.92', 'H']]);
+  assert.deepEqual(grid, [['ID', '', '', '27000327'], [], ['', '', '11.92', 'H']]);
 });
 
 test('a blank sample column in a Hemavet sheet is skipped, not the end of the import', () => {
   const grid = Array.from({ length: 29 }, () => Array(10).fill(''));
-  grid[0][3] = '26000327'; grid[0][7] = '26000329';   // sample 2 (columns E/F) has no ID
+  grid[0][3] = '27000327'; grid[0][7] = '27000329';   // sample 2 (columns E/F) has no ID
   grid[5][2] = '6.1'; grid[5][4] = '7.0'; grid[5][6] = '8.2';
   const r = BW.parseHemavetGrid(grid, 'original').results;
-  assert.deepEqual(r.map((x) => [x.sampleId, x.analytes.find((a) => a.code === 'WBC').value]), [['26000327', 6.1], ['26000329', 8.2]]);
+  assert.deepEqual(r.map((x) => [x.sampleId, x.analytes.find((a) => a.code === 'WBC').value]), [['27000327', 6.1], ['27000329', 8.2]]);
 });
 
 test('Zaphod protocols that share a name stay separate; protocol tables that import nothing fail', () => {
@@ -443,7 +443,7 @@ test('neoplasm SEND values that depend on behavior follow the recorded behavior'
 
 test('bloodwork edge cases: printed units, bile acids, a printout with no header, a same-day rerun', () => {
   const { state, call } = fresh();
-  const text = ['Patient ID: 26000327', '05 Nov 2026', 'GLU   9.8   mmol/L  5.0-10.7', 'BA    12    umol/L  0-35', 'ALT   41    U/L    28-132'].join('\n');
+  const text = ['Patient ID: 27000327', '05 Nov 2026', 'GLU   9.8   mmol/L  5.0-10.7', 'BA    12    umol/L  0-35', 'ALT   41    U/L    28-132'].join('\n');
   const res = call('POST', '/api/bloodwork/import', { fileName: 'mid-print capture.txt', text });
   const r = state.bloodwork.results.find((x) => x.id === res.results[0].id);
   assert.equal(r.instrument, 'ABAXIS', 'no header: the analyzer is unknown');

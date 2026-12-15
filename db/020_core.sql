@@ -280,8 +280,9 @@ GO
    Number allocation for PHL and request numbers. Replaces PHL's phl_key table,
    which had to be reset by hand each contract year. A counter row per
    (CounterName, Period) is created on first use, so a new year needs no reset.
-   Period = 0 for a never-resetting counter, or the 2-digit year when the
-   number format is year-prefixed (see docs/adr/0003-identifiers.md).
+   Period = 0 for a never-resetting counter, or the 2-digit contract year (it
+   starts on 31 August) when the number format is year-prefixed (see
+   docs/adr/0003-identifiers.md and ContractYear in Identifiers.cs).
    --------------------------------------------------------------------------- */
 CREATE TABLE lims.NumberCounter (
     CounterName  varchar(40) NOT NULL,

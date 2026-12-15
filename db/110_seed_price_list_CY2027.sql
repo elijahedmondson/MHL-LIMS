@@ -130,10 +130,10 @@ INSERT INTO billing.ChargeCodeSection (ChargeCode, SectionCode, SortOrder) VALUE
 INSERT INTO billing.ChargeCodeSection (ChargeCode, SectionCode, SortOrder) VALUES (N'PA001002', N'PATH', 78);
 INSERT INTO billing.ChargeCodeSection (ChargeCode, SectionCode, SortOrder) VALUES (N'PA001004', N'PATH', 79);
 
--- 3. Price list header (DRAFT until approved). Confirm the effective date: 2027-01-01
+-- 3. Price list header (DRAFT until approved). Effective date: 2026-08-31, the start of contract year 2027 (PHL.exe has charged these prices since then)
 DECLARE @PriceListId int = (SELECT PriceListId FROM billing.PriceList WHERE Name = N'CY2027');
 IF @PriceListId IS NULL BEGIN
-    INSERT INTO billing.PriceList (Name, EffectiveFrom, Status, SourceFile) VALUES (N'CY2027', '2027-01-01', N'DRAFT', N'MHL CY2027 Billing.xlsx');
+    INSERT INTO billing.PriceList (Name, EffectiveFrom, Status, SourceFile) VALUES (N'CY2027', '2026-08-31', N'DRAFT', N'MHL CY2027 Billing.xlsx');
     SET @PriceListId = SCOPE_IDENTITY();
 END
 ELSE IF EXISTS (SELECT 1 FROM billing.PriceList WHERE PriceListId = @PriceListId AND Status <> N'DRAFT')

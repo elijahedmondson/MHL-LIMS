@@ -76,19 +76,24 @@ ON t.MediumCode = s.MediumCode
 WHEN MATCHED THEN UPDATE SET Name = s.Name
 WHEN NOT MATCHED THEN INSERT (MediumCode, Name) VALUES (s.MediumCode, s.Name);
 
--- PLACEHOLDER: replace with PHL code set SPECI.
+-- Species: the LIMS codes (as in the pilot), each standing for one of PHL.exe's (set SPECI, December 2026; the
+-- migration maps PHL codes through legacy.MapValue SPECIES). PHL.exe has no organoid code.
 MERGE ref.Species AS t
-USING (VALUES (N'MOUSE', N'Mouse (Mus musculus)'), (N'RAT', N'Rat (Rattus norvegicus)'),
-              (N'HUMAN', N'Human'), (N'OTHER', N'Other')) AS s (SpeciesCode, Name)
+USING (VALUES (N'MOUSE', N'Mouse (Mus musculus)'), (N'RAT', N'Rat (Rattus norvegicus)'), (N'HUMAN', N'Human'),
+              (N'PDX', N'PDX model (human xenograft in mouse)'), (N'ORGANOID', N'Organoid line'), (N'BLT', N'Humanized mouse (BLT)'),
+              (N'MUSXDOG', N'Canine xenograft in mouse'), (N'DOG', N'Dog'), (N'CAT', N'Cat'), (N'LION', N'Other felid'), (N'PIG', N'Pig'),
+              (N'RABBIT', N'Rabbit'), (N'RHESUS', N'Rhesus macaque'), (N'MACAQUE', N'Macaque (PHL.exe code PM)'), (N'AGM', N'African green monkey'),
+              (N'SOOTY', N'Sooty mangabey'), (N'CHIMP', N'Chimpanzee'), (N'ZEBRAFISH', N'Zebrafish'), (N'FROG', N'Clawed frog (Xenopus)'),
+              (N'WOODCHUCK', N'Woodchuck'), (N'OTHER', N'Other')) AS s (SpeciesCode, Name)
 ON t.SpeciesCode = s.SpeciesCode
 WHEN MATCHED THEN UPDATE SET Name = s.Name
 WHEN NOT MATCHED THEN INSERT (SpeciesCode, Name) VALUES (s.SpeciesCode, s.Name);
 
--- PLACEHOLDER: replace with PHL code set FIXAT (PHL default was 10%NBF).
+-- Fixatives: PHL.exe's list (set FIXAT, December 2026). NONE is fresh or frozen tissue.
 MERGE ref.Fixative AS t
-USING (VALUES (N'10%NBF', N'10% neutral buffered formalin'), (N'4%PFA', N'4% paraformaldehyde'),
-              (N'ZNFORM', N'Zinc formalin'), (N'ETOH70', N'70% ethanol'), (N'FRESH', N'Fresh / unfixed'),
-              (N'MULTI', N'Multiple'), (N'OTHER', N'Other')) AS s (FixativeCode, Name)
+USING (VALUES (N'10%NBF', N'10% neutral buffered formalin'), (N'4%PFA', N'4% paraformaldehyde'), (N'70%ETOH', N'70% ethanol'),
+              (N'ZINCFORM', N'Zinc formalin'), (N'BOU', N'Bouin''s'), (N'CAR', N'Carnoy''s'), (N'TEL', N'Telly''s'), (N'HISTOCHO', N'HistoChoice'),
+              (N'MULTI', N'Multiple fixatives'), (N'NONE', N'None (fresh or frozen)'), (N'UNKNOWN', N'Unknown'), (N'OTHER', N'Other')) AS s (FixativeCode, Name)
 ON t.FixativeCode = s.FixativeCode
 WHEN MATCHED THEN UPDATE SET Name = s.Name
 WHEN NOT MATCHED THEN INSERT (FixativeCode, Name) VALUES (s.FixativeCode, s.Name);
@@ -103,21 +108,44 @@ ON t.SectionCode = s.SectionCode
 WHEN MATCHED THEN UPDATE SET Name = s.Name, DefaultAreaCode = s.DefaultAreaCode, SortOrder = s.SortOrder
 WHEN NOT MATCHED THEN INSERT (SectionCode, Name, DefaultAreaCode, SortOrder) VALUES (s.SectionCode, s.Name, s.DefaultAreaCode, s.SortOrder);
 
--- PLACEHOLDER: replace with PHL code set REQTY ("path thru lab" = start area).
+-- Request types: PHL.exe's 22 active ones (set REQTY, December 2026) and XENIUM (the LIMS's own; PHL.exe has none). Every request is the MHL lab's (HP):
+-- the pathology lab stopped making its own in July 2022. Turnaround days are guesses (PHL.exe's TURNA covers only
+-- retired types); the pilot's core/defs.mjs REQUEST_TYPES has each type's work areas and estimate plan.
 MERGE ref.RequestType AS t
 USING (VALUES
-    (N'NECRO-FULL', N'Necropsy, histology and pathology', N'HP', N'NECRO', 30, 1),
-    (N'HISTO',      N'Histology only (fixed tissue received)', N'HP', N'TRIMM', 14, 2),
-    (N'CUT-STAIN',  N'Sectioning and staining of blocks', N'HP', N'MICRO', 10, 3),
-    (N'MOLEC',      N'IHC / RNAscope / multiplex IF', N'HP', N'STAIN', 21, 4),
-    (N'SCAN',       N'Slide scanning only', N'HP', N'IMAGE', 5, 5),
-    (N'XENIUM',     N'10x Xenium spatial', N'HP', N'SPATL', 30, 6),
-    (N'PATH-ONLY',  N'Pathology review of submitted slides', N'PA', N'PATHO', 14, 7)
+    (N'NEC-PATH', N'Necropsy, stained slides and pathology', N'HP', N'NECRO', 30, 1),
+    (N'NEC-HSTAIN', N'Necropsy and stained slides, no pathology', N'HP', N'NECRO', 21, 2),
+    (N'NEC-MCRT', N'Necropsy to unstained slides', N'HP', N'NECRO', 14, 3),
+    (N'NEC-BLOCK', N'Necropsy to paraffin blocks', N'HP', N'NECRO', 14, 4),
+    (N'NEC-TISSUE', N'Necropsy, tissue harvest only', N'HP', N'NECRO', 7, 5),
+    (N'NEC-MOLEC', N'Necropsy with molecular work and pathology', N'HP', N'NECRO', 30, 6),
+    (N'TRM-PATH', N'Fixed tissue to stained slides, with pathology', N'HP', N'TRIMM', 21, 7),
+    (N'TRM-HSTAIN', N'Fixed tissue to stained slides, no pathology', N'HP', N'TRIMM', 14, 8),
+    (N'TRM-MCRT', N'Fixed tissue to unstained slides', N'HP', N'TRIMM', 10, 9),
+    (N'TRM-BLOCK', N'Fixed tissue to paraffin blocks', N'HP', N'TRIMM', 10, 10),
+    (N'TRM-MOLEC', N'Fixed tissue with molecular work and pathology', N'HP', N'TRIMM', 30, 11),
+    (N'MCRT-STAIN', N'Stained slides from blocks, no pathology', N'HP', N'MICRO', 14, 12),
+    (N'MCRT-PATH', N'Stained slides from blocks, with pathology', N'HP', N'MICRO', 21, 13),
+    (N'MCRT-ONLY', N'Sections from blocks only (serial, step or complex)', N'HP', N'MICRO', 7, 14),
+    (N'MCRT-MOLEC', N'Molecular work from blocks or cores, with pathology', N'HP', N'MICRO', 30, 15),
+    (N'STAIN-ONLY', N'Staining of unstained slides, no pathology', N'HP', N'STAIN', 7, 16),
+    (N'STAIN-PATH', N'Staining of unstained slides, with pathology', N'HP', N'STAIN', 14, 17),
+    (N'PATH-ONLY', N'Pathology of slides or digital images', N'HP', N'PATHO', 14, 18),
+    (N'IMAGE-WSI', N'Slide scanning only', N'HP', N'IMAGE', 5, 19),
+    (N'BLOOD', N'Blood (clinical pathology)', N'HP', N'BLOOD', 3, 20),
+    (N'XENIUM', N'10x Xenium spatial', N'HP', N'MICRO', 30, 21),
+    (N'LABOR', N'Labor', N'HP', N'ENTRY', 14, 22),
+    (N'TECH-DEV', N'Technical development', N'HP', N'ENTRY', 30, 23)
 ) AS s (RequestTypeCode, Name, LabCode, StartAreaCode, TurnaroundDays, SortOrder)
 ON t.RequestTypeCode = s.RequestTypeCode
 WHEN MATCHED THEN UPDATE SET Name = s.Name, LabCode = s.LabCode, StartAreaCode = s.StartAreaCode, TurnaroundDays = s.TurnaroundDays, SortOrder = s.SortOrder
 WHEN NOT MATCHED THEN INSERT (RequestTypeCode, Name, LabCode, StartAreaCode, TurnaroundDays, SortOrder)
                       VALUES (s.RequestTypeCode, s.Name, s.LabCode, s.StartAreaCode, s.TurnaroundDays, s.SortOrder);
+
+-- Codes the first versions of this script seeded and PHL.exe's lists replaced (December 2026): kept for any rows that
+-- use them, but no longer offered.
+UPDATE ref.RequestType SET IsActive = 0 WHERE RequestTypeCode IN (N'NECRO-FULL', N'HISTO', N'CUT-STAIN', N'MOLEC', N'SCAN');
+UPDATE ref.Fixative SET IsActive = 0 WHERE FixativeCode IN (N'ZNFORM', N'ETOH70', N'FRESH');
 
 MERGE sec.Role AS t
 USING (VALUES

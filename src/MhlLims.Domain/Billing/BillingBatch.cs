@@ -6,7 +6,10 @@ public enum BillingBatchStatus { Open, Released }
 
 /// <summary>
 /// A billing run for one lab and period. Releasing it locks every included line and records
-/// what was exported. Lines belong to the lab of their charge code (HP or PA).
+/// what was exported. Lines belong to the lab of their request, as in PHL.exe: since the pathology lab stopped making
+/// requests (July 2022) its codes (PA001002, PA001004) are charged on MHL requests and go in the HP batch. A caller
+/// that does not pass the request's lab gets the old rule (the lab of the charge code). Mirrors isEligible in
+/// tools/rules-reference/rules.mjs.
 /// Save the batch before releasing it so it has an Id to stamp on the lines.
 /// </summary>
 public class BillingBatch
@@ -42,20 +45,25 @@ public class BillingBatch
         };
     }
 
-    public bool IsEligible(ChargeLine line) =>
+    /// <param name="requestLab">The lab of the line's request (HP); null to place the line by its code.</param>
+    public bool IsEligible(ChargeLine line, string? requestLab = null) =>
         line.Status == ChargeLineStatus.Approved
         && line.ChargeDate >= PeriodStart
         && line.ChargeDate <= PeriodEnd
-        && line.ChargeCode.StartsWith(LabCode, StringComparison.OrdinalIgnoreCase);
+        && (!string.IsNullOrEmpty(requestLab)
+            ? string.Equals(requestLab, LabCode, StringComparison.OrdinalIgnoreCase)
+            : line.ChargeCode.StartsWith(LabCode, StringComparison.OrdinalIgnoreCase));
 
-    public IReadOnlyList<ChargeLine> SelectEligible(IEnumerable<ChargeLine> lines) => lines.Where(IsEligible).ToList();
+    public IReadOnlyList<ChargeLine> SelectEligible(IEnumerable<ChargeLine> lines, Func<ChargeLine, string?>? labOfRequest = null) =>
+        lines.Where(l => IsEligible(l, labOfRequest?.Invoke(l))).ToList();
 
-    public void Release(IReadOnlyCollection<ChargeLine> lines, int releasedByUserId, DateTime utcNow, string exportFormat, string exportFileName)
+    public void Release(IReadOnlyCollection<ChargeLine> lines, int releasedByUserId, DateTime utcNow, string exportFormat, string exportFileName,
+        Func<ChargeLine, string?>? labOfRequest = null)
     {
         if (Status != BillingBatchStatus.Open) throw new DomainException("This billing batch has already been released.");
         if (Id == 0) throw new DomainException("Save the billing batch before releasing it.");
         if (lines.Count == 0) throw new DomainException("There are no approved charge lines in this lab and period to release.");
-        var ineligible = lines.FirstOrDefault(l => !IsEligible(l));
+        var ineligible = lines.FirstOrDefault(l => !IsEligible(l, labOfRequest?.Invoke(l)));
         if (ineligible is not null)
             throw new DomainException(
                 $"Charge line {ineligible.Id} ({ineligible.ChargeCode}, {ineligible.ChargeDate:yyyy-MM-dd}, {ineligible.Status}) does not belong in this batch.");

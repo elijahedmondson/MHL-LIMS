@@ -49,7 +49,7 @@ public class PriceCatalogTests
     [Fact]
     public void Quote_refuses_a_date_with_no_approved_list()
     {
-        var ex = Assert.Throws<DomainException>(() => TestCatalog.Cy2027().Quote("HP002001", new DateOnly(2026, 12, 31)));
+        var ex = Assert.Throws<DomainException>(() => TestCatalog.Cy2027().Quote("HP002001", new DateOnly(2026, 8, 30)));
         Assert.Contains("No approved price list", ex.Message);
     }
 

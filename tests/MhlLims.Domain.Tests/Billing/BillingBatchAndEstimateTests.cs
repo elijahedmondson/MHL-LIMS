@@ -34,6 +34,9 @@ public class BillingBatchTests
 
         Assert.Equal(new[] { 1 }, eligible.Select(l => l.Id));
         Assert.Equal(new[] { 3 }, MarchBatch("PA").SelectEligible([inMarch, inApril, pathology, pending]).Select(l => l.Id));
+        // With the request's lab known (one lab for requests since 2022), the pathology line goes in the HP batch.
+        Assert.Equal(new[] { 1, 3 }, MarchBatch().SelectEligible([inMarch, inApril, pathology, pending], _ => "HP").Select(l => l.Id));
+        Assert.Empty(MarchBatch("PA").SelectEligible([inMarch, inApril, pathology, pending], _ => "HP"));
     }
 
     [Fact]

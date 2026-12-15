@@ -16,7 +16,7 @@
 
 .PARAMETER ConfigPath  Path to sources.psd1 (the same file the snapshot uses).
 .PARAMETER OutDir      Where the CSV files go (default: migration\out).
-.PARAMETER Only        Optional lookup number as two digits (01 to 23). With powershell.exe -File give one only.
+.PARAMETER Only        Optional lookup number as two digits (01 to 26). With powershell.exe -File give one only.
 
 .EXAMPLE
   powershell.exe -ExecutionPolicy Bypass -File .\Invoke-OpenQuestionLookups.ps1 -ConfigPath ..\config\sources.psd1
@@ -379,6 +379,44 @@ ORDER BY r.Id
 SELECT Id, TrackingName, StatusName, Weight
 FROM dbo.phl_HpStatus
 ORDER BY Weight, Id
+'@
+    }
+    # ---- Added 15 December 2026, after the first run ----
+    @{
+        # Each price PHL.exe charged for each HP code since August 2024, with the first and last date: shows when prices changed.
+        Id = '24'; Name = 'prices-charged'; Db = 'FASDATA'; Questions = '1, 2'
+        Sql = @'
+SELECT c_charge_code AS ChargeCode, c_charge_price AS UnitPrice, COUNT(*) AS Charges,
+       MIN(c_charge_date) AS FirstCharged, MAX(c_charge_date) AS LastCharged
+FROM dbo.phl_charge
+WHERE c_lab = 'HP' AND c_charge_date >= '20240801' AND c_charge_date < DATEADD(day, 1, GETDATE())
+GROUP BY c_charge_code, c_charge_price
+ORDER BY c_charge_code, FirstCharged
+'@
+    }
+    @{
+        # The dictionary terms that ask for an HN value or only a paired-organ side, and how often each was used.
+        Id = '25'; Name = 'zaphod-hn-hx-terms'; Db = 'ZAPHOD'; Questions = '21, 28'
+        Sql = @'
+SELECT d.Code AS DiagnosisCode, o.Organ, d.Diagnosis, COUNT(pd.PathologyDiagnosisID) AS TimesUsed
+FROM dbo.tblDiagnosis AS d
+LEFT JOIN dbo.tblOrgans AS o ON o.OrganID = d.OrganID
+LEFT JOIN dbo.tblPathologyDiagnoses AS pd ON pd.DiagnosisID = d.DiagnosisID
+WHERE d.Code IN ('HN', 'Hx')
+GROUP BY d.Code, o.Organ, d.Diagnosis
+ORDER BY d.Code, TimesUsed DESC
+'@
+    }
+    @{
+        # Which lab's charge codes (first two letters) are charged on which lab's requests, by year, and how many were sent.
+        Id = '26'; Name = 'charge-code-lab-by-request-lab'; Db = 'FASDATA'; Questions = '11, 108'
+        Sql = @'
+SELECT c_lab AS RequestLab, LEFT(c_charge_code, 2) AS CodeLab, YEAR(c_charge_date) AS ChargeYear,
+       COUNT(*) AS Charges, SUM(CASE WHEN c_extract_date >= '19500101' THEN 1 ELSE 0 END) AS SentInRpt080
+FROM dbo.phl_charge
+WHERE c_charge_date >= '20180101' AND c_charge_date < DATEADD(day, 1, GETDATE())
+GROUP BY c_lab, LEFT(c_charge_code, 2), YEAR(c_charge_date)
+ORDER BY ChargeYear DESC, RequestLab, CodeLab
 '@
     }
 )

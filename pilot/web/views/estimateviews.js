@@ -9,11 +9,9 @@ import { amount, sumMoney } from '../lib/rules.mjs';
 const MONEY = { amount, sumMoney };
 const LAB = 'Molecular Histopathology Laboratory (MHL)';
 const LAB2 = 'Laboratory Animal Sciences Program, NCI at Frederick';
-const FIXATIVES = [['10%NBF', '10% neutral buffered formalin'], ['4%PFA', '4% paraformaldehyde'], ['FRESH', 'Fresh or unfixed'], ['OTHER', 'Other']];
 const BADGE = { DRAFT: 'warn', SENT: 'info', ACCEPTED: 'complete', DECLINED: 'muted', EXPIRED: 'muted', SUPERSEDED: 'muted', DISCARDED: 'muted' };
 const FILTERS = [['OPEN', 'Open'], ['DRAFT', 'Draft'], ['SENT', 'Sent'], ['ACCEPTED', 'Accepted'], ['DECLINED', 'Declined'], ['EXPIRED', 'Expired'], ['DISCARDED', 'Discarded'], ['ALL', 'All']];
-const IHC_SPECIES = { MOUSE: 'Mouse', RAT: 'Rat', HUMAN: 'Human', PDX: 'PDX', ORGANOID: 'Organoid' };
-const IHC_FIXATIVE = { '10%NBF': '10% NBF', '4%PFA': '4% PFA', FRESH: 'Fresh frozen (OCT)' };
+const IHC_SPECIES = { MOUSE: 'Mouse', RAT: 'Rat', HUMAN: 'Human', PDX: 'PDX', ORGANOID: 'Organoid', DOG: 'Canine', MUSXDOG: 'Canine' };
 const badge = (d) => `<span class="badge ${BADGE[d] || ''}">${esc(ESTX.STATUS_LABEL[d] || d)}</span>`;
 const piName = (p) => [p.last, p.first].filter(Boolean).join(', ');
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -343,7 +341,7 @@ function editor(app, meta, pl, d) {
           <div class="field full"><label for="etitle">Project title</label><input id="etitle" maxlength="200" value="${esc(ed.title)}"></div>
           <div class="field full"><label for="edesc">Scope of work, as the investigator will read it</label><textarea id="edesc" maxlength="2000" rows="3">${esc(ed.description)}</textarea></div>
           <div class="field"><label for="especies">Species</label><select id="especies">${options(Object.entries(meta.species).map(([k, v]) => [k, v.name]), ed.species, { blank: 'Not set' })}</select></div>
-          <div class="field"><label for="efix">Fixative</label><select id="efix">${options(FIXATIVES, ed.fixative)}</select></div>
+          <div class="field"><label for="efix">Fixative</label><select id="efix">${options(meta.requestFixatives.map(([c, n]) => [c, n]), ed.fixative)}</select></div>
           <div class="field"><label for="etype">Kind of work (for the NAS request)</label><select id="etype">${options(Object.entries(meta.requestTypes).map(([k, v]) => [k, v.name]), ed.type, { blank: 'Decide later' })}</select></div>
           <div class="field"><label for="en">Animals or samples (MHL numbers)</label><input id="en" type="number" min="1" max="500" value="${ed.n ?? ''}"></div>
           <div class="field"><label for="evalid">Valid for (days after sending)</label><input id="evalid" type="number" min="1" max="365" value="${ed.validDays ?? ESTX.VALID_DAYS}"></div>
@@ -542,7 +540,7 @@ function editor(app, meta, pl, d) {
         }));
       });
     } else if (tool.kind === 'plan') {
-      const type0 = ed.type || 'NECRO-FULL';
+      const type0 = ed.type || meta.defaultType;
       box.innerHTML = `
         <div class="form" style="grid-template-columns:2fr 1fr 1fr;max-width:none">
           <div class="field"><label for="ptype">Kind of work</label><select id="ptype">${options(Object.entries(meta.requestTypes).map(([k, v]) => [k, v.name]), type0)}</select></div>
@@ -663,7 +661,7 @@ function editor(app, meta, pl, d) {
     const search = async () => {
       const q = ihc.q;
       if (!q) { $('#hfound').innerHTML = ''; return; }
-      const sp = IHC_SPECIES[ed.species] || 'Other'; const fx = IHC_FIXATIVE[ed.fixative] || 'Other';
+      const sp = IHC_SPECIES[ed.species] || 'Other'; const fx = meta.requestFixatives.find(([c]) => c === ed.fixative)?.[2] || 'Other';
       const res = await api('GET', `/api/ihc/assays?q=${encodeURIComponent(q)}&limit=8&fitSpecies=${encodeURIComponent(sp)}&fitFixative=${encodeURIComponent(fx)}&fitTypes=${ihc.sampleType}`);
       if (!$('#hfound') || ihc.q !== q) return;
       ihc.found = res.assays;

@@ -29,7 +29,7 @@ async function queue(box, meta, reload) {
     <div class="split even">
       <div>
         <h2>Billing QC</h2>
-        <p class="muted">Charges are pending until someone checks them. Approved charges go into the next billing batch for their lab and date.</p>
+        <p class="muted">Charges are pending until someone checks them. Approved charges go into the next billing batch for their date; pathology charges (PA codes) go in the same MHL batch.</p>
         ${requests.length ? `<table class="t">
           <thead><tr><th>Request</th><th class="n">Pending</th><th class="n">Approved</th><th>Last QC</th><th></th></tr></thead>
           <tbody>${requests.map((r) => `
@@ -47,7 +47,7 @@ async function queue(box, meta, reload) {
         <h2>Release a billing batch</h2>
         <p class="muted">Locks the approved charges for one lab and period and produces the billing file in the Rpt080 format of PHL.exe, the old tracking system.</p>
         <form class="form three" id="batch" style="align-items:end">
-          <div class="field"><label for="lab">Lab</label><select id="lab"><option value="HP">HP (histology)</option><option value="PA">PA (pathology)</option></select></div>
+          <div class="field"><label for="lab">Lab</label><select id="lab" title="One lab for requests: pathology charges go in the MHL (HP) batch"><option value="HP">MHL (HP)</option></select></div>
           <div class="field"><label for="start">From</label><input id="start" type="date" value="${firstOfMonth(meta.today, 1)}"></div>
           <div class="field"><label for="end">To</label><input id="end" type="date" value="${meta.today}"></div>
           <div class="full row"><button class="btn quiet" type="submit">Preview</button></div>

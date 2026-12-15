@@ -171,16 +171,23 @@ GO
 MERGE legacy.MapValue AS t
 USING (VALUES
   -- Zaphod severity text -> ref severity code on path.PathologyDiagnosis (1..5 or P = present)
-  (N'SEVERITY', N'minimal',  N'1', N'guess: standard 5-grade scale'),
-  (N'SEVERITY', N'mild',     N'2', N'guess'),
-  (N'SEVERITY', N'moderate', N'3', N'guess'),
-  (N'SEVERITY', N'marked',   N'4', N'guess'),
-  (N'SEVERITY', N'severe',   N'5', N'guess'),
-  (N'SEVERITY', N'present',  N'P', N'guess'),
+  -- Zaphod's tblSeverity (December 2026 lookup 16) is minimal 1, mild 2, moderate 3, severe 4, present P: four grades, no "marked".
+  (N'SEVERITY', N'minimal',  N'1', N'Zaphod 1 of 4'),
+  (N'SEVERITY', N'mild',     N'2', N'Zaphod 2 of 4'),
+  (N'SEVERITY', N'moderate', N'3', N'Zaphod 3 of 4'),
+  (N'SEVERITY', N'marked',   N'4', N'not in Zaphod; kept for other sources'),
+  (N'SEVERITY', N'severe',   N'5', N'Zaphod''s top grade (4 of 4) stays severe, 5 of 5 (the lab, December 2026)'),
+  (N'SEVERITY', N'present',  N'P', N'Zaphod P'),
   (N'SEVERITY', N'1', N'1', NULL), (N'SEVERITY', N'2', N'2', NULL), (N'SEVERITY', N'3', N'3', NULL),
   (N'SEVERITY', N'4', N'4', NULL), (N'SEVERITY', N'5', N'5', NULL),
   -- Zaphod neoplasm text -> BEHAVIOR/ORIGIN pair stored as 'BEHAVIOR|ORIGIN'; NONE = not a neoplasm
-  (N'NEOPLASM', N'benign',            N'BENIGN|PRIMARY',        N'guess; check against tblNeoplasm'),
+  -- Zaphod's tblNeoplasm (December 2026 lookup 16) holds exactly: Benign, Malignant without metastasis,
+  -- Malignant with metastasis, Metastasis. "With metastasis" is not kept as a separate category (the lab, December 2026):
+  -- the primary tumour loads as malignant primary.
+  (N'NEOPLASM', N'benign',            N'BENIGN|PRIMARY',        N'Zaphod tblNeoplasm B'),
+  (N'NEOPLASM', N'malignant without metastasis', N'MALIGNANT|PRIMARY', N'Zaphod tblNeoplasm MO'),
+  (N'NEOPLASM', N'malignant with metastasis',    N'MALIGNANT|PRIMARY', N'Zaphod tblNeoplasm MW: malignant primary; the lab drops the separate category'),
+  (N'NEOPLASM', N'metastasis',        N'MALIGNANT|METASTATIC',  N'Zaphod tblNeoplasm Me'),
   (N'NEOPLASM', N'malignant',         N'MALIGNANT|PRIMARY',     N'guess'),
   (N'NEOPLASM', N'malignant primary', N'MALIGNANT|PRIMARY',     N'guess'),
   (N'NEOPLASM', N'malignant metastatic', N'MALIGNANT|METASTATIC', N'guess'),
@@ -202,8 +209,15 @@ USING (VALUES
   -- PHL species text that should map onto the seeded ref.Species codes
   (N'SPECIES', N'mouse', N'MOUSE', N'guess'), (N'SPECIES', N'mus musculus', N'MOUSE', N'guess'),
   (N'SPECIES', N'rat', N'RAT', N'guess'),     (N'SPECIES', N'human', N'HUMAN', N'guess'),
-  -- PHL request type codes that should map onto the seeded ref.RequestType codes (fill in after reading REQTY)
-  -- (N'REQTYPE', N'<legacy code>', N'NECRO-FULL', N'review')
+  -- PHL.exe's species codes (set SPECI, December 2026) -> the LIMS codes in ref.Species
+  (N'SPECIES', N'mus', N'MOUSE', N'PHL SPECI'), (N'SPECIES', N'mus x hum', N'PDX', N'PHL SPECI'), (N'SPECIES', N'blt', N'BLT', N'PHL SPECI'),
+  (N'SPECIES', N'mus x dog', N'MUSXDOG', N'PHL SPECI'), (N'SPECIES', N'dog', N'DOG', N'PHL SPECI'), (N'SPECIES', N'cat', N'CAT', N'PHL SPECI'),
+  (N'SPECIES', N'lion', N'LION', N'PHL SPECI'), (N'SPECIES', N'pig', N'PIG', N'PHL SPECI'), (N'SPECIES', N'rab', N'RABBIT', N'PHL SPECI'),
+  (N'SPECIES', N'rm', N'RHESUS', N'PHL SPECI'), (N'SPECIES', N'pm', N'MACAQUE', N'PHL SPECI'), (N'SPECIES', N'agm', N'AGM', N'PHL SPECI'),
+  (N'SPECIES', N'sm', N'SOOTY', N'PHL SPECI'), (N'SPECIES', N'pt', N'CHIMP', N'PHL SPECI'), (N'SPECIES', N'fish', N'ZEBRAFISH', N'PHL SPECI'),
+  (N'SPECIES', N'frog', N'FROG', N'PHL SPECI'), (N'SPECIES', N'woodchuck', N'WOODCHUCK', N'PHL SPECI'),
+  -- PHL request type codes: the LIMS uses PHL.exe's own active codes (December 2026), so no map is needed for them;
+  -- 100_load_reference.sql adds the retired types legacy requests used (starred in REQTY), as inactive types.
   -- Zaphod / PHL sex text
   (N'SEX', N'male', N'M', NULL), (N'SEX', N'm', N'M', NULL), (N'SEX', N'female', N'F', NULL), (N'SEX', N'f', N'F', NULL),
   (N'SEX', N'unknown', N'U', NULL), (N'SEX', N'u', N'U', NULL), (N'SEX', N'mixed', N'U', NULL), (N'SEX', N'both', N'U', NULL)

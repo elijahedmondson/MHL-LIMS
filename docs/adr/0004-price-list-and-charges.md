@@ -15,7 +15,7 @@ Today prices sit in characters 41–47 of a description field in PHL's shared co
 - **Amounts** are units × price rounded half away from zero, identical in C# and in the SQL persisted columns.
 - **Automatic rules are configuration and ship disabled:** the legacy STAT surcharge (no surcharge code in CY2027) and WSI analysis labor (4 units per 6 images; labor code and rounding unconfirmed).
 - **Billing export reproduces Rpt080** until the billing owner agrees on something better. Field order, delimiter, trans_date and requestor format must be verified against a real file.
-- **Batches are per lab of the charge code** (HP or PA). *Open question:* PHL batched by the request's lab; confirm with the billing owner.
+- **Batches are per lab of the request** (December 2026), as PHL.exe does: there is one lab for requests (HP) since the pathology lab stopped making its own in July 2022, and pathology (PA) codes are charged on HP requests and go in the HP batch (open questions 11 and 108, lookup 26). `BillingBatch.IsEligible` takes the request's lab; a caller that does not pass it falls back to the code's prefix.
 
 ## Consequences
 - Price changes become an approval step with a full history instead of an edit to a code table.

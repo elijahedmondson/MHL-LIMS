@@ -18,7 +18,7 @@ const priceList = JSON.parse(readFileSync(path.join(lims, 'src', 'SeedData', 'pr
 const ihcCatalog = JSON.parse(readFileSync(path.join(lims, 'src', 'SeedData', 'ihc-assays.json'), 'utf8'));
 const TODAY = '2026-12-14';
 const seeded = seedState({ priceList, ihcCatalog, today: TODAY });
-const vs2 = readFileSync(path.join(here, '..', 'samples', 'instruments', 'VS2-26000327A.txt'), 'latin1').replace(/^=~=.*\r?\n/, '');
+const vs2 = readFileSync(path.join(here, '..', 'samples', 'instruments', 'VS2-27000327A.txt'), 'latin1').replace(/^=~=.*\r?\n/, '');
 
 function fresh() {
   const state = structuredClone(seeded);
@@ -32,7 +32,7 @@ function fresh() {
   return { state, core, call, fails, wait };
 }
 // A printout for an animal of the seed, with this MHL number in place of the sample's.
-const printout = (phl) => vs2.replace('26000327A', phl);
+const printout = (phl) => vs2.replace('27000327A', phl);
 const listen = (t, text, session = 'listen-1') => t.call('POST', '/api/bloodwork/import', { fileName: 'Analyzer capture', text, source: 'serial', session });
 
 // ---------- reading what the analyzer sends ----------
@@ -50,13 +50,13 @@ test('printer commands, padding and overstrike are removed before reading; µ su
   for (const [name, text] of Object.entries(variants)) {
     const p = BW.splitPrintouts(text).map(BW.parseAbaxis);
     assert.equal(p.length, 1, name);
-    assert.deepEqual([p[0].sampleId, p[0].analytes.length, p[0].instrument, p[0].testedOn], ['26000327A', 14, 'VS2', '2026-11-05'], name);
+    assert.deepEqual([p[0].sampleId, p[0].analytes.length, p[0].instrument, p[0].testedOn], ['27000327A', 14, 'VS2', '2026-11-05'], name);
   }
   // µ as byte 0xB5 (Windows-1252) and as 0xE6 (code page 437) both read as µmol/L; valid UTF-8 is read as UTF-8.
   assert.equal(BW.decodeInstrumentText(new Uint8Array([0xb5, 0x6d])), 'µm');
   assert.equal(BW.decodeInstrumentText(new TextEncoder().encode('µm')), 'µm');
   assert.equal(BW.decodeInstrumentText(new Uint8Array([0x80, 0x81])), '€\u0081', 'every byte keeps a character');
-  const tba = BW.parseAbaxis('Patient ID: 26000327\nBA  12  æmol/L  0-35\n').analytes[0];
+  const tba = BW.parseAbaxis('Patient ID: 27000327\nBA  12  æmol/L  0-35\n').analytes[0];
   assert.deepEqual([tba.code, tba.unit], ['TBA', 'µmol/L']);
   assert.equal(BW.showControls('\x1bEA\r\nB\x00'), '<ESC>EA<CR>\nB<NUL>');
   const garbage = Array.from({ length: 200 }, (_, i) => String.fromCharCode(0xc0 + (i % 60))).join('');
@@ -68,10 +68,10 @@ test('printer commands, padding and overstrike are removed before reading; µ su
 // ---------- captures ----------
 test('every printout text is kept as a capture; one that cannot be read is kept, explained, and not an error', () => {
   const t = fresh();
-  const ok = t.call('POST', '/api/bloodwork/import', { fileName: 'log.txt', text: printout('26000301'), source: 'file' });
+  const ok = t.call('POST', '/api/bloodwork/import', { fileName: 'log.txt', text: printout('27000301'), source: 'file' });
   assert.equal(ok.imported, 1);
   const c = t.state.bloodwork.captures.find((x) => x.id === ok.captureId);
-  assert.deepEqual([c.status, c.source, c.text, c.imported], ['READ', 'file', printout('26000301'), 1], 'kept exactly as it arrived');
+  assert.deepEqual([c.status, c.source, c.text, c.imported], ['READ', 'file', printout('27000301'), 1], 'kept exactly as it arrived');
   // Text the reader does not recognize: kept (status 200, with the reason), so nothing the analyzer sent is lost.
   const bad = t.call('POST', '/api/bloodwork/import', { fileName: 'Pasted', text: 'Hello\r\nThis is not a printout\r\n', source: 'paste' });
   assert.deepEqual([bad.imported, bad.error.startsWith('No results were found')], [0, true]);
@@ -85,9 +85,9 @@ test('every printout text is kept as a capture; one that cannot be read is kept,
   assert.deepEqual(list.slice(0, 3).map((x) => x.status), ['NOT_READ', 'NOT_READ', 'READ']);
   assert.ok(!('text' in list[0]));
   const d = t.call('GET', `/api/bloodwork/captures/${ok.captureId}`);
-  assert.ok(d.visible.includes('<CR>\n') && d.readable.includes('Patient ID: 26000301') && !d.readable.includes('\r'));
+  assert.ok(d.visible.includes('<CR>\n') && d.readable.includes('Patient ID: 27000301') && !d.readable.includes('\r'));
   assert.equal(d.results.length, 1);
-  assert.equal(t.call('GET', `/api/bloodwork/captures/${ok.captureId}/file`).content, printout('26000301'));
+  assert.equal(t.call('GET', `/api/bloodwork/captures/${ok.captureId}/file`).content, printout('27000301'));
   assert.equal(t.call('GET', '/api/bloodwork').captures.notRead, 2);
   assert.equal(JSON.stringify(t.state), before);
   // Hemavet sheets are not captures, and an unreadable sheet is still refused as before.
@@ -96,7 +96,7 @@ test('every printout text is kept as a capture; one that cannot be read is kept,
 
 test('reading a capture again replaces results nobody has touched, keeps ones that were reviewed, and can be told the analyzer', () => {
   const t = fresh();
-  const text = printout('26000302').replace(/^.*VETSCAN VS2.*\r\n/m, '');   // no header: the analyzer is unknown
+  const text = printout('27000302').replace(/^.*VETSCAN VS2.*\r\n/m, '');   // no header: the analyzer is unknown
   const first = t.call('POST', '/api/bloodwork/import', { fileName: 'cap', text, source: 'paste' });
   const r1 = t.state.bloodwork.results.find((x) => x.id === first.results[0].id);
   assert.equal(r1.instrument, 'ABAXIS');
@@ -119,7 +119,7 @@ test('reading a capture again replaces results nobody has touched, keeps ones th
 
 test('a printout that reaches the listener in two parts is read as one; the half-printout\'s untouched result is replaced', () => {
   const t = fresh();
-  const whole = printout('26000303');
+  const whole = printout('27000303');
   const cut = whole.indexOf('BUN');
   const a = listen(t, whole.slice(0, cut));
   assert.equal(t.state.bloodwork.results.find((x) => x.id === a.results[0].id).analytes.length, 5);
@@ -127,7 +127,7 @@ test('a printout that reaches the listener in two parts is read as one; the half
   const b = listen(t, whole.slice(cut));
   assert.deepEqual([b.imported, b.replaced, b.joinedTo], [1, 1, a.captureId]);
   const r = t.state.bloodwork.results.find((x) => x.id === b.results[0].id);
-  assert.deepEqual([r.analytes.length, r.sampleId, r.instrument, r.testedOn, r.status], [14, '26000303', 'VS2', '2026-11-05', 'TO_REVIEW']);
+  assert.deepEqual([r.analytes.length, r.sampleId, r.instrument, r.testedOn, r.status], [14, '27000303', 'VS2', '2026-11-05', 'TO_REVIEW']);
   assert.ok(!t.state.bloodwork.results.some((x) => x.id === a.results[0].id));
   const caps = t.state.bloodwork.captures;
   assert.deepEqual([caps.find((x) => x.id === a.captureId).status, caps.find((x) => x.id === a.captureId).joinedInto], ['JOINED', b.captureId]);
@@ -135,23 +135,23 @@ test('a printout that reaches the listener in two parts is read as one; the half
   assert.equal(t.call('POST', `/api/bloodwork/captures/${b.captureId}/read`, {}).imported, 1, 'reading the second again reads both parts');
   assert.equal(t.call('GET', `/api/bloodwork/captures/${a.captureId}`).results.length, 1);
   // Not joined: another listening session, too long after, a complete printout, or a first part already reviewed.
-  const c = listen(t, whole.replace('26000303', '26000304').slice(0, cut), 'listen-2');
+  const c = listen(t, whole.replace('27000303', '27000304').slice(0, cut), 'listen-2');
   t.wait(15);
   assert.equal(listen(t, whole.slice(cut), 'listen-3').joinedTo, null, 'another session');
   t.wait(300);
   assert.equal(listen(t, whole.slice(cut), 'listen-2').joinedTo, null, 'more than two minutes later');
-  const d = listen(t, whole.replace('26000303', '26000305').slice(0, cut), 'listen-4');
-  t.call('POST', `/api/bloodwork/results/${d.results[0].id}/assign`, { phl: '26000305' });
+  const d = listen(t, whole.replace('27000303', '27000305').slice(0, cut), 'listen-4');
+  t.call('POST', `/api/bloodwork/results/${d.results[0].id}/assign`, { phl: '27000305' });
   t.wait(10);
   assert.equal(listen(t, whole.slice(cut), 'listen-4').joinedTo, null, 'its first part was touched');
   t.wait(10);
-  assert.equal(listen(t, printout('26000306'), 'listen-4').joinedTo, null, 'a whole printout stands alone');
+  assert.equal(listen(t, printout('27000306'), 'listen-4').joinedTo, null, 'a whole printout stands alone');
   assert.ok(c.captureId);
 });
 
 test('read captures give up their text to keep within the budget; ones not read keep it', () => {
   const t = fresh();
-  const big = `${printout('26000307')}\r\n${'Instrument note\r\n'.repeat(11_000)}`;   // about 200,000 characters
+  const big = `${printout('27000307')}\r\n${'Instrument note\r\n'.repeat(11_000)}`;   // about 200,000 characters
   const notRead = t.call('POST', '/api/bloodwork/import', { fileName: 'junk', text: 'nothing useful\r\n'.repeat(12_000), source: 'paste' });
   const ids = [];
   for (let i = 0; i < 7; i++) ids.push(t.call('POST', '/api/bloodwork/import', { fileName: `big${i}`, text: big.replace('Instrument note', `Note ${i}`), source: 'paste' }).captureId);
@@ -170,22 +170,22 @@ test('read captures give up their text to keep within the budget; ones not read 
 
 // ---------- matching ----------
 test('an unmatched sample ID suggests MHL numbers close to it on open requests (requests with Bloodwork first)', () => {
-  const near = BW.nearIds('26000337', [{ phl: '26000327', label: '1' }, { phl: '26000372', label: '2' }, { phl: '26000330', label: 'M-17' }]);
-  assert.deepEqual(near.map((x) => [x.phl, x.reason]), [['26000327', 'one digit different'], ['26000330', 'one digit different']]);
-  assert.deepEqual(BW.nearIds('26000723', [{ phl: '26000273' }, { phl: '26000732' }, { phl: '26070023' }]).map((x) => x.reason), ['two digits swapped', 'two digits swapped']);
-  assert.deepEqual(BW.nearIds('2600327', [{ phl: '26000327' }]).map((x) => x.reason), ['a digit missing']);
-  assert.deepEqual(BW.nearIds('260003270', [{ phl: '26000327' }]).map((x) => x.reason), ['an extra digit']);
-  assert.deepEqual(BW.nearIds('m-17', [{ phl: '26000330', label: 'M-17' }]).map((x) => x.reason), ['the animal ID, not the MHL number']);
-  assert.deepEqual(BW.nearIds('12', [{ phl: '26000330', label: '12' }]), [], 'too short to guess');
+  const near = BW.nearIds('27000337', [{ phl: '27000327', label: '1' }, { phl: '27000372', label: '2' }, { phl: '27000330', label: 'M-17' }]);
+  assert.deepEqual(near.map((x) => [x.phl, x.reason]), [['27000327', 'one digit different'], ['27000330', 'one digit different']]);
+  assert.deepEqual(BW.nearIds('27000723', [{ phl: '27000273' }, { phl: '27000732' }, { phl: '27070023' }]).map((x) => x.reason), ['two digits swapped', 'two digits swapped']);
+  assert.deepEqual(BW.nearIds('2700327', [{ phl: '27000327' }]).map((x) => x.reason), ['a digit missing']);
+  assert.deepEqual(BW.nearIds('270003270', [{ phl: '27000327' }]).map((x) => x.reason), ['an extra digit']);
+  assert.deepEqual(BW.nearIds('m-17', [{ phl: '27000330', label: 'M-17' }]).map((x) => x.reason), ['the animal ID, not the MHL number']);
+  assert.deepEqual(BW.nearIds('12', [{ phl: '27000330', label: '12' }]), [], 'too short to guess');
   const t = fresh();
-  const bre = t.state.requests.find((r) => r.number === '260102');
+  const bre = t.state.requests.find((r) => r.number === '270102');
   const phl = t.state.subjects.find((s) => s.requestId === bre.id).phl;
   const typo = phl.slice(0, 6) + phl[7] + phl[6];
   const res = t.call('POST', '/api/bloodwork/import', { fileName: 't', text: printout(typo), source: 'paste' });
   assert.equal(res.unmatched, 1);
   const d = t.call('GET', `/api/bloodwork/results/${res.results[0].id}`);
   const hit = d.suggestions.find((x) => x.phl === phl);
-  assert.deepEqual([hit.requestNumber, hit.reason, hit.blood], ['260102', 'two digits swapped', true]);
+  assert.deepEqual([hit.requestNumber, hit.reason, hit.blood], ['270102', 'two digits swapped', true]);
   assert.equal(d.captureId, res.captureId);
   assert.equal(t.call('GET', '/api/bloodwork').unmatched.find((r) => r.id === res.results[0].id).suggestion.phl, d.suggestions[0].phl);
   // Assigning a suggestion matches the result.
@@ -227,7 +227,7 @@ test('a long log is read whole on its first import though only 200,000 character
 
 test('the listener joins across a stray blank capture, a pause before the sample ID, and a printout sent line by line', () => {
   const t = fresh();
-  const whole = printout('26000308');
+  const whole = printout('27000308');
   const cut = whole.indexOf('BUN');
   listen(t, whole.slice(0, cut), 'L1');
   t.wait(5); listen(t, '\r\n\x11', 'L1');   // a stray line end (the listener no longer sends these, but the LIMS steps past them)
@@ -236,28 +236,28 @@ test('the listener joins across a stray blank capture, a pause before the sample
   assert.equal(t.state.bloodwork.results.find((x) => x.id === b.results[0].id).analytes.length, 14);
   // Cut just before "Patient ID": the start alone waits; the rest, starting with the ID, is read with it.
   const id = whole.indexOf('Patient ID');
-  const head = listen(t, whole.slice(0, id).replace('26000308', '26000309'), 'L2');
+  const head = listen(t, whole.slice(0, id).replace('27000308', '27000309'), 'L2');
   assert.deepEqual([head.imported, head.waiting], [0, true]);
   assert.match(head.error, /Only the start of a printout so far/);
   t.wait(5);
-  const rest = listen(t, whole.slice(id).replace('26000308', '26000309'), 'L2');
+  const rest = listen(t, whole.slice(id).replace('27000308', '27000309'), 'L2');
   const r = t.state.bloodwork.results.find((x) => x.id === rest.results[0].id);
   assert.deepEqual([rest.joinedTo, r.instrument, r.testedOn, r.analytes.length], [head.captureId, 'VS2', '2026-11-05', 14]);
   // Header, then the date, then the ID and results: three parts, one printout.
-  const lines = whole.replace('26000308', '26000310').split('\r\n');
+  const lines = whole.replace('27000308', '27000310').split('\r\n');
   const p1 = listen(t, `${lines.slice(0, 3).join('\r\n')}\r\n`, 'L3'); t.wait(4);
   const p2 = listen(t, `${lines.slice(3, 5).join('\r\n')}\r\n`, 'L3'); t.wait(4);
   const p3 = listen(t, lines.slice(5).join('\r\n'), 'L3');
   assert.deepEqual([p1.waiting, p2.joinedTo, p3.joinedTo, p3.imported], [true, p1.captureId, p2.captureId, 1]);
-  assert.equal(t.state.bloodwork.results.find((x) => x.id === p3.results[0].id).sampleId, '26000310');
+  assert.equal(t.state.bloodwork.results.find((x) => x.id === p3.results[0].id).sampleId, '27000310');
 });
 
 test('two headerless printouts close together are not merged: both have results for the same analytes', () => {
   const t = fresh();
   const headless = (phl) => printout(phl).replace(/^.*VETSCAN VS2.*\r\n/m, '').replace('Patient ID:', 'Patient:').replace(/Printed by VS2.*$/m, '');
-  const a = listen(t, headless('26000311'), 'L9');
+  const a = listen(t, headless('27000311'), 'L9');
   t.wait(40);
-  const b = listen(t, headless('26000312').replace('ALT      41', 'ALT      44'), 'L9');
+  const b = listen(t, headless('27000312').replace('ALT      41', 'ALT      44'), 'L9');
   assert.equal(b.joinedTo, null);
   assert.equal(b.imported, 1);
   assert.ok(t.state.bloodwork.results.some((x) => x.id === a.results[0].id), 'the first one stays');
@@ -265,7 +265,7 @@ test('two headerless printouts close together are not merged: both have results 
 
 test('reading again never brings back a rejected result, and the analyzer chosen is kept (work it out clears it)', () => {
   const t = fresh();
-  const res = t.call('POST', '/api/bloodwork/import', { fileName: 'p', text: printout('26000313'), source: 'paste' });
+  const res = t.call('POST', '/api/bloodwork/import', { fileName: 'p', text: printout('27000313'), source: 'paste' });
   t.call('POST', `/api/bloodwork/results/${res.results[0].id}/reject`, { reason: 'QC failed, rerun' });
   const again = t.call('POST', `/api/bloodwork/captures/${res.captureId}/read`, {});
   assert.deepEqual([again.imported, again.duplicates], [0, 1]);
@@ -273,7 +273,7 @@ test('reading again never brings back a rejected result, and the analyzer chosen
   const pic = readFileSync(path.join(here, '..', 'samples', 'instruments', 'Piccolo-session-2026-11-05.txt'), 'utf8');
   const p = t.call('POST', '/api/bloodwork/import', { fileName: 'pic', text: pic, source: 'paste', instrument: 'VS2' });
   assert.ok(p.results.every((x) => t.state.bloodwork.results.find((y) => y.id === x.id).instrument === 'PICCOLO'));
-  const headless = printout('26000314').replace(/^.*VETSCAN VS2.*\r\n/m, '').replace(/Printed by VS2.*$/m, '');
+  const headless = printout('27000314').replace(/^.*VETSCAN VS2.*\r\n/m, '').replace(/Printed by VS2.*$/m, '');
   const h = t.call('POST', '/api/bloodwork/import', { fileName: 'h', text: headless, source: 'paste', instrument: 'PICCOLO' });
   assert.equal(t.state.bloodwork.results.find((x) => x.id === h.results[0].id).instrument, 'PICCOLO');
   const h2 = t.call('POST', `/api/bloodwork/captures/${h.captureId}/read`, { instrument: '' });
@@ -283,7 +283,7 @@ test('reading again never brings back a rejected result, and the analyzer chosen
 
 test('past 300 captures whole read chains go together, so no part is left behind', () => {
   const t = fresh();
-  const whole = printout('26000315');
+  const whole = printout('27000315');
   const cut = whole.indexOf('BUN');
   const a = listen(t, whole.slice(0, cut), 'J'); t.wait(5);
   const b = listen(t, whole.slice(cut), 'J');
@@ -301,7 +301,7 @@ test('past 300 captures whole read chains go together, so no part is left behind
 
 test('the cleaner reads parameters that look like text, keeps µ after a command, reads underlining both ways, and is fast', () => {
   const read = (text) => BW.parseAbaxis(text);
-  const base = 'VETSCAN VS2\r\nPatient ID: 26000316\r\nALB 3.1 g/dL 2.5-4.8\r\nTBA 12 µmol/L 0-35\r\n';
+  const base = 'VETSCAN VS2\r\nPatient ID: 27000316\r\nALB 3.1 g/dL 2.5-4.8\r\nTBA 12 µmol/L 0-35\r\n';
   const cases = {
     'ESC ! "0"': base.replace('Patient', '\x1b!0Patient'),
     'ESC ! 0x80': base.replace('Patient', '\x1b!€Patient'),
@@ -316,7 +316,7 @@ test('the cleaner reads parameters that look like text, keeps µ after a command
   };
   for (const [name, text] of Object.entries(cases)) {
     const p = read(text);
-    assert.deepEqual([p.sampleId, p.analytes.map((a) => a.code).join(','), p.analytes.find((a) => a.code === 'TBA')?.unit], ['26000316', 'ALB,TBA', 'µmol/L'], name);
+    assert.deepEqual([p.sampleId, p.analytes.map((a) => a.code).join(','), p.analytes.find((a) => a.code === 'TBA')?.unit], ['27000316', 'ALB,TBA', 'µmol/L'], name);
   }
   assert.equal(BW.cleanPrintout('\x1bE105 mg/dL'), '105 mg/dL', 'bold (ESC/P) followed by digits keeps them');
   assert.equal(BW.showControls('a\rb\rc'), 'a<CR>\nb<CR>\nc', 'CR-only line ends are shown one per line');
@@ -326,9 +326,9 @@ test('the cleaner reads parameters that look like text, keeps µ after a command
 });
 
 test('the list shows a suggestion only when one MHL number is closest; an unreadable folder file is noted once', () => {
-  const cands = [{ phl: '26000321' }, { phl: '26000322' }, { phl: '26000312' }];
-  assert.equal(BW.bestNearId('26000320', cands), null, 'one digit off fits several animals');
-  assert.equal(BW.bestNearId('26000921', [...cands, { phl: '26000912' }]).phl, '26000912', 'a swap beats a single different digit');
+  const cands = [{ phl: '27000321' }, { phl: '27000322' }, { phl: '27000312' }];
+  assert.equal(BW.bestNearId('27000320', cands), null, 'one digit off fits several animals');
+  assert.equal(BW.bestNearId('27000921', [...cands, { phl: '27000912' }]).phl, '27000912', 'a swap beats a single different digit');
   const t = fresh();
   const before = t.state.audit.filter((a) => a.action === 'BLOODWORK_NOT_READ').length;
   for (let i = 0; i < 3; i++) t.call('POST', '/api/bloodwork/import', { fileName: 'odd.txt', text: 'Not a printout\r\n', source: 'folder' });

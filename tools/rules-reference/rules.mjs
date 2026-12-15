@@ -94,8 +94,12 @@ export function summarizeEstimate(lines, authorized, charges = []) {
 }
 
 // ---------- billing batches ----------
+// A batch takes the approved lines of requests in its lab (as PHL.exe does): since the pathology lab stopped making
+// requests in July 2022, pathology codes (PA001002, PA001004) are charged on MHL requests and go in the HP batch.
+// A line without a request lab (older callers) is placed by its code's first two letters.
 export const isEligible = (batch, line) =>
-  line.status === 'APPROVED' && line.date >= batch.periodStart && line.date <= batch.periodEnd && line.code.startsWith(batch.lab);
+  line.status === 'APPROVED' && line.date >= batch.periodStart && line.date <= batch.periodEnd
+  && (line.lab || String(line.code).slice(0, 2)) === batch.lab;
 
 export function releaseBatch(batch, lines) {
   if (batch.status !== 'OPEN') throw new DomainError('This billing batch has already been released.');
@@ -154,6 +158,36 @@ export const rpt080Write = (records) =>
   records.map((r) => [r.transId, r.transDate, r.centerNo, r.requestor, String(r.units), r.code, r.csasNo].join(',') + '\r\n').join('');
 
 // ---------- identifiers ----------
+// MHL numbers and request numbers start with the two-digit CONTRACT year, as PHL.exe's do: contract year 2027 runs
+// from 31 August 2026 to 30 August 2027, so a request received in December 2026 is 27xxxx. PHL.exe keeps each year's
+// dates in fas_sys_table (system FAS, set CYDTS); CONTRACT_YEARS copies them (December 2026, 1992 to 2026). A date
+// outside the table falls in the year that starts on the 31 August before it.
+export const CONTRACT_YEAR_STARTS = '08-31';
+export const CONTRACT_YEARS = [
+  [1992, '1991-09-28', '1992-09-25'], [1993, '1992-09-26', '1993-09-24'], [1994, '1993-09-25', '1994-09-25'],
+  [1995, '1994-09-26', '1995-09-22'], [1996, '1995-09-23', '1996-09-27'], [1997, '1996-09-28', '1997-09-26'],
+  [1998, '1997-09-27', '1998-09-25'], [1999, '1998-09-26', '1999-09-24'], [2000, '1999-09-25', '2000-09-29'],
+  [2001, '2000-09-30', '2001-09-25'], [2002, '2001-09-26', '2002-09-27'], [2003, '2002-09-28', '2003-09-26'],
+  [2004, '2003-09-27', '2004-09-24'], [2005, '2004-09-25', '2005-09-30'], [2006, '2005-10-01', '2006-09-29'],
+  [2007, '2006-09-30', '2007-09-28'], [2008, '2007-09-29', '2008-09-25'], [2009, '2008-09-26', '2009-09-25'],
+  [2010, '2009-09-26', '2010-09-24'], [2011, '2010-09-25', '2011-09-23'], [2012, '2011-09-24', '2012-09-28'],
+  [2013, '2012-09-29', '2013-09-27'], [2014, '2013-09-28', '2014-09-26'], [2015, '2014-09-27', '2015-09-25'],
+  [2016, '2015-09-26', '2016-09-30'], [2017, '2016-10-01', '2017-09-29'], [2018, '2017-09-30', '2018-09-28'],
+  [2019, '2018-09-29', '2019-08-30'], [2020, '2019-08-31', '2020-08-30'], [2021, '2020-08-31', '2021-08-30'],
+  [2022, '2021-08-31', '2022-08-30'], [2023, '2022-08-31', '2023-08-30'], [2024, '2023-08-31', '2024-09-27'],
+  [2025, '2024-09-28', '2025-08-30'], [2026, '2025-08-31', '2026-08-30'],
+].map(([year, start, end]) => ({ year, start, end }));
+export function contractYear(iso, years = CONTRACT_YEARS) {
+  const d = String(iso ?? '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new DomainError(`Not a date: ${iso}`);
+  const hit = years.find((y) => d >= y.start && d <= y.end);
+  if (hit) return hit.year;
+  const y = Number(d.slice(0, 4));
+  return d.slice(5) >= CONTRACT_YEAR_STARTS ? y + 1 : y;
+}
+// The two digits that start MHL and request numbers for a date: '27' for 2026-12-15.
+export const contractYY = (iso, years) => String(contractYear(iso, years) % 100).padStart(2, '0');
+
 // An MHL number is eight digits (26000404), as PHL.exe's GUIDs always were. Numbers with a letter after the digits
 // (26000404A, given out by the pilot before December 2026) and legacy six-digit PM numbers (123456B) still parse.
 export function parsePhl(text) {
@@ -162,7 +196,7 @@ export function parsePhl(text) {
 }
 export function formatPhlNumbers(firstValue, count, format, receivedIso, suffix = '') {
   if (suffix && !/^[A-Z]$/.test(suffix)) throw new DomainError('The MHL number suffix must be a letter A-Z, or none.');
-  const yy = receivedIso.slice(2, 4);
+  const yy = format === 'Sequential' ? '' : contractYY(receivedIso);
   return Array.from({ length: count }, (_, i) => {
     const n = firstValue + i;
     if (format === 'Sequential') {
@@ -173,14 +207,14 @@ export function formatPhlNumbers(firstValue, count, format, receivedIso, suffix 
     return yy + String(n).padStart(6, '0') + suffix;
   });
 }
-// A request number is six digits: two-digit year and a four-digit counter (260107), like PHL.exe request IDs, for
-// every lab (since December 2026 neither "HP" nor "PA" goes in front, so the labs share one counter). A follow-on
-// request on the same MHL numbers (the same animals, blocks or tissues) is its first request's number with a letter:
-// 260107A, 260107B ... (PHL.exe's "daughter letter").
+// A request number is six digits: two-digit contract year and a four-digit counter (270107), like PHL.exe request IDs.
+// Since December 2026 there is one lab for requests (the pathology lab no longer makes its own) and no lab code goes in
+// front. A follow-on request on the same MHL numbers (the same animals, blocks or tissues) is its first request's
+// number with a letter: 270107A, 270107B ... (PHL.exe's "daughter letter").
 export const UNPREFIXED_LABS = ['HP', 'PA'];
 export function formatRequestNumber(lab, receivedIso, n) {
   if (!(n >= 1 && n <= 9999)) throw new DomainError('More than 9,999 requests in one year: a request number has six digits.');
-  return receivedIso.slice(2, 4) + String(n).padStart(4, '0');
+  return contractYY(receivedIso) + String(n).padStart(4, '0');
 }
 export const parseRequestNumber = (text) => {
   const m = String(text ?? '').trim().toUpperCase().match(/^(\d{6})([A-Z]?)$/);

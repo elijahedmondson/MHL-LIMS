@@ -32,7 +32,7 @@ function fresh({ list = priceList } = {}) {
 }
 const draftBody = (extra = {}) => ({
   investigator: { last: 'Okoro', first: 'Femi', inst: 'NCI/CCR, Test Branch', email: 'femi.okoro@example.org' }, title: 'Liver histology for a diet study',
-  species: 'MOUSE', type: 'HISTO', n: 12,
+  species: 'MOUSE', type: 'TRM-HSTAIN', n: 12,
   phases: [{ name: 'Histology', lines: [{ section: 'TRIM_EMBED', code: 'HP003003', units: 12 }, { section: 'STAIN', code: 'HP005003', units: 12 },
     { section: 'STAIN', code: '', description: 'Oil Red O on frozen sections', unit: 'slide', units: 12, unitPrice: 18.5 },
     { section: 'IMAGE', code: 'HP001006', units: 12, optional: true }] }],
@@ -79,12 +79,14 @@ test('optional lines are shown but not counted, phases have subtotals, and sendi
 });
 
 test('a kind of work fills in its usual lines, with blocks or slides per animal applied to the per-block and per-slide codes', () => {
-  const def = REQUEST_TYPES['NECRO-FULL'];
+  const def = REQUEST_TYPES['NEC-PATH'];
   assert.equal(ESTX.planPerBlock(def, items), 3);
   const units = (lines) => Object.fromEntries(lines.map((l) => [l.code, l.units]));
-  assert.deepEqual(units(ESTX.planLines(def, 8, null, items)), { HP002001: 8, HP002021: 8, HP003003: 24, HP004001: 24, HP005003: 24, HP001006: 24, PA001002: 24 });
-  assert.deepEqual(units(ESTX.planLines(def, 8, 5, items)), { HP002001: 8, HP002021: 8, HP003003: 40, HP004001: 40, HP005003: 40, HP001006: 40, PA001002: 40 });
-  assert.equal(ESTX.planPerBlock(REQUEST_TYPES.HISTO, items), 1);
+  // PHL.exe's NEC-PATH: necropsy, blocks, slides, H&E and pathology (no scans or blood collection unless added)
+  assert.deepEqual(units(ESTX.planLines(def, 8, null, items)), { HP002001: 8, HP003003: 24, HP004001: 24, HP005003: 24, PA001002: 24 });
+  assert.deepEqual(units(ESTX.planLines(def, 8, 5, items)), { HP002001: 8, HP003003: 40, HP004001: 40, HP005003: 40, PA001002: 40 });
+  assert.deepEqual(units(ESTX.planLines(REQUEST_TYPES['NEC-MOLEC'], 2, null, items)), { HP002001: 2, HP003003: 6, HP004001: 6, HP005003: 6, HP001006: 6, PA001002: 6 });
+  assert.equal(ESTX.planPerBlock(REQUEST_TYPES['TRM-HSTAIN'], items), 1);
 });
 
 // ---------- the life of an estimate ----------
@@ -200,12 +202,12 @@ test('in the pilot an accepted estimate can make its own NAS request, authorized
   const { id } = t.call('POST', '/api/estimates', draftBody({ type: '', n: null }));
   t.call('POST', `/api/estimates/${id}/send`); t.call('POST', `/api/estimates/${id}/accept`);
   assert.match(t.fails('POST', `/api/estimates/${id}/nas`, { create: true }), /request type/);
-  assert.match(t.fails('POST', `/api/estimates/${id}/nas`, { create: true, type: 'HISTO' }), /whole number/);
+  assert.match(t.fails('POST', `/api/estimates/${id}/nas`, { create: true, type: 'TRM-HSTAIN' }), /whole number/);
   const before = t.state.nas.length;
-  const r = t.call('POST', `/api/estimates/${id}/nas`, { create: true, type: 'HISTO', n: 12, project: '25X0099999.01' });
+  const r = t.call('POST', `/api/estimates/${id}/nas`, { create: true, type: 'TRM-HSTAIN', n: 12, project: '25X0099999.01' });
   assert.equal(t.state.nas.length, before + 1);
   const nas = t.state.nas.find((n) => n.id === r.nasId);
-  assert.deepEqual([nas.type, nas.n, nas.requester.last, nas.project, nas.authorized], ['HISTO', 12, 'Okoro', '25X0099999.01', t.call('GET', `/api/estimates/${id}`).priced.total]);
+  assert.deepEqual([nas.type, nas.n, nas.requester.last, nas.project, nas.authorized], ['TRM-HSTAIN', 12, 'Okoro', '25X0099999.01', t.call('GET', `/api/estimates/${id}`).priced.total]);
   assert.deepEqual(nas.scope, [['TRIM_EMBED', 'HP003003', 12], ['STAIN', 'HP005003', 12]]);
   assert.ok(t.call('GET', '/api/nas').nas.some((n) => n.id === nas.id && n.estimateId === id), 'New request lists it with its estimate');
 });
@@ -253,7 +255,7 @@ test('saved data from version 5 gets an empty list of estimates', () => {
   const old = structuredClone(seeded);
   delete old.estimates; old.version = 5;
   createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
-  assert.deepEqual([old.version, old.estimates], [15, []]);
+  assert.deepEqual([old.version, old.estimates], [16, []]);
   assert.equal(upgradeToV6(old), false);
   assert.deepEqual(emptyState(TODAY).estimates, []);
 });
@@ -292,18 +294,18 @@ test('a NAS request made from an estimate records what its scope leaves out, and
     { name: 'Unpriced', lines: [{ section: 'NECRO', code: 'HP002018', units: 3, unitPrice: 7 }, { section: 'NECRO', code: 'HP002001', units: 3 }] }] });
   const make = () => { const { id } = t.call('POST', '/api/estimates', body); t.call('POST', `/api/estimates/${id}/send`); t.call('POST', `/api/estimates/${id}/accept`); return id; };
   const a = make();
-  const ra = t.call('POST', `/api/estimates/${a}/nas`, { create: true, type: 'HISTO', n: 12, phases: [0] });
+  const ra = t.call('POST', `/api/estimates/${a}/nas`, { create: true, type: 'TRM-HSTAIN', n: 12, phases: [0] });
   const na = t.state.nas.find((n) => n.id === ra.nasId);
   assert.deepEqual([na.scopeFromEstimate, na.scopeLeftOut], [true, ['Oil Red O on frozen sections (12 x $18.50)']]);
   const b = make();
-  assert.match(t.fails('POST', `/api/estimates/${b}/nas`, { create: true, type: 'HISTO', n: 2, phases: [1] }), /come to \$0\.00.*enter the amount NAS authorized/);
-  const rb = t.call('POST', `/api/estimates/${b}/nas`, { create: true, type: 'HISTO', n: 2, phases: [1], authorized: 500 });
+  assert.match(t.fails('POST', `/api/estimates/${b}/nas`, { create: true, type: 'TRM-HSTAIN', n: 2, phases: [1] }), /come to \$0\.00.*enter the amount NAS authorized/);
+  const rb = t.call('POST', `/api/estimates/${b}/nas`, { create: true, type: 'TRM-HSTAIN', n: 2, phases: [1], authorized: 500 });
   const nb = t.state.nas.find((n) => n.id === rb.nasId);
   assert.deepEqual([nb.scope, nb.scopeFromEstimate], [null, false], 'only a line not on the list: no scope at all');
   assert.deepEqual(nb.scopeLeftOut, ['Xenium run (2 x price to be confirmed)'], 'but New request is still told about it');
   // A code with no list price is priced by hand on the estimate but cannot be charged as it is, so it is left out too.
   const c = make();
-  const rc = t.call('POST', `/api/estimates/${c}/nas`, { create: true, type: 'NECRO-FULL', n: 3, phases: [2] });
+  const rc = t.call('POST', `/api/estimates/${c}/nas`, { create: true, type: 'NEC-PATH', n: 3, phases: [2] });
   const nc = t.state.nas.find((n) => n.id === rc.nasId);
   assert.deepEqual(nc.scope, [['NECRO', 'HP002001', 3]]);
   assert.deepEqual(nc.scopeLeftOut, ['HP002018 Tissue Touch Prep, per slide (3 x $7.00, no list price)']);

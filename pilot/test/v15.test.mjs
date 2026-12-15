@@ -87,7 +87,7 @@ test('cells: amounts, dates, Excel escapes, names and statuses as NAS writes the
     ['AUTHORIZED', 'AUTHORIZED', 'PENDING', 'PENDING', 'ENDED', 'ENDED', 'UNKNOWN', 'AUTHORIZED', 'PENDING', 'PENDING', 'PENDING', 'PENDING', 'PENDING', 'PENDING']);
   assert.ok(N.parseMoney('--5').error);
   assert.equal(N.projectFrom('600.999.99.01.024.001.0001.001.0001'), '');   // too long for a project number
-  assert.equal(N.guessType('Histology if needed'), 'HISTO');
+  assert.equal(N.guessType('Histology if needed'), 'TRM-HSTAIN');
   assert.equal(N.nasKey(' cs-012345 '), 'CS012345');
   assert.equal(N.projectFrom('# 600.999.99.01.024.001.0001.001'), '600.999.99.01.024.001.0001.001');
   assert.equal(N.projectFrom('600.999.99'), '');   // only part of one
@@ -231,7 +231,7 @@ test('what is left: with no billed amount exactly as before; NAS billing beyond 
 
 test('the request page, lists and New request see what NAS billed', () => {
   const t = fresh();
-  const r = t.req('260101');
+  const r = t.req('270101');
   const before = t.call('GET', `/api/requests/${r.id}`).financials;
   assert.deepEqual([before.billedInNas, before.nasSpent, before.remaining], [null, before.charged, Math.round((650 - before.charged) * 100) / 100]);
   t.call('POST', '/api/nas/import', { sheets: sheet([{ id: 'CS900452', estimate: '$650.00', billed: '$600.00' }]), add: [] });
@@ -241,7 +241,7 @@ test('the request page, lists and New request see what NAS billed', () => {
   const n = t.call('GET', '/api/nas').nas.find((x) => x.number === 'CS900452');
   // The request page's "left" is of what has been spent; the NAS budget's also holds back what the estimates still expect.
   assert.deepEqual([n.usage.spent, n.usage.outside, n.usage.remaining], [after.nasSpent, 600, Math.round((650 - 600 - Math.max(before.charged, before.estimate)) * 100) / 100]);
-  const listed = t.call('GET', '/api/requests').requests.find((x) => x.number === '260101');
+  const listed = t.call('GET', '/api/requests').requests.find((x) => x.number === '270101');
   assert.deepEqual([listed.billing.billedInNas, listed.billing.nasSpent, listed.billing.state], [600, after.nasSpent, after.remaining < 0 ? 'OVER_AUTHORIZED' : 'OK']);
 });
 
@@ -250,7 +250,7 @@ test('a request can be made from a NAS request added by an import (New request s
   const t = fresh();
   t.call('POST', '/api/nas/import', { sheets: sampleSheets, add: ['CS900502'] });
   const nas = t.nas('CS900502');
-  const id = t.call('POST', '/api/requests', { nasId: nas.id, type: 'MOLEC', n: 2, species: 'OTHER', lines: [{ section: 'MICROTOMY', code: 'HP004001', units: 2 }] }).id;
+  const id = t.call('POST', '/api/requests', { nasId: nas.id, type: 'MCRT-STAIN', n: 2, species: 'OTHER', lines: [{ section: 'MICROTOMY', code: 'HP004001', units: 2 }] }).id;
   const r = t.state.requests.find((x) => x.id === id);
   assert.deepEqual([r.nasId, r.pi.last, r.project], [nas.id, 'Oyelaran', '600.616.15.01.024.001.0099.001']);
   // Its project is NCI-F's dotted form, which the billing file's center number is not cut for: the preview says so.
@@ -258,17 +258,17 @@ test('a request can be made from a NAS request added by an import (New request s
   t.call('POST', `/api/charges/${c.id}/approve`, {});
   const p = t.call('GET', '/api/billing/preview', null, { lab: 'HP', start: '2026-12-01', end: TODAY });
   assert.ok(p.warnings.some((w) => w.startsWith(`${r.number}'s project number 600.616.15.01.024.001.0099.001 is not in the Costpoint form`)));
-  assert.equal(N.guessType('IHC panel on canine lymphoma FFPE blocks'), 'MOLEC');
-  assert.equal(N.guessSpecies('IHC panel on canine lymphoma FFPE blocks'), 'OTHER');
-  assert.deepEqual(['Spleen Xenium run 3', 'Necropsy of 12 GEMM mice', 'Histology for tumor-bearing nude mice', 'Whole-slide scanning of 40 slides', 'RNA extraction'].map(N.guessType), ['XENIUM', 'NECRO-FULL', 'HISTO', 'SCAN', '']);
+  assert.equal(N.guessType('IHC panel on canine lymphoma FFPE blocks'), 'MCRT-STAIN');
+  assert.equal(N.guessSpecies('IHC panel on canine lymphoma FFPE blocks'), 'DOG', 'PHL.exe species since version 16');
+  assert.deepEqual(['Spleen Xenium run 3', 'Necropsy of 12 GEMM mice', 'Histology for tumor-bearing nude mice', 'Whole-slide scanning of 40 slides', 'RNA extraction'].map(N.guessType), ['XENIUM', 'NEC-PATH', 'TRM-HSTAIN', 'IMAGE-WSI', '']);
 });
 
 test('pilot NAS numbers look like NAS\'s but start CS99 (clear of the sample export), and skip numbers already used', () => {
   const t = fresh();
-  t.call('POST', '/api/nas', { requesterLast: 'Test', authorized: 100, type: 'HISTO', n: 1, species: 'MOUSE', number: 'CS990001' });
-  const made = t.call('POST', '/api/nas', { requesterLast: 'Test', authorized: 100, type: 'HISTO', n: 1, species: 'MOUSE' }).nas;
+  t.call('POST', '/api/nas', { requesterLast: 'Test', authorized: 100, type: 'TRM-HSTAIN', n: 1, species: 'MOUSE', number: 'CS990001' });
+  const made = t.call('POST', '/api/nas', { requesterLast: 'Test', authorized: 100, type: 'TRM-HSTAIN', n: 1, species: 'MOUSE' }).nas;
   assert.equal(made.number, 'CS990002');
-  assert.match(t.fails('POST', '/api/nas', { requesterLast: 'Test', authorized: 100, type: 'HISTO', n: 1, species: 'MOUSE', number: 'cs-990002' }), /already exists/);
+  assert.match(t.fails('POST', '/api/nas', { requesterLast: 'Test', authorized: 100, type: 'TRM-HSTAIN', n: 1, species: 'MOUSE', number: 'cs-990002' }), /already exists/);
   // A NAS request made in the pilot does not turn one of the sample's new NAS requests into an update.
   const plan = t.call('POST', '/api/nas/import/check', { sheets: sampleSheets }).plan;
   assert.deepEqual(plan.add.map((a) => a.id), ['CS900501', 'CS900502', 'CS900503']);
@@ -280,7 +280,7 @@ test('saved data from version 14 upgrades: an empty import log, and every budget
   old.version = 14; delete old.nasImports;
   const was = fresh(structuredClone(seeded)).call('GET', '/api/nas', null, { all: '1' }).nas.map((n) => [n.number, n.usage.remaining, n.usage.committed]);
   const t = fresh(old);
-  assert.equal(t.state.version, 15);
+  assert.equal(t.state.version, 16);
   assert.deepEqual(t.state.nasImports, []);
   assert.deepEqual(t.call('GET', '/api/nas', null, { all: '1' }).nas.map((n) => [n.number, n.usage.remaining, n.usage.committed]), was);
   assert.equal(upgradeToV15(t.state), false);
@@ -317,13 +317,13 @@ test('a row with no requester gives the added NAS request its supervisor; search
   t.nas('CS900412').number = '26-0412';   // a NAS number as earlier pilots made them
   const hits = (q) => t.call('GET', '/api/search', null, { q }).hits;
   assert.ok(!hits('260412').some((h) => /NAS#/.test(h.matched || '')));
-  assert.ok(hits('26-0412').some((h) => h.number === '260097' && h.matched === 'NAS# 26-0412'));
-  assert.ok(hits('cs-900486').some((h) => h.number === '260097A' && h.matched === 'NAS# CS900486'));
+  assert.ok(hits('26-0412').some((h) => h.number === '270097' && h.matched === 'NAS# 26-0412'));
+  assert.ok(hits('cs-900486').some((h) => h.number === '270097A' && h.matched === 'NAS# CS900486'));
 });
 
 test('an import that would set a whole-dollar authorization is over only from a dollar over; a file with no MHL rows offers nothing to close', () => {
   const t = fresh();
-  const est = t.req('260100').estimateTotal;   // Haddad's request, estimated to the cent
+  const est = t.req('270100').estimateTotal;   // Haddad's request, estimated to the cent
   assert.ok(!Number.isInteger(est));
   const plan = t.call('POST', '/api/nas/import/check', { sheets: sheet([{ id: 'CS900446', estimate: `$${Math.floor(est)}.00` }]) }).plan;
   const u = plan.updates[0];

@@ -375,15 +375,17 @@ const addDaysIso = (iso, d) => { const t = new Date(iso + 'T12:00:00Z'); t.setUT
 
 // ---------- for New request ----------
 // NAS does not say what kind of request, how many MHL numbers or what species; New request starts from a guess made
-// from the study or project name, which staff check on step 2. '' when nothing in the name says.
+// from the study or project name, which staff check on step 2. '' when nothing in the name says. The codes are PHL.exe's
+// request types (pilot version 16).
 export function guessType(text) {
   const t = String(text || '').toLowerCase();
   if (/xenium/.test(t)) return 'XENIUM';
-  if (/necrops/.test(t)) return 'NECRO-FULL';
-  if (/\bihc\b|immunohisto|rnascope|multiplex|\bmif\b|\bif (stain|panel)|immunofluor|\bopal\b|\bish\b|in situ/.test(t)) return 'MOLEC';
-  if (/\bscan(s|ning)?\b|whole[- ]slide|digiti[sz]/.test(t) && !/stain|section|h&e|histolog/.test(t)) return 'SCAN';
+  if (/necrops/.test(t)) return 'NEC-PATH';
+  if (/\bihc\b|immunohisto|rnascope|multiplex|\bmif\b|\bif (stain|panel)|immunofluor|\bopal\b|\bish\b|in situ/.test(t)) return 'MCRT-STAIN';
+  if (/\bscan(s|ning)?\b|whole[- ]slide|digiti[sz]/.test(t) && !/stain|section|h&e|histolog/.test(t)) return 'IMAGE-WSI';
   if (/patholog(y|ist)? review|path review|second opinion/.test(t)) return 'PATH-ONLY';
-  if (/histolog|\bh&e\b|section|paraffin|embed|\bffpe\b/.test(t)) return 'HISTO';
+  if (/histolog|\bh&e\b|section|paraffin|embed|\bffpe\b/.test(t)) return 'TRM-HSTAIN';
+  if (/\bcbc\b|hematology|clinical chem/.test(t)) return 'BLOOD';
   return '';
 }
 export function guessSpecies(text) {
@@ -393,6 +395,12 @@ export function guessSpecies(text) {
   if (/\bhuman\b|patient|clinical|biopsy/.test(t)) return 'HUMAN';
   if (/\brats?\b/.test(t)) return 'RAT';
   if (/\bmouse\b|\bmice\b|murine|\bgemm\b/.test(t)) return 'MOUSE';
-  if (/canine|\bdogs?\b|feline|\bcats?\b|porcine|\bpigs?\b|primate|macaque|zebrafish/.test(t)) return 'OTHER';
+  if (/canine|\bdogs?\b/.test(t)) return 'DOG';
+  if (/feline|\bcats?\b/.test(t)) return 'CAT';
+  if (/porcine|\bpigs?\b|swine/.test(t)) return 'PIG';
+  if (/rhesus/.test(t)) return 'RHESUS';
+  if (/zebrafish/.test(t)) return 'ZEBRAFISH';
+  if (/rabbit/.test(t)) return 'RABBIT';
+  if (/primate|macaque/.test(t)) return 'MACAQUE';
   return '';
 }

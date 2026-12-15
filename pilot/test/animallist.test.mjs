@@ -119,7 +119,7 @@ test('a request made from an animal list has one MHL number per animal, with its
   const t = fresh();
   const nas = t.state.nas.find((n) => n.requester.last === 'Abernathy');
   const animals = animalsFor(4, (i) => (i === 1 ? { priority: 'S', notes: 'Moribund' } : i === 3 ? { treatment: 'Drug 30 mg/kg' } : {}));
-  const res = t.call('POST', '/api/requests', { nasId: nas.id, type: 'NECRO-FULL', n: 4, species: 'MOUSE', study: { mode: 'new', title: 'List study' },
+  const res = t.call('POST', '/api/requests', { nasId: nas.id, type: 'NEC-PATH', n: 4, species: 'MOUSE', study: { mode: 'new', title: 'List study' },
     lines: [{ section: 'NECRO', code: 'HP002001', units: 4 }], animals, animalFile: 'list.xlsx' });
   const req = t.state.requests.find((r) => r.id === res.id);
   const subs = t.state.subjects.filter((s) => s.requestId === req.id).sort((a, b) => a.phl.localeCompare(b.phl));
@@ -145,7 +145,7 @@ test('an existing study only gains the groups it lacks; codes follow its spellin
   const nas = t.state.nas.find((n) => n.requester.last === 'Abernathy');
   const study = t.state.studies.find((s) => s.zap === 'ZAP2215');
   const before = study.groups.map((g) => g.code);
-  t.call('POST', '/api/requests', { nasId: nas.id, type: 'HISTO', n: 2, species: 'MOUSE', study: { mode: 'existing', studyId: study.id },
+  t.call('POST', '/api/requests', { nasId: nas.id, type: 'TRM-HSTAIN', n: 2, species: 'MOUSE', study: { mode: 'existing', studyId: study.id },
     lines: [{ section: 'TRIM_EMBED', code: 'HP003003', units: 2 }], animals: animalsFor(2, (i) => ({ groupCode: i ? 'g1' : 'G7' })) });
   assert.deepEqual(study.groups.map((g) => g.code), [...before, 'G7']);
   assert.ok(t.state.subjects.some((s) => s.label === 'M101' && s.groupCode === 'G1'));
@@ -154,7 +154,7 @@ test('an existing study only gains the groups it lacks; codes follow its spellin
 test('the core checks the animals again: count, IDs, values; human samples keep no date of birth', () => {
   const t = fresh();
   const nas = t.state.nas.find((n) => n.requester.last === 'Abernathy');
-  const body = (animals, extra = {}) => ({ nasId: nas.id, type: 'HISTO', n: animals.length, species: 'MOUSE', study: { mode: 'none' }, lines: [{ section: 'TRIM_EMBED', code: 'HP003003', units: 2 }], animals, ...extra });
+  const body = (animals, extra = {}) => ({ nasId: nas.id, type: 'TRM-HSTAIN', n: animals.length, species: 'MOUSE', study: { mode: 'none' }, lines: [{ section: 'TRIM_EMBED', code: 'HP003003', units: 2 }], animals, ...extra });
   assert.match(t.fails('POST', '/api/requests', body(animalsFor(2), { n: 3 })), /3 MHL numbers but the animal list has 2/);
   assert.match(t.fails('POST', '/api/requests', body([...animalsFor(2), { label: 'm100' }])), /M100|m100.*twice/);
   assert.match(t.fails('POST', '/api/requests', body(animalsFor(2, () => ({ sex: 'X' })))), /Sex “X”/);
@@ -231,7 +231,7 @@ test('groups: a sex that differs from its study group is flagged; without a stud
   assert.match(A.parseAnimalList([['Animal ID', 'Group'], ['1', 'G1']], { study: false, today: TODAY }).warnings.join(' '), /no study, so the groups are kept with this request/);
   const t = fresh();
   const nas = t.state.nas.find((n) => n.requester.last === 'Abernathy');
-  const res = t.call('POST', '/api/requests', { nasId: nas.id, type: 'HISTO', n: 2, species: 'MOUSE', study: { mode: 'none' }, lines: [{ section: 'TRIM_EMBED', code: 'HP003003', units: 2 }],
+  const res = t.call('POST', '/api/requests', { nasId: nas.id, type: 'TRM-HSTAIN', n: 2, species: 'MOUSE', study: { mode: 'none' }, lines: [{ section: 'TRIM_EMBED', code: 'HP003003', units: 2 }],
     animals: [{ label: 'X1', groupCode: 'G1', sex: 'F', treatment: 'Vehicle', notes: 'ok' }, { label: 'X2', groupCode: 'g1', sex: 'F', treatment: 'Compound B' }] });
   const [s1, s2] = t.state.subjects.filter((x) => x.requestId === res.id).sort((a, b) => a.phl.localeCompare(b.phl));
   assert.deepEqual([s1.groupCode, s1.notes, s2.groupCode, s2.notes], ['G1', 'ok', 'G1', 'Treatment: Compound B'], 'one spelling of the code; a treatment unlike the group\'s goes in the notes');
@@ -247,7 +247,7 @@ test('human samples and organoid lines: no dates of birth, ages over 89 kept as 
   assert.match(r.warnings.join(' '), /check that the notes hold no names/);
   const t = fresh();
   const nas = t.state.nas.find((n) => n.requester.last === 'Abernathy');
-  const res = t.call('POST', '/api/requests', { nasId: nas.id, type: 'HISTO', n: 1, species: 'ORGANOID', study: { mode: 'none' }, lines: [{ section: 'TRIM_EMBED', code: 'HP003003', units: 1 }],
+  const res = t.call('POST', '/api/requests', { nasId: nas.id, type: 'TRM-HSTAIN', n: 1, species: 'ORGANOID', study: { mode: 'none' }, lines: [{ section: 'TRIM_EMBED', code: 'HP003003', units: 1 }],
     animals: [{ label: 'ORG-9', dob: '1950-01-01', age: '96' }] });
   const s = t.state.subjects.find((x) => x.requestId === res.id);
   assert.deepEqual([s.dob, s.age], [null, '90 or older']);
@@ -267,7 +267,7 @@ test('the template keeps IDs as text and drops a group list Excel could not hold
 test('text from spreadsheets cannot become a formula in the LIMS\'s CSV files', () => {
   const t = fresh();
   const nas = t.state.nas.find((n) => n.requester.last === 'Abernathy');
-  const res = t.call('POST', '/api/requests', { nasId: nas.id, type: 'NECRO-FULL', n: 1, species: 'MOUSE', study: { mode: 'new', title: 'CSV' }, lines: [{ section: 'NECRO', code: 'HP002001', units: 1 }],
+  const res = t.call('POST', '/api/requests', { nasId: nas.id, type: 'NEC-PATH', n: 1, species: 'MOUSE', study: { mode: 'new', title: 'CSV' }, lines: [{ section: 'NECRO', code: 'HP002001', units: 1 }],
     animals: [{ label: '=HYPERLINK("http://example.org")', groupCode: '@G1' }] });
   const study = t.state.requests.find((r) => r.id === res.id).studyId;
   const csv = t.call('GET', `/api/studies/${study}/export.csv`).content;

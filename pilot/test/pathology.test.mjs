@@ -23,7 +23,7 @@ function setup() {
   const call = (method, p, body = null, query = {}) => core.handle(method, p, query, body);
   const ok = (method, p, body, query) => { const r = call(method, p, body, query); assert.equal(r.status, 200, `${method} ${p}: ${r.json?.error}`); return r.json ?? r.file; };
   const err = (method, p, body, query) => { const r = call(method, p, body, query); assert.notEqual(r.status, 200, `${method} ${p} should fail`); return r.json.error; };
-  const subjectsOf = (last) => { const r = state.requests.find((x) => x.pi.last === last && x.type !== 'MOLEC'); return state.subjects.filter((s) => s.requestId === r.id).sort((a, b) => a.phl.localeCompare(b.phl)); };
+  const subjectsOf = (last) => { const r = state.requests.find((x) => x.pi.last === last && x.type !== 'MCRT-STAIN'); return state.subjects.filter((s) => s.requestId === r.id).sort((a, b) => a.phl.localeCompare(b.phl)); };
   return { state, ok, err, subjectsOf };
 }
 
@@ -96,7 +96,7 @@ test('a necropsy case from start to sign-out, then an amendment', () => {
   // Release the charge, amend, read one more block: only the extra slide is charged.
   const chargeId = d.charges[0].id;
   ok('POST', `/api/charges/${chargeId}/approve`, {});
-  ok('POST', '/api/billing/batches', { lab: 'PA', start: '2026-10-01', end: TODAY });
+  ok('POST', '/api/billing/batches', { lab: 'HP', start: '2026-10-01', end: TODAY });   // pathology charges go in the HP batch
   assert.match(err('POST', `/api/pathology/${s.id}/amend`, {}), /reason/);
   d = ok('POST', `/api/pathology/${s.id}/amend`, { reason: 'Adrenal section added' });
   assert.equal(d.case.status, 'DRAFT');
@@ -129,7 +129,7 @@ test('submitted slides without necropsy: tissues added by the pathologist, extra
 
 test('pathology can be added to any request; necropsy cannot be unapproved under a signed report', () => {
   const { ok, err, state } = setup();
-  const molec = state.requests.find((r) => r.type === 'MOLEC' && !r.areas.includes('PATHO'));
+  const molec = state.requests.find((r) => r.type === 'MCRT-STAIN' && !r.areas.includes('PATHO'));
   const s = state.subjects.find((x) => x.requestId === molec.id);
   assert.match(ok('GET', `/api/pathology/${s.id}`).waiting, /does not include pathology/);
   ok('POST', `/api/requests/${molec.id}/add-pathology`, {});

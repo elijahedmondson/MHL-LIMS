@@ -93,24 +93,24 @@ test('catalog dilutions are read, including panels, double stains, concentration
 
 // ---------- reading scanner files ----------
 test('Aperio .svs headers from the AT2 and GT 450 are read: magnification, MPP, date, instrument, barcode, label', async () => {
-  const gt = await readSample('26000326-S01.svs');
+  const gt = await readSample('27000326-S01.svs');
   assert.deepEqual([gt.format, gt.model, gt.modelStated, gt.mag, gt.mpp, gt.serial, gt.barcode, gt.scannedOn, gt.scannedAt, gt.hasLabel, gt.hasMacro],
-    ['SVS', 'GT450', true, 40, 0.263, 'SS45001', '26000326-S01', '2026-11-06', '10:02', true, true]);
+    ['SVS', 'GT450', true, 40, 0.263, 'SS45001', '27000326-S01', '2026-11-06', '10:02', true, true]);
   assert.deepEqual([gt.width, gt.height], [98304, 61440]);
-  const at = await readSample('26000307-B4-HE.svs');
-  assert.deepEqual([at.model, at.modelStated, at.mag, at.barcode, at.internalName], ['AT2', false, 20, '', '26000307-B4-HE']);
-  assert.deepEqual(W.slideIdOf(at), { phl: '26000307', digits: '26000307', hasLetter: false, block: '4', slide: '', stain: 'H&E', from: 'internal name', text: '26000307-B4-HE' });
+  const at = await readSample('27000307-B4-HE.svs');
+  assert.deepEqual([at.model, at.modelStated, at.mag, at.barcode, at.internalName], ['AT2', false, 20, '', '27000307-B4-HE']);
+  assert.deepEqual(W.slideIdOf(at), { phl: '27000307', digits: '27000307', hasLetter: false, block: '4', slide: '', stain: 'H&E', from: 'internal name', text: '27000307-B4-HE' });
   assert.equal(W.slideIdOf(await readSample('Slide_0042.svs')), null);
 });
 
 test('Aperio FL .afi lists its channels; PhenoImager HT .qptiff (BigTIFF) gives Opal channels and markers', async () => {
-  const fl = await readSample('26000306-B2-IF.afi');
+  const fl = await readSample('27000306-B2-IF.afi');
   assert.deepEqual([fl.format, fl.model, fl.mag, fl.serial], ['AFI', 'FL', 20, 'FL1234']);
   assert.deepEqual(fl.channels.map((c) => c.name), ['DAPI', 'GFP', 'Ki-67']);
-  assert.deepEqual(fl.refers, ['26000306-B2-IF_DAPI.svs', '26000306-B2-IF_FITC.svs', '26000306-B2-IF_TRITC.svs']);
+  assert.deepEqual(fl.refers, ['27000306-B2-IF_DAPI.svs', '27000306-B2-IF_FITC.svs', '27000306-B2-IF_TRITC.svs']);
   assert.equal(W.slideIdOf(fl).stain, 'IF', 'named from the .afi, not a channel file');
-  const q = await readSample('26000313_Scan1.qptiff');
-  assert.deepEqual([q.format, q.model, q.mag, q.barcode, q.slideId, q.serial], ['QPTIFF', 'PHENOHT', 20, '26000313', '26000313', 'PHENO-HT-01']);
+  const q = await readSample('27000313_Scan1.qptiff');
+  assert.deepEqual([q.format, q.model, q.mag, q.barcode, q.slideId, q.serial], ['QPTIFF', 'PHENOHT', 20, '27000313', '27000313', 'PHENO-HT-01']);
   assert.equal(Math.round(q.mpp * 1000) / 1000, 0.497);
   assert.deepEqual(q.channels.map((c) => `${c.name}${c.biomarker ? `=${c.biomarker}` : ''}`), ['DAPI', 'Opal 480=CD8', 'Opal 520=PD-L1', 'Opal 570=CD68', 'Opal 620=FoxP3', 'Opal 690=PanCK', 'Opal 780=Ki-67']);
   const junk = await W.readSlideFile({ name: 'x.svs', size: 10, readAt: async () => new Uint8Array(10) });
@@ -119,10 +119,10 @@ test('Aperio FL .afi lists its channels; PhenoImager HT .qptiff (BigTIFF) gives 
 
 test('slide IDs are found in barcodes and file names; scan charges follow scanner and magnification', () => {
   const p = (t) => { const x = W.parseSlideId(t); return x && [x.phl, x.block, x.slide, x.stain].join('|'); };
-  assert.equal(p('26000305-B2-S01'), '26000305|2|1|');
-  assert.equal(p('26000305_B12_SL3_CD8.svs'), '26000305|12|3|CD8');
-  assert.equal(p('scan 26000305 HE 20261106'), '26000305|||H&E');
-  assert.equal(p('26000305-S2'), '26000305||2|');
+  assert.equal(p('27000305-B2-S01'), '27000305|2|1|');
+  assert.equal(p('27000305_B12_SL3_CD8.svs'), '27000305|12|3|CD8');
+  assert.equal(p('scan 27000305 HE 20261106'), '27000305|||H&E');
+  assert.equal(p('27000305-S2'), '27000305||2|');
   assert.equal(p('Slide_0042'), null);
   assert.equal(W.scanCharge('GT450', { mag: 40 }).code, 'HP001007');
   assert.equal(W.scanCharge('AT2', { mag: 20 }).code, 'HP001006');
@@ -135,15 +135,15 @@ test('slide IDs are found in barcodes and file names; scan charges follow scanne
 test('sample files import against MHL numbers, skip repeats, and pick the scanner from its instrument ID', async () => {
   const { state, call } = fresh();
   const files = [];
-  for (const n of ['26000326-S01.svs', '26000326-S02.svs', '26000307-B4-HE.svs', 'Slide_0042.svs', '26000306-B2-IF.afi', '26000313_Scan1.qptiff']) files.push(await readSample(n));
+  for (const n of ['27000326-S01.svs', '27000326-S02.svs', '27000307-B4-HE.svs', 'Slide_0042.svs', '27000306-B2-IF.afi', '27000313_Scan1.qptiff']) files.push(await readSample(n));
   const res = call('POST', '/api/wsi/import', { source: 'files', label: 'samples', files });
   assert.deepEqual([res.imported, res.matched, res.unmatched], [6, 5, 1]);
   const byName = (n) => state.wsi.images.find((x) => x.fileName === n);
-  assert.deepEqual([byName('26000326-S02.svs').slide, byName('26000326-S02.svs').scannerId, byName('26000326-S02.svs').status], ['2', 'GT450', 'MATCHED']);
+  assert.deepEqual([byName('27000326-S02.svs').slide, byName('27000326-S02.svs').scannerId, byName('27000326-S02.svs').status], ['2', 'GT450', 'MATCHED']);
   assert.equal(byName('Slide_0042.svs').status, 'UNMATCHED');
-  assert.equal(byName('26000306-B2-IF.afi').scannerId, 'FL');
-  assert.equal(byName('26000307-B4-HE.svs').scannerStated, true, 'SS7201 is set as the AT2\'s instrument ID in the test data');
-  assert.equal(byName('26000313_Scan1.qptiff').channels.length, 7);
+  assert.equal(byName('27000306-B2-IF.afi').scannerId, 'FL');
+  assert.equal(byName('27000307-B4-HE.svs').scannerStated, true, 'SS7201 is set as the AT2\'s instrument ID in the test data');
+  assert.equal(byName('27000313_Scan1.qptiff').channels.length, 7);
   assert.equal(call('POST', '/api/wsi/import', { files }).duplicates, 6);
   assert.ok(call('GET', '/api/wsi/known').keys.includes(byName('Slide_0042.svs').fileKey));
 });
@@ -158,8 +158,8 @@ test('no review: imported images are listed at once, create no charges, and assi
   for (const old of ['pass', 'rescan', 'reopen']) assert.equal(core.handle('POST', `/api/wsi/images/${qptiff.id}/${old}`, {}, {}).status, 404, `${old} is gone`);
   assert.equal(state.charges.length, before);
   const lost = home.unmatched[0];
-  const a = call('POST', `/api/wsi/images/${lost.id}/assign`, { phl: '26000325-S04' });
-  assert.deepEqual([a.image.status, a.subject.phl, a.image.slide, a.image.idFrom], ['MATCHED', '26000325', '4', 'hand']);
+  const a = call('POST', `/api/wsi/images/${lost.id}/assign`, { phl: '27000325-S04' });
+  assert.deepEqual([a.image.status, a.subject.phl, a.image.slide, a.image.idFrom], ['MATCHED', '27000325', '4', 'hand']);
   assert.match(fails('POST', `/api/wsi/images/${lost.id}/link`, { link: 'javascript:alert(1)' }), /http/);
   assert.equal(call('POST', `/api/wsi/images/${lost.id}/link`, { link: 'https://halolink.example.org/image/123' }).image.link, 'https://halolink.example.org/image/123');
 });
@@ -171,19 +171,19 @@ test('the scan queue suggests the scanner; scanning done moves MHL numbers on on
   assert.deepEqual([zap.scanner, pdx.scanner, box.scanner], ['AT2', 'PHENOHT', 'GT450']);
   // A failed call restores the data from a copy, so records are looked up again after each call.
   const subject = (phl) => state.subjects.find((s) => s.phl === phl);
-  call('POST', '/api/wsi/complete', { subjectIds: [subject('26000306').id] });
-  assert.equal(subject('26000306').area, 'PATHO');
-  assert.match(fails('POST', '/api/wsi/complete', { subjectIds: [subject('26000326').id] }), /no slide image in the LIMS/);
-  call('POST', '/api/wsi/complete', { subjectIds: [subject('26000326').id], force: true, note: 'Scanned elsewhere' });
-  assert.equal(subject('26000326').area, 'QC-PA');
-  assert.match(state.events.filter((e) => e.subjectId === subject('26000326').id).at(-1).note, /without an imported image/);
+  call('POST', '/api/wsi/complete', { subjectIds: [subject('27000306').id] });
+  assert.equal(subject('27000306').area, 'PATHO');
+  assert.match(fails('POST', '/api/wsi/complete', { subjectIds: [subject('27000326').id] }), /no slide image in the LIMS/);
+  call('POST', '/api/wsi/complete', { subjectIds: [subject('27000326').id], force: true, note: 'Scanned elsewhere' });
+  assert.equal(subject('27000326').area, 'QC-PA');
+  assert.match(state.events.filter((e) => e.subjectId === subject('27000326').id).at(-1).note, /without an imported image/);
 });
 
 test('an image of a slide still in staining moves its MHL number to Scan; scanners are edited with checks', async () => {
   const { state, call, fails } = fresh();
-  const s314 = state.subjects.find((s) => s.phl === '26000314');
+  const s314 = state.subjects.find((s) => s.phl === '27000314');
   assert.equal(s314.area, 'STAIN');
-  const info = { ...(await readSample('26000313_Scan1.qptiff')), fileName: '26000314_Scan1.qptiff', barcode: '26000314', slideId: '26000314', path: '' };
+  const info = { ...(await readSample('27000313_Scan1.qptiff')), fileName: '27000314_Scan1.qptiff', barcode: '27000314', slideId: '27000314', path: '' };
   call('POST', '/api/wsi/import', { files: [info] });
   assert.equal(s314.area, 'IMAGE');
   assert.match(fails('PUT', '/api/wsi/scanners/GT450', { status: 'Broken' }), /Unknown scanner status/);
@@ -197,7 +197,7 @@ test('saved data from version 4 gets whole-slide imaging', () => {
   const old = structuredClone(state);
   delete old.wsi; old.version = 4;
   createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
-  assert.equal(old.version, 15);   // versions 6 (estimates), 7 to 12 run after it
+  assert.equal(old.version, 16);   // versions 6 (estimates), 7 to 12 run after it
   assert.deepEqual(old.wsi.scanners.map((s) => s.id), ['AT2', 'GT450', 'FL', 'PHENOHT']);
   assert.equal(upgradeToV5(old), false);
 });
@@ -215,12 +215,12 @@ test('the standalone bundle includes the calculator and WSI modules and the inve
 // ---------- regressions found in review ----------
 test('the file\'s own scanner wins over the folder or page choice, with a warning; one file by two routes imports once', async () => {
   const { state, call } = fresh();
-  const q = await readSample('26000313_Scan1.qptiff');
+  const q = await readSample('27000313_Scan1.qptiff');
   call('POST', '/api/wsi/import', { scannerId: 'AT2', files: [q] });
-  const img = state.wsi.images.find((x) => x.fileName === '26000313_Scan1.qptiff');
+  const img = state.wsi.images.find((x) => x.fileName === '27000313_Scan1.qptiff');
   assert.equal(img.scannerId, 'PHENOHT');
   assert.match(img.warnings.join(' '), /file says Akoya PhenoImager HT/);
-  const again = call('POST', '/api/wsi/import', { files: [{ ...q, path: 'C:\\Other\\route\\26000313_Scan1.qptiff' }] });
+  const again = call('POST', '/api/wsi/import', { files: [{ ...q, path: 'C:\\Other\\route\\27000313_Scan1.qptiff' }] });
   assert.equal(again.duplicates, 1);
   // An unstated model takes the page's choice.
   const svs = { ...(await readSample('Slide_0042.svs')), serial: '' };
@@ -231,31 +231,31 @@ test('the file\'s own scanner wins over the folder or page choice, with a warnin
 test('a rescan is just another image of the same slide: both are listed, and the MHL number can move on', async () => {
   const { state, call } = fresh();
   const subject = (phl) => state.subjects.find((s) => s.phl === phl);
-  const s03 = { ...(await readSample('26000326-S01.svs')), fileName: '26000325-S03_rescan.svs', barcode: '26000325-S03', internalName: '26000325-S03', path: 'S:\\Scans\\GT450\\26000325-S03_rescan.svs', sizeBytes: 123456 };
+  const s03 = { ...(await readSample('27000326-S01.svs')), fileName: '27000325-S03_rescan.svs', barcode: '27000325-S03', internalName: '27000325-S03', path: 'S:\\Scans\\GT450\\27000325-S03_rescan.svs', sizeBytes: 123456 };
   const res = call('POST', '/api/wsi/import', { files: [s03] });
   assert.equal(res.matched, 1);
-  assert.equal(state.wsi.images.filter((x) => x.subjectId === subject('26000325').id && x.slide === '3').length, 2);
-  assert.equal(call('GET', '/api/wsi').queue.find((x) => x.mag === 40).subjects.find((s) => s.phl === '26000325').images, 4);
-  call('POST', '/api/wsi/complete', { subjectIds: [subject('26000325').id] });
-  assert.equal(subject('26000325').area, 'QC-PA');
+  assert.equal(state.wsi.images.filter((x) => x.subjectId === subject('27000325').id && x.slide === '3').length, 2);
+  assert.equal(call('GET', '/api/wsi').queue.find((x) => x.mag === 40).subjects.find((s) => s.phl === '27000325').images, 4);
+  call('POST', '/api/wsi/complete', { subjectIds: [subject('27000325').id] });
+  assert.equal(subject('27000325').area, 'QC-PA');
 });
 
 test('slide IDs: markers are not blocks or slides, dates lose to MHL numbers, and a stray barcode number does not hide the file name', () => {
   const p = (t) => { const x = W.parseSlideId(t); return x && [x.phl, x.block, x.slide, x.stain].join('|'); };
-  assert.equal(p('26000305-B2-S100.svs'), '26000305|2||S100');
-  assert.equal(p('26000305-B220'), '26000305|||B220');
-  assert.equal(p('26000305-B004-S012'), '26000305|4|12|');
-  assert.equal(p('20261105_26000305.svs'), '26000305|||');
-  assert.equal(p('20261105_26000305.svs'), '26000305|||');
-  const known = (id) => id.phl === '26000307';
-  assert.equal(W.slideIdOf({ barcode: '12345678', fileName: '26000307-B4-HE.svs' }, known).from, 'file name');
+  assert.equal(p('27000305-B2-S100.svs'), '27000305|2||S100');
+  assert.equal(p('27000305-B220'), '27000305|||B220');
+  assert.equal(p('27000305-B004-S012'), '27000305|4|12|');
+  assert.equal(p('20261105_27000305.svs'), '27000305|||');
+  assert.equal(p('20261105_27000305.svs'), '27000305|||');
+  const known = (id) => id.phl === '27000307';
+  assert.equal(W.slideIdOf({ barcode: '12345678', fileName: '27000307-B4-HE.svs' }, known).from, 'file name');
   assert.equal(W.slideIdOf({ barcode: '12345678', fileName: 'x.svs' }, known).phl, '12345678', 'with nothing known, the first ID is kept to show');
 });
 
 test('assign takes block and slide from a typed slide ID', () => {
   const { state, call } = fresh();
   const lost = state.wsi.images.find((x) => x.status === 'UNMATCHED');
-  const a = call('POST', `/api/wsi/images/${lost.id}/assign`, { phl: '26000325-B2-S04', block: '', slide: '' });
+  const a = call('POST', `/api/wsi/images/${lost.id}/assign`, { phl: '27000325-B2-S04', block: '', slide: '' });
   assert.deepEqual([a.image.block, a.image.slide], ['2', '4']);
 });
 

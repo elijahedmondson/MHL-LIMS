@@ -8,8 +8,9 @@
      * Charges with an extract date (c_extract_date) were sent to accounting through Rpt080. They load as
        RELEASED, inside one RELEASED batch per lab and extract date. They are locked and cannot be billed again.
      * Charges WITHOUT an extract date load as PENDING, except those on requests marked No charge (N) or Cancelled (L),
-       which load as VOID (and are logged). Review them (see 900_reconcile.sql, section C) before any
-       billing batch is created in the new system, or old uncharged work could be billed by mistake.
+       and those dated before 1 January 2017 (the lab's decision, December 2026: open question 105), which load as VOID
+       (and are logged). Review the rest (see 900_reconcile.sql, section C) before any billing batch is created in the
+       new system, or old uncharged work could be billed by mistake.
      * Lines with zero units, a negative price, or a missing request are skipped and logged.
      * Lines with negative units (credits) load as ADJUSTMENT lines pointing at the earliest earlier line with the
        same request, PHL number and code; if there is none they are skipped and logged for review.
@@ -36,6 +37,8 @@ BEGIN TRY
     DECLARE @list int    = (SELECT PriceListId FROM billing.PriceList WHERE Name = N'LEGACY-PHL');
     -- An extract date earlier than this is treated as 'never extracted' (a placeholder date), not as an export.
     DECLARE @minExtract date = '1950-01-01';
+    -- Charges never sent and dated before this are voided, not left for billing (the lab, December 2026; 687 in FASDATA).
+    DECLARE @voidUnsentBefore date = '2017-01-01';
     IF @mig IS NULL OR @list IS NULL THROW 50901, N'Run 000_support.sql first (migration user or LEGACY-PHL price list missing).', 1;
 
     /* ---- the charge rows, with everything resolved ---- */
@@ -79,6 +82,11 @@ BEGIN TRY
     INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)
     SELECT @run, N'PHL', N'phl_charge', SourceKey, N'CORRECTED', N'EXTRACT_DATE_IMPLAUSIBLE', CONCAT(N'Extract date ', CONVERT(nvarchar(10), CAST(ExtractDateRaw AS date), 23), N' is before 1950; treated as not extracted (PENDING).')
     FROM #C WHERE ExtractDateRaw IS NOT NULL AND ExtractDate IS NULL;
+
+    INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)
+    SELECT @run, N'PHL', N'phl_charge', SourceKey, N'CORRECTED', N'OLD_UNSENT_CHARGE_VOIDED',
+           CONCAT(N'Never sent to accounting and dated ', CONVERT(nvarchar(10), ChargeDate, 23), N' (before 2017): loaded as VOID, not billed.')
+    FROM #C WHERE ExtractDate IS NULL AND ChargeDate < @voidUnsentBefore AND COALESCE(RequestChargeType, N'') NOT IN (N'N', N'L');
 
     INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)
     SELECT @run, N'PHL', N'phl_charge', SourceKey, N'CORRECTED', N'CHARGE_PRICE_MISSING', N'No price on the legacy row; loaded at 0.00.' FROM #C WHERE UnitPrice IS NULL;
@@ -134,7 +142,8 @@ BEGIN TRY
         INSERT (RequestId, SubjectId, SectionCode, ChargeCode, PriceListId, ChargeDate, Units, UnitPrice, Description, SourceType, Status,
                 BillingBatchId, EnteredByUserId, EnteredAt)
         VALUES (s.RequestId, s.SubjectId, s.SectionCode, s.ChargeCode, @list, s.ChargeDate, s.Units, s.UnitPrice, LEFT(s.[Description], 500), N'MIGRATED',
-                CASE WHEN s.ExtractDate IS NOT NULL AND s.BillingBatchId IS NOT NULL THEN N'RELEASED' WHEN s.RequestChargeType IN (N'N', N'L') THEN N'VOID' ELSE N'PENDING' END,
+                CASE WHEN s.ExtractDate IS NOT NULL AND s.BillingBatchId IS NOT NULL THEN N'RELEASED' WHEN s.RequestChargeType IN (N'N', N'L') THEN N'VOID'
+                     WHEN s.ChargeDate < @voidUnsentBefore THEN N'VOID' ELSE N'PENDING' END,
                 CASE WHEN s.ExtractDate IS NOT NULL THEN s.BillingBatchId END, s.UserId, s.EnteredAt)
     OUTPUT s.SourceKey, s.SourceDb, inserted.ChargeLineId INTO #Map (SourceKey, SourceDb, ChargeLineId);
     SET @cPos = @@ROWCOUNT;
@@ -171,7 +180,8 @@ BEGIN TRY
         INSERT (RequestId, SubjectId, SectionCode, ChargeCode, PriceListId, ChargeDate, Units, UnitPrice, Description, SourceType, Status,
                 AdjustsChargeLineId, BillingBatchId, EnteredByUserId, EnteredAt)
         VALUES (s.RequestId, s.SubjectId, s.SectionCode, s.ChargeCode, @list, s.ChargeDate, s.Units, s.UnitPrice, LEFT(s.[Description], 500), N'ADJUSTMENT',
-                CASE WHEN s.ExtractDate IS NOT NULL AND s.BillingBatchId IS NOT NULL THEN N'RELEASED' WHEN s.RequestChargeType IN (N'N', N'L') THEN N'VOID' ELSE N'PENDING' END,
+                CASE WHEN s.ExtractDate IS NOT NULL AND s.BillingBatchId IS NOT NULL THEN N'RELEASED' WHEN s.RequestChargeType IN (N'N', N'L') THEN N'VOID'
+                     WHEN s.ChargeDate < @voidUnsentBefore THEN N'VOID' ELSE N'PENDING' END,
                 s.OrigId, CASE WHEN s.ExtractDate IS NOT NULL THEN s.BillingBatchId END, s.UserId, s.EnteredAt)
     OUTPUT s.SourceKey, s.SourceDb, inserted.ChargeLineId INTO #Map (SourceKey, SourceDb, ChargeLineId);
     SET @cAdj = @@ROWCOUNT;

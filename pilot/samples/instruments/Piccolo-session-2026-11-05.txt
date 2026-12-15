@@ -2,7 +2,7 @@
             PICCOLO XPRESS
 05 Nov 2026 10:12 AM
 Comprehensive Metabolic Panel
-Patient ID: 26000330A
+Patient ID: 27000330A
 Sample Type:    Other
 Rotor Lot Number: 6247CA1
 Serial Number:    0000P12077
@@ -30,7 +30,7 @@ HEM  0   LIP  0   ICT  0
             PICCOLO XPRESS
 05 Nov 2026 10:12 AM
 Comprehensive Metabolic Panel
-Patient ID: 2600331A
+Patient ID: 2700331A
 Sample Type:    Other
 Rotor Lot Number: 6247CA1
 Serial Number:    0000P12077

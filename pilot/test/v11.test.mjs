@@ -41,7 +41,7 @@ function order(t, stains, { n = 4, species = 'MOUSE', fixative = '10%NBF', ...ex
   const nas = t.state.nas.find((x) => x.requester.last === 'Abernathy');
   const ihc = ihcBody(stains, extra);
   const est = t.call('POST', '/api/requests/ihc-estimate', { n, species, fixative, ihc }).estimate;
-  const res = t.call('POST', '/api/requests', { nasId: nas.id, type: 'MOLEC', n, species, fixative, study: { mode: 'none' }, areas: est.areas, lines: est.lines, ihc });
+  const res = t.call('POST', '/api/requests', { nasId: nas.id, type: 'MCRT-STAIN', n, species, fixative, study: { mode: 'none' }, areas: est.areas, lines: est.lines, ihc });
   return { w: t.state.ihcRequests.find((x) => x.requestId === res.id), r: t.state.requests.find((x) => x.id === res.id), est };
 }
 
@@ -293,10 +293,10 @@ test('New request starts each phase with its own lines: the estimate\'s stains a
   t.call('POST', `/api/estimates/${h.id}/send`, {});
   t.call('POST', `/api/estimates/${h.id}/accept`, {});
   // Phase by phase: the pilot to one NAS request, the main study later to another.
-  t.call('POST', `/api/estimates/${h.id}/nas`, { create: true, phases: [0], type: 'NECRO-FULL' });
-  assert.match(t.fails('POST', `/api/estimates/${h.id}/nas`, { create: true, phases: [0], type: 'NECRO-FULL' }), /Pilot \(8 mice\) is already linked/);
-  t.call('POST', `/api/estimates/${h.id}/nas`, { create: true, type: 'NECRO-FULL' });
-  assert.match(t.fails('POST', `/api/estimates/${h.id}/nas`, { create: true, type: 'NECRO-FULL' }), /Every phase .* is already linked/);
+  t.call('POST', `/api/estimates/${h.id}/nas`, { create: true, phases: [0], type: 'NEC-PATH' });
+  assert.match(t.fails('POST', `/api/estimates/${h.id}/nas`, { create: true, phases: [0], type: 'NEC-PATH' }), /Pilot \(8 mice\) is already linked/);
+  t.call('POST', `/api/estimates/${h.id}/nas`, { create: true, type: 'NEC-PATH' });
+  assert.match(t.fails('POST', `/api/estimates/${h.id}/nas`, { create: true, type: 'NEC-PATH' }), /Every phase .* is already linked/);
   const d = t.call('GET', `/api/estimates/${h.id}`);
   assert.deepEqual(d.links.map((l) => l.phases), [['Pilot (8 mice)'], ['Main study (32 mice)']]);
   assert.deepEqual(d.unlinkedPhases, []);
@@ -320,7 +320,7 @@ test('New request starts each phase with its own lines: the estimate\'s stains a
   assert.equal(ESTX.requestStartLines({ base, stainLines, ihcRequest: true }).usedBase, false);
   // The request made from the main study records its phase and stays within the NAS request.
   const lines = start.lines;
-  const res = t.call('POST', '/api/requests', { nasId: nasMain.id, type: 'NECRO-FULL', n: 32, species: 'MOUSE', study: { mode: 'none' }, lines, estimatePhase: main.name, ihc: { ...main.ihc[0], tissue: 'Tumor' } });
+  const res = t.call('POST', '/api/requests', { nasId: nasMain.id, type: 'NEC-PATH', n: 32, species: 'MOUSE', study: { mode: 'none' }, lines, estimatePhase: main.name, ihc: { ...main.ihc[0], tissue: 'Tumor' } });
   const req = t.state.requests.find((r) => r.id === res.id);
   assert.equal(req.estimatePhase, 'Main study (32 mice)');
   assert.equal(req.estimateTotal, t.call('GET', `/api/estimates/${h.id}`).priced.phases[1].subtotal);
@@ -333,7 +333,7 @@ test('making a NAS request from an estimate needs its species; older estimates g
   const id = t.call('POST', '/api/estimates', { investigator: { last: 'Nobody' }, title: 'No species', phases: [{ name: 'Only', lines: [{ section: 'STAIN', code: 'HP005003', units: 10 }] }] }).id;
   t.call('POST', `/api/estimates/${id}/send`, {});
   t.call('POST', `/api/estimates/${id}/accept`, {});
-  assert.match(t.fails('POST', `/api/estimates/${id}/nas`, { create: true, type: 'HISTO', n: 10 }), /Choose the species on the estimate/);
+  assert.match(t.fails('POST', `/api/estimates/${id}/nas`, { create: true, type: 'TRM-HSTAIN', n: 10 }), /Choose the species on the estimate/);
   // Saved before version 11: Moreau's estimate was linked with no record of its phases.
   const old = structuredClone(seeded);
   const m = old.estimates.find((e) => e.investigator.last === 'Moreau' && e.nasId);
@@ -341,7 +341,7 @@ test('making a NAS request from an estimate needs its species; older estimates g
   for (const w of old.ihcRequests) delete w.reagentAtCost;
   fresh({ state: old });
   assert.deepEqual(m.nasLinks, [{ nasId: m.nasId, phases: [0] }]);
-  assert.equal(old.version, 15);
+  assert.equal(old.version, 16);
   assert.ok(old.ihcRequests.every((w) => w.reagentAtCost === false), 'requests priced before version 11 keep their estimate without antibodies at cost');
 });
 
@@ -365,7 +365,7 @@ test('estimate to request: each IHC order keeps its own lines, so a request repl
   t.call('PUT', `/api/estimates/${h.id}`, body);
   t.call('POST', `/api/estimates/${h.id}/send`, {});
   t.call('POST', `/api/estimates/${h.id}/accept`, {});
-  const nasId = t.call('POST', `/api/estimates/${h.id}/nas`, { create: true, phases: [1], type: 'NECRO-FULL' }).nasId;
+  const nasId = t.call('POST', `/api/estimates/${h.id}/nas`, { create: true, phases: [1], type: 'NEC-PATH' }).nasId;
   const main = t.state.nas.find((n) => n.id === nasId).estimatePhases[0];
   assert.deepEqual(Object.keys(main.ihcByOrder), ['g1', 'g2']);
   assert.deepEqual(main.ihc.map((o) => o.names), [['CD8a', 'Ki-67'], ['CD8a']], 'each order with its stains\' names for New request');

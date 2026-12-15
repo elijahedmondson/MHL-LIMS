@@ -25,14 +25,14 @@ function fresh() {
   return { raw: state, core, call, fails };
 }
 const openNas = (state, type) => state.nas.find((n) => !n.requestId && (!type || n.type === type));
-const body = (nas, extra = {}) => ({ nasId: nas.id, type: 'HISTO', n: 2, species: 'MOUSE', study: { mode: 'none' },
+const body = (nas, extra = {}) => ({ nasId: nas.id, type: 'TRM-HSTAIN', n: 2, species: 'MOUSE', study: { mode: 'none' },
   lines: [{ section: 'TRIM_EMBED', code: 'HP003003', units: 2 }], ...extra });
 const live = (t) => t.core.handle('GET', '/api/requests', {}, null).json.requests;
 
 // ---------- request number by hand ----------
 test('a request number entered by hand is used as given, upper-cased, flagged and audited', () => {
   const t = fresh();
-  const nas = openNas(t.raw, 'NECRO-FULL');
+  const nas = openNas(t.raw, 'NEC-PATH');
   const before = structuredClone(t.raw.counters.REQ);
   const res = t.call('POST', '/api/requests', body(nas, { requestNumber: ' 270333a ', tissueDisp: 'rtrn' }));
   assert.equal(res.number, '270333A');
@@ -48,27 +48,28 @@ test('a number by hand is refused when it is malformed, already used, a follow-o
   const t = fresh();
   const nas = openNas(t.raw);
   for (const bad of ['12', 'ABCD', '27/0333', '-27033', 'X1234567890123', '0000', '000000', '27-0333', '2026-00123', '60106', '2700333', '270333AB', 'HP2603', 'X60097']) {
-    assert.match(t.fails('POST', '/api/requests', body(nas, { requestNumber: bad })), /six digits \(260107\), with a letter after it only for a follow-on/, bad);
+    assert.match(t.fails('POST', '/api/requests', body(nas, { requestNumber: bad })), /six digits \(270107\), with a letter after it only for a follow-on/, bad);
   }
   // "HP" or "PA" typed in front is dropped, for either lab: the labs share one series of numbers.
-  for (const [type, typed] of [['HISTO', 'hp260150'], ['HISTO', 'PA260150'], ['PATH-ONLY', 'HP260150'], ['PATH-ONLY', ' 260 150 ']]) {
-    assert.deepEqual(['ok', 'number'].map((k) => t.call('GET', '/api/requests/check-number', null, { type, number: typed })[k]), [true, '260150'], typed);
+  for (const [type, typed] of [['TRM-HSTAIN', 'hp270150'], ['TRM-HSTAIN', 'PA270150'], ['PATH-ONLY', 'HP270150'], ['PATH-ONLY', ' 270 150 ']]) {
+    assert.deepEqual(['ok', 'number'].map((k) => t.call('GET', '/api/requests/check-number', null, { type, number: typed })[k]), [true, '270150'], typed);
   }
-  assert.match(t.fails('POST', '/api/requests', body(nas, { requestNumber: 'hp260097' })), /already exists/);
-  assert.match(t.fails('POST', '/api/requests', body(nas, { requestNumber: 'PA260100' })), /already exists/, 'the PA lab\'s numbers are in the same series');
+  assert.match(t.fails('POST', '/api/requests', body(nas, { requestNumber: 'hp270097' })), /already exists/);
+  assert.match(t.fails('POST', '/api/requests', body(nas, { requestNumber: 'PA270100' })), /already exists/, 'the PA lab\'s numbers are in the same series');
   // A letter after a request that is in the LIMS is a follow-on, made from that request so it keeps its MHL numbers.
-  assert.match(t.fails('POST', '/api/requests', body(nas, { requestNumber: '260097A' })), /already exists/);
-  assert.match(t.fails('POST', '/api/requests', body(nas, { requestNumber: '260098A' })), /Request 260098 is in the LIMS: make 260098A from it with "Follow-on request"/);
-  // Rpt080 knows 260097 as H60097, so 360097 would be the same request on the billing extract while 260097 is open.
-  assert.match(t.fails('POST', '/api/requests', body(nas, { requestNumber: '360097' })), /would be H60097, like 260097, which is open/);
+  assert.match(t.fails('POST', '/api/requests', body(nas, { requestNumber: '270097A' })), /already exists/);
+  assert.match(t.fails('POST', '/api/requests', body(nas, { requestNumber: '270098A' })), /Request 270098 is in the LIMS: make 270098A from it with "Follow-on request"/);
+  // Rpt080 knows 270097 as H70097, so 370097 would be the same request on the billing extract while 270097 is open.
+  assert.match(t.fails('POST', '/api/requests', body(nas, { requestNumber: '370097' })), /would be H70097, like 270097, which is open/);
   // ... but not once a request is complete with every charge released: then the two can never be in one extract.
-  const nak = t.raw.requests.find((r) => r.number === '260096');
+  const nak = t.raw.requests.find((r) => r.number === '270096');
   assert.equal(nak.status, 'Complete');
   const unreleased = t.raw.charges.some((c) => c.requestId === nak.id && (c.status === 'PENDING' || c.status === 'APPROVED'));
-  assert.equal(t.call('GET', '/api/requests/check-number', null, { type: 'HISTO', number: '360096' }).ok, !unreleased);
-  // The same last five in another lab is a different trans ID, so a pathology-only request may use it.
-  assert.equal(R.transId('PA', '260097'), 'P60097');
-  assert.equal(t.call('GET', '/api/requests/check-number', null, { type: 'PATH-ONLY', number: '360097' }).ok, true);
+  assert.equal(t.call('GET', '/api/requests/check-number', null, { type: 'TRM-HSTAIN', number: '370096' }).ok, !unreleased);
+  // Another lab's letter would make a different trans ID, but there is one lab for requests since version 16:
+  // a pathology-only request is an HP request, so it clashes like any other.
+  assert.equal(R.transId('PA', '270097'), 'P70097');
+  assert.equal(t.call('GET', '/api/requests/check-number', null, { type: 'PATH-ONLY', number: '370097' }).ok, false);
   assert.equal(openNas(t.raw).requestId, null, 'nothing was created by the refused calls');
   assert.equal(t.raw.requests.length, 11);
 });
@@ -76,38 +77,38 @@ test('a number by hand is refused when it is malformed, already used, a follow-o
 test('next-number shows the next automatic number without taking it; check-number explains the answer', () => {
   const t = fresh();
   const peek = (type) => t.call('GET', '/api/requests/next-number', null, { type });
-  assert.deepEqual(peek('HISTO'), { number: '260106', lab: 'HP' });
-  assert.deepEqual(peek('PATH-ONLY'), { number: '260106', lab: 'PA' }, 'one counter for both labs');
-  assert.equal(peek('HISTO').number, '260106', 'peeking twice does not allocate');
+  assert.deepEqual(peek('TRM-HSTAIN'), { number: '270106', lab: 'HP' });
+  assert.deepEqual(peek('PATH-ONLY'), { number: '270106', lab: 'HP' }, 'one lab for requests since version 16');
+  assert.equal(peek('TRM-HSTAIN').number, '270106', 'peeking twice does not allocate');
   const saved = t.raw.counters.REQ;
   delete t.raw.counters.REQ;
-  assert.equal(peek('HISTO').number, '260001', 'with no counter it starts at one');
+  assert.equal(peek('TRM-HSTAIN').number, '270001', 'with no counter it starts at one');
   assert.equal(t.raw.counters.REQ, undefined, 'a GET writes nothing, not even an empty counter');
-  t.raw.counters['REQ-PA'] = { 26: 9 };   // a counter per lab, as before version 14: the higher one carries on
-  t.raw.counters['REQ-HP'] = { 26: 96 };
-  assert.equal(peek('PATH-ONLY').number, '260106', 'a counter behind the numbers in use steps over them (260096 to 260105)');
+  t.raw.counters['REQ-PA'] = { 27: 9 };   // a counter per lab, as before version 14: the higher one carries on
+  t.raw.counters['REQ-HP'] = { 27: 96 };
+  assert.equal(peek('PATH-ONLY').number, '270106', 'a counter behind the numbers in use steps over them (270096 to 270105)');
   delete t.raw.counters['REQ-PA']; delete t.raw.counters['REQ-HP'];
   t.raw.counters.REQ = saved;
-  const ok = t.call('GET', '/api/requests/check-number', null, { type: 'HISTO', number: '270333' });
+  const ok = t.call('GET', '/api/requests/check-number', null, { type: 'TRM-HSTAIN', number: '270333' });
   assert.deepEqual(ok, { number: '270333', ok: true, problem: '', transId: 'H70333' });
-  const clash = t.call('GET', '/api/requests/check-number', null, { type: 'HISTO', number: '360097' });
-  assert.equal(clash.ok, false); assert.match(clash.problem, /like 260097/); assert.equal(clash.transId, '');
+  const clash = t.call('GET', '/api/requests/check-number', null, { type: 'TRM-HSTAIN', number: '370097' });
+  assert.equal(clash.ok, false); assert.match(clash.problem, /like 270097/); assert.equal(clash.transId, '');
   // Unknown or missing types fall back to the histopathology lab rather than failing.
   assert.equal(t.call('GET', '/api/requests/check-number', null, { number: '270333' }).ok, true);
   // Then the automatic number is the one that was shown, whichever lab takes it.
   const res = t.call('POST', '/api/requests', body(openNas(t.raw)));
-  assert.equal(res.number, '260106');
-  assert.equal(peek('PATH-ONLY').number, '260107');
+  assert.equal(res.number, '270106');
+  assert.equal(peek('PATH-ONLY').number, '270107');
 });
 
 test('automatic numbering steps over a number taken by hand, one with a follow-on in use, and one that would clash on the billing extract', () => {
   const t = fresh();
   const [a, b, c] = t.raw.nas.filter((n) => !n.requestId);
-  t.call('POST', '/api/requests', body(a, { requestNumber: '260106' }));
-  t.call('POST', '/api/requests', body(b, { requestNumber: '360107' }));   // H60107, the trans ID 260107 would have
-  t.call('POST', '/api/requests', body(a, { requestNumber: '260108A' }));  // a PHL.exe follow-on whose first request is not in the LIMS
-  assert.equal(t.call('GET', '/api/requests/next-number', null, { type: 'HISTO' }).number, '260109');
-  assert.equal(t.call('POST', '/api/requests', body(c)).number, '260109');
+  t.call('POST', '/api/requests', body(a, { requestNumber: '270106' }));
+  t.call('POST', '/api/requests', body(b, { requestNumber: '370107' }));   // H70107, the trans ID 270107 would have
+  t.call('POST', '/api/requests', body(a, { requestNumber: '270108A' }));  // a PHL.exe follow-on whose first request is not in the LIMS
+  assert.equal(t.call('GET', '/api/requests/next-number', null, { type: 'TRM-HSTAIN' }).number, '270109');
+  assert.equal(t.call('POST', '/api/requests', body(c)).number, '270109');
   const open = t.raw.requests.filter((r) => r.lab === 'HP' && r.status === 'Open').map((r) => R.transId('HP', r.number));
   assert.equal(new Set(open).size, open.length, 'every open HP request has its own billing trans ID');
 });
@@ -116,14 +117,14 @@ test('a failed create leaves the request counter and NAS request untouched', () 
   const t = fresh();
   const nas = openNas(t.raw);
   t.fails('POST', '/api/requests', body(nas, { lines: [] }));
-  t.fails('POST', '/api/requests', body(nas, { requestNumber: '260097' }));
-  assert.equal(t.call('GET', '/api/requests/next-number', null, { type: 'HISTO' }).number, '260106');
+  t.fails('POST', '/api/requests', body(nas, { requestNumber: '270097' }));
+  assert.equal(t.call('GET', '/api/requests/next-number', null, { type: 'TRM-HSTAIN' }).number, '270106');
 });
 
 // ---------- tracking sheet ----------
 test('the tracking sheet has the legacy columns, shades the work areas the request does not include, and groups by priority', () => {
   const t = fresh();
-  const req = t.raw.requests.find((r) => r.number === '260102');
+  const req = t.raw.requests.find((r) => r.number === '270102');
   const sheet = t.call('GET', `/api/requests/${req.id}/tracking-sheet`);
   assert.deepEqual(sheet.columns.map((c) => c.label), ['Hema/Blood Chem', 'Necro', 'Trimm', 'Embed', 'Micro', 'Stain', 'Image', 'Path', 'Other', 'QC']);
   assert.ok(sheet.columns.every((c) => c.inRequest), 'a full necropsy uses every column');
@@ -133,17 +134,17 @@ test('the tracking sheet has the legacy columns, shades the work areas the reque
   assert.equal(sheet.groups.reduce((n, g) => n + g.rows.length, 0), sheet.count);
   assert.equal(sheet.count, t.raw.subjects.filter((s) => s.requestId === req.id).length);
   const h = sheet.header;
-  assert.equal(h.number, '260102'); assert.equal(h.lab, 'HP'); assert.equal(h.typeCode, 'NECRO-FULL');
+  assert.equal(h.number, '270102'); assert.equal(h.lab, 'HP'); assert.equal(h.typeCode, 'NEC-PATH');
   assert.equal(h.estimatedCost, req.estimateTotal);
   assert.equal(h.approvedBudget, t.raw.nas.find((n) => n.id === req.nasId)?.authorized ?? null);
   assert.equal(h.printedOn, TODAY);
 
-  const histo = t.raw.requests.find((r) => r.number === '260096');
+  const histo = t.raw.requests.find((r) => r.number === '270096');
   const hs = t.call('GET', `/api/requests/${histo.id}/tracking-sheet`);
   const shaded = hs.columns.filter((c) => !c.inRequest).map((c) => c.code);
   assert.deepEqual(shaded, ['BLOOD', 'NECRO', 'IMAGE', 'PATHO']);
   assert.ok(!hs.columns.some((c) => c.code === 'SPATL'), 'the Xenium column appears only on Xenium requests');
-  const xen = t.raw.requests.find((r) => r.number === '260099');
+  const xen = t.raw.requests.find((r) => r.number === '270099');
   assert.ok(t.call('GET', `/api/requests/${xen.id}/tracking-sheet`).columns.some((c) => c.code === 'SPATL' && c.inRequest));
 });
 
@@ -190,7 +191,7 @@ test('the sheet names the pathologist assigned in the LIMS ahead of one asked fo
 
 test('the tracking sheet of a seeded request in progress has work filled in, and an unknown request fails', () => {
   const t = fresh();
-  const req = t.raw.requests.find((r) => r.number === '260097');
+  const req = t.raw.requests.find((r) => r.number === '270097');
   const rows = t.call('GET', `/api/requests/${req.id}/tracking-sheet`).groups.flatMap((g) => g.rows);
   assert.ok(rows.some((r) => Object.keys(r.done).length > 0));
   for (const r of rows) for (const [area, d] of Object.entries(r.done)) {

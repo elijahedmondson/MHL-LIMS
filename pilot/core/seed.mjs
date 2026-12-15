@@ -4,6 +4,7 @@
 
 import { createCore, emptyState, addDays, loadAssays } from './core.mjs';
 import { REQUEST_TYPES } from './defs.mjs';
+import { contractYY } from '../../tools/rules-reference/rules.mjs';
 import * as ESTX from './estimates.mjs';
 import * as PROT from './protocols.mjs';
 
@@ -34,14 +35,18 @@ const PEOPLE = {
 };
 
 const lines = (rows) => rows.map(([section, code, units]) => ({ section, code, units }));
+// The two necropsy studies also have bloodwork and slide scanning, ticked on New request beyond the type's own areas.
+const WITH_BLOOD_AND_SCANS = ['NECRO', 'BLOOD', 'TRIMM', 'EMBED', 'MICRO', 'STAIN', 'IMAGE', 'PATHO'];
 
 export function seedState({ priceList, ihcCatalog = null, today }) {
   const state = emptyState(today);
   state.assays = loadAssays(ihcCatalog);
-  const years = [...new Set([addDays(today, -60), today].map((d) => d.slice(2, 4)))];
-  // One request counter for both labs: request numbers are six digits with no lab code (260096).
+  // Request and MHL numbers start with the contract year (it begins on 31 August): 270096 in December 2026.
+  const years = [...new Set([addDays(today, -60), today].map((d) => contractYY(d)))];
   state.counters = { id: 1000, PHL: {}, REQ: {}, NAS: {}, ZAP: {}, MH: {} };
-  for (const yy of years) { state.counters.PHL[yy] = 280; state.counters.REQ[yy] = 96; state.counters.MH[yy] = 150; }
+  for (const yy of years) { state.counters.PHL[yy] = 280; state.counters.REQ[yy] = 96; }
+  // IHC order numbers (MH26-0150) keep the calendar year, like phlrequest's.
+  for (const yy of new Set([addDays(today, -60), today].map((d) => d.slice(2, 4)))) state.counters.MH[yy] = 150;
 
   let minute = 0;
   const clock = { day: today };
@@ -61,18 +66,18 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
   const ids = {};
 
   // ---- Nakamura: histology only, completed and billed last period ----
-  on(-58, 'BA'); ids.nasNak = nas('nakamura', 'CS900389', { project: '25X0011873.04', authorized: 900, type: 'HISTO', n: 20, species: 'MOUSE', description: 'Histology on 20 fixed tissues from a dosing study.' }).id;
-  on(-55, 'KT'); ids.nak = call('POST', '/api/requests', { nasId: ids.nasNak, type: 'HISTO', n: 20, species: 'MOUSE', lines: lines([['TRIM_EMBED', 'HP003003', 20], ['MICROTOMY', 'HP004001', 20], ['STAIN', 'HP005003', 20]]) }).id;
+  on(-58, 'BA'); ids.nasNak = nas('nakamura', 'CS900389', { project: '25X0011873.04', authorized: 900, type: 'TRM-HSTAIN', n: 20, species: 'MOUSE', description: 'Histology on 20 fixed tissues from a dosing study.' }).id;
+  on(-55, 'KT'); ids.nak = call('POST', '/api/requests', { nasId: ids.nasNak, type: 'TRM-HSTAIN', n: 20, species: 'MOUSE', lines: lines([['TRIM_EMBED', 'HP003003', 20], ['MICROTOMY', 'HP004001', 20], ['STAIN', 'HP005003', 20]]) }).id;
   on(-53, 'KT'); moveAll(ids.nak, 'TRIMM');
   on(-52, 'KT'); moveAll(ids.nak, 'EMBED'); charge(ids.nak, 'TRIM_EMBED', 'HP003003', 20);
   on(-47, 'JM'); moveAll(ids.nak, 'MICRO'); charge(ids.nak, 'MICROTOMY', 'HP004001', 20);
   on(-41, 'JM'); moveAll(ids.nak, 'STAIN'); charge(ids.nak, 'STAIN', 'HP005003', 20);
 
   // ---- Okafor: necropsy study ZAP2215 ----
-  on(-38, 'BA'); ids.nasOka = nas('okafor', 'CS900412', { project: '25X0012345.01', authorized: 4200, type: 'NECRO-FULL', n: 12, species: 'MOUSE', description: 'Necropsy, histology and pathology for 12 KrasG12D; Trp53fl/fl mice, three tissues per animal.' }).id;
+  on(-38, 'BA'); ids.nasOka = nas('okafor', 'CS900412', { project: '25X0012345.01', authorized: 4200, type: 'NEC-PATH', n: 12, species: 'MOUSE', description: 'Necropsy, histology and pathology for 12 KrasG12D; Trp53fl/fl mice, three tissues per animal.' }).id;
   on(-36, 'KT');
   ids.oka = call('POST', '/api/requests', {
-    nasId: ids.nasOka, type: 'NECRO-FULL', n: 12, species: 'MOUSE',
+    nasId: ids.nasOka, type: 'NEC-PATH', n: 12, species: 'MOUSE', areas: WITH_BLOOD_AND_SCANS,
     study: { mode: 'new', zap: 'ZAP2215', title: 'Tumor latency in KrasG12D; Trp53fl/fl mice', acuc: 'ASP-24-117', protocolId: 1 },
     lines: lines([['NECRO', 'HP002001', 12], ['NECRO', 'HP002021', 12], ['TRIM_EMBED', 'HP003003', 36], ['MICROTOMY', 'HP004001', 36], ['STAIN', 'HP005003', 36], ['IMAGE', 'HP001006', 36], ['PATH', 'PA001002', 36]]),
   }).id;
@@ -171,9 +176,9 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
   on(-28, 'KT'); moveAll(ids.oka, 'EMBED');
 
   // ---- Lindqvist: multiplex IF on PDX tumors ----
-  on(-24, 'BA'); ids.nasLin = nas('lindqvist', 'CS900430', { project: '25X0018820.02', authorized: 3000, type: 'MOLEC', n: 4, species: 'PDX', description: 'Opal 6-plex immune panel on 8 sections from 4 PDX tumors, with multispectral scanning.' }).id;
+  on(-24, 'BA'); ids.nasLin = nas('lindqvist', 'CS900430', { project: '25X0018820.02', authorized: 3000, type: 'MCRT-STAIN', n: 4, species: 'PDX', description: 'Opal 6-plex immune panel on 8 sections from 4 PDX tumors, with multispectral scanning.' }).id;
   on(-21, 'JM');
-  ids.lin = call('POST', '/api/requests', { nasId: ids.nasLin, type: 'MOLEC', n: 4, species: 'PDX', lines: lines([['MICROTOMY', 'HP004001', 8], ['STAIN', 'HP006014', 8], ['STAIN', 'HP009002', 8], ['IMAGE', 'HP001009', 8]]) }).id;
+  ids.lin = call('POST', '/api/requests', { nasId: ids.nasLin, type: 'MCRT-STAIN', n: 4, species: 'PDX', areas: ['MICRO', 'STAIN', 'IMAGE'], lines: lines([['MICROTOMY', 'HP004001', 8], ['STAIN', 'HP006014', 8], ['STAIN', 'HP009002', 8], ['IMAGE', 'HP001009', 8]]) }).id;
   subjectsOf(ids.lin).forEach((s, i) => call('PATCH', `/api/subjects/${s.id}`, { label: `PDX-${i + 1} (passage P${3 + i})` }));
   moveAll(ids.oka, 'MICRO');
 
@@ -207,24 +212,24 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
   // ---- Haddad and Rivera: pathology review and scanning ----
   on(-9, 'BA'); ids.nasHad = nas('haddad', 'CS900446', { project: '25X0016402.01', authorized: 600, type: 'PATH-ONLY', n: 6, species: 'MOUSE', description: 'Pathology review of 18 submitted slides from 6 animals.' }).id;
   on(-9, 'JM'); charge(ids.oka, 'STAIN', 'HP005017', 6, 'Masson trichrome, lungs');
-  on(-7, 'BA'); ids.nasRiv = nas('rivera', 'CS900452', { project: '25X0019930.01', authorized: 650, type: 'SCAN', n: 2, species: 'OTHER', description: 'Whole-slide scanning of 40 slides at 40x, in two boxes.' }).id;
+  on(-7, 'BA'); ids.nasRiv = nas('rivera', 'CS900452', { project: '25X0019930.01', authorized: 650, type: 'IMAGE-WSI', n: 2, species: 'OTHER', description: 'Whole-slide scanning of 40 slides at 40x, in two boxes.' }).id;
   on(-7, 'JM'); ids.had = call('POST', '/api/requests', { nasId: ids.nasHad, type: 'PATH-ONLY', n: 6, species: 'MOUSE', lines: lines([['PATH', 'PA001002', 18]]) }).id;
   on(-6, 'JM'); moveAll(ids.had, 'PATHO'); charge(ids.lin, 'STAIN', 'HP006014', 8);
-  on(-6, 'BA'); nas('abernathy', 'CS900471', { project: '25X0021004.01', authorized: 5000, type: 'NECRO-FULL', n: 16, species: 'MOUSE', description: 'Necropsy, histology and pathology for a 16-mouse neuroblastoma PDX efficacy study, three tissues per animal.' });
+  on(-6, 'BA'); nas('abernathy', 'CS900471', { project: '25X0021004.01', authorized: 5000, type: 'NEC-PATH', n: 16, species: 'MOUSE', description: 'Necropsy, histology and pathology for a 16-mouse neuroblastoma PDX efficacy study, three tissues per animal.' });
   on(-5, 'JM');
-  ids.riv = call('POST', '/api/requests', { nasId: ids.nasRiv, type: 'SCAN', n: 2, species: 'OTHER', lines: lines([['IMAGE', 'HP001007', 40]]) }).id;
+  ids.riv = call('POST', '/api/requests', { nasId: ids.nasRiv, type: 'IMAGE-WSI', n: 2, species: 'OTHER', lines: lines([['IMAGE', 'HP001007', 40]]) }).id;
   subjectsOf(ids.riv).forEach((s, i) => call('PATCH', `/api/subjects/${s.id}`, { label: `Box ${i + 1}` }));
   on(-4, 'JM'); moveAll(ids.riv, 'IMAGE'); moveAll(ids.oka, 'IMAGE', (l) => l.slice(0, 9)); charge(ids.oka, 'IMAGE', 'HP001006', 20);
-  on(-4, 'BA'); nas('sato', 'CS900474', { project: '25X0017766.02', authorized: 4800, type: 'MOLEC', n: 24, species: 'HUMAN', description: 'RNAscope (3 probes) on 24 FFPE glioma blocks with 20x scanning.', scope: [['MICROTOMY', 'HP004001', 24], ['STAIN', 'HP006017', 24], ['IMAGE', 'HP001006', 24]] });
+  on(-4, 'BA'); nas('sato', 'CS900474', { project: '25X0017766.02', authorized: 4800, type: 'MCRT-STAIN', n: 24, species: 'HUMAN', description: 'RNAscope (3 probes) on 24 FFPE glioma blocks with 20x scanning.', scope: [['MICROTOMY', 'HP004001', 24], ['STAIN', 'HP006017', 24], ['IMAGE', 'HP001006', 24]] });
   on(-3, 'JM'); moveAll(ids.oka, 'PATHO', (l) => l.slice(0, 4)); moveAll(ids.pet, 'SPATL'); charge(ids.riv, 'IMAGE', 'HP001007', 26);
-  on(-3, 'BA'); nas('moreau', 'CS900477', { project: '25X0022381.01', authorized: 950, type: 'SCAN', n: 60, species: 'HUMAN', description: 'Whole-slide scanning of 60 archival H&E slides at 40x.' });
-  on(-2, 'BA'); ids.nasBre = nas('brennan', 'CS900458', { project: '25X0013550.03', authorized: 2100, type: 'NECRO-FULL', n: 6, species: 'MOUSE', description: 'Lung perfusion fixation pilot in 6 mice; three animals are STAT.' }).id;
+  on(-3, 'BA'); nas('moreau', 'CS900477', { project: '25X0022381.01', authorized: 950, type: 'IMAGE-WSI', n: 60, species: 'HUMAN', description: 'Whole-slide scanning of 60 archival H&E slides at 40x.' });
+  on(-2, 'BA'); ids.nasBre = nas('brennan', 'CS900458', { project: '25X0013550.03', authorized: 2100, type: 'NEC-PATH', n: 6, species: 'MOUSE', description: 'Lung perfusion fixation pilot in 6 mice; three animals are STAT.' }).id;
   on(-1, 'JM'); moveAll(ids.lin, 'IMAGE', (l) => l.slice(0, 2)); charge(ids.lin, 'IMAGE', 'HP001009', 4);
 
   // ---- Brennan: necropsy today, study ZAP2231 ----
   on(0, 'KT');
   ids.bre = call('POST', '/api/requests', {
-    nasId: ids.nasBre, type: 'NECRO-FULL', n: 6, species: 'MOUSE',
+    nasId: ids.nasBre, type: 'NEC-PATH', n: 6, species: 'MOUSE', areas: WITH_BLOOD_AND_SCANS,
     study: { mode: 'new', zap: 'ZAP2231', title: 'Lung perfusion fixation pilot', acuc: 'ASP-26-042', protocolId: 3 },
     lines: lines([['NECRO', 'HP002001', 6], ['NECRO', 'HP002008', 6], ['TRIM_EMBED', 'HP003003', 12], ['MICROTOMY', 'HP004001', 12], ['STAIN', 'HP005003', 12], ['IMAGE', 'HP001006', 12], ['PATH', 'PA001002', 12]]),
   }).id;
@@ -264,22 +269,22 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
     const molec = (nasId, species, fixative, ihc, labels) => {
       const n = labels.length;
       const est = call('POST', '/api/requests/ihc-estimate', { n, species, fixative, priority: 'R', ihc }).estimate;
-      const res = call('POST', '/api/requests', { nasId, type: 'MOLEC', n, species, fixative, priority: 'R', study: { mode: 'none' }, areas: est.areas,
+      const res = call('POST', '/api/requests', { nasId, type: 'MCRT-STAIN', n, species, fixative, priority: 'R', study: { mode: 'none' }, areas: est.areas,
         lines: est.lines.map((l) => ({ section: l.section, code: l.code, units: l.units })), ihc });
       subjectsOf(res.id).forEach((s, i) => call('PATCH', `/api/subjects/${s.id}`, { label: labels[i] }));
       return res;
     };
 
-    on(-5, 'BA'); const nasVarga = nas('varga', 'CS900479', { project: '25X0023117.01', authorized: 1500, type: 'MOLEC', n: 3, species: 'PDX', description: 'Opal 6-plex immune panel with H&E and scans on 3 PDX tumor blocks.' });
+    on(-5, 'BA'); const nasVarga = nas('varga', 'CS900479', { project: '25X0023117.01', authorized: 1500, type: 'MCRT-STAIN', n: 3, species: 'PDX', description: 'Opal 6-plex immune panel with H&E and scans on 3 PDX tumor blocks.' });
     on(-4, 'BA'); molec(nasVarga.id, 'PDX', '10%NBF', order({ he: { on: true, perBlock: 1 }, stains: [{ assayId: plex6 }], scan: { x20: true, x40: false }, notes: 'Immune panel on three passages of one PDX line.' }),
       ['PDX-117 P4', 'PDX-117 P5', 'PDX-117 P6']);
 
-    on(-3, 'BA'); const nasFer = nas('ferreira', 'CS900480', { project: '25X0024052.01', authorized: 1200, type: 'MOLEC', n: 2, species: 'MOUSE', description: 'F4/80 and a new SLC7A11 antibody on two frozen tumors, scanned at 40x.' });
-    molec(nasFer.id, 'MOUSE', 'FRESH', order({ sampleType: 'FROZEN', scan: { x20: false, x40: true }, notes: 'Ferroptosis study. The investigator brings the SLC7A11 antibody with the samples.',
+    on(-3, 'BA'); const nasFer = nas('ferreira', 'CS900480', { project: '25X0024052.01', authorized: 1200, type: 'MCRT-STAIN', n: 2, species: 'MOUSE', description: 'F4/80 and a new SLC7A11 antibody on two frozen tumors, scanned at 40x.' });
+    molec(nasFer.id, 'MOUSE', 'NONE', order({ sampleType: 'FROZEN', scan: { x20: false, x40: true }, notes: 'Ferroptosis study. The investigator brings the SLC7A11 antibody with the samples.',
       stains: [{ assayId: f480 }, { newAntibody: { name: 'SLC7A11 (xCT)', manufacturer: 'Cell Signaling Technology', catalog: '12691', host: 'Rabbit mAb', supplied: true, notes: 'Datasheet attached to the email.' } }] }),
     ['LF-22', 'LF-23']);
 
-    on(0, 'BA'); const nasWhit = nas('whitcombe', 'CS900482', { project: '25X0016610.02', authorized: 900, type: 'MOLEC', n: 2, species: 'MOUSE', description: 'H&E, unstained slides and CD8 on two mouse livers, scanned at 20x.' });
+    on(0, 'BA'); const nasWhit = nas('whitcombe', 'CS900482', { project: '25X0016610.02', authorized: 900, type: 'MCRT-STAIN', n: 2, species: 'MOUSE', description: 'H&E, unstained slides and CD8 on two mouse livers, scanned at 20x.' });
     // The CD8 protocol chosen is listed for human tissue; the IHC team will find it under Molecular and change it.
     molec(nasWhit.id, 'MOUSE', '10%NBF', order({ tissue: 'Liver', sampleType: 'FIXED', he: { on: true, perBlock: 1 }, unstained: { on: true, perBlock: 1 }, scan: { x20: true, x40: false },
       stains: [{ assayId: cd8, chromogen: 'DAB' }], notes: 'Livers from two treated mice, in formalin for almost a year.' }), ['Animal 1042', 'Animal 1043']);
@@ -360,25 +365,29 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
     // The AT2 names its files with its own 8-digit image numbers on P:\\Static; the slide is known from the label barcode
     // in the file, laid out like the lab's barcode template (requester; request; study; GUID; external ID; group;
     // treatment; group comment; block; slide; fixative; stain; four targets; species; tissue; tissue comment; mag).
+    // The MHL numbers these files were made for, by their place on their request (in December 2026: 27000306, 27000307,
+    // 27000312 and 27000325), so the seed works on any day, even when its 60 days cross 31 August.
+    const nthOf = { 306: [ids.oka, 6], 307: [ids.oka, 7], 312: [ids.lin, 0], 325: [ids.riv, 0] };
+    const nth = (k) => subjectsOf(nthOf[k][0])[nthOf[k][1]].phl;
     const labelOf = (phl, block, tissue) => {
       const sub = state.subjects.find((x) => x.phl === phl); const req = state.requests.find((r) => r.id === sub.requestId);
       const study = state.studies.find((st) => st.id === req.studyId);
       return ['FNLCR', req.number, study?.zap || '', phl.slice(0, 8), sub.label, sub.groupCode || '', '', '', block, '001', 'NBF 10', 'HE', '', '', '', '', 'Mouse', tissue, '', '20x', ''].join(';');
     };
     call('POST', '/api/wsi/import', { source: 'folder', label: 'Aperio AT2 output folder (P:\\Static)', files: [
-      svs('17244501.svs', -3, '14:10', { barcode: labelOf('26000306', '2', 'Lung') }), svs('17244502.svs', -3, '14:13', { barcode: labelOf('26000306', '4', 'Liver') }),
-      svs('17244503.svs', -3, '14:17', { barcode: labelOf('26000307', '2', 'Lung') })] });
+      svs('17244501.svs', -3, '14:10', { barcode: labelOf(nth(306), '2', 'Lung') }), svs('17244502.svs', -3, '14:13', { barcode: labelOf(nth(306), '4', 'Liver') }),
+      svs('17244503.svs', -3, '14:17', { barcode: labelOf(nth(307), '2', 'Lung') })] });
     call('POST', '/api/wsi/import', { source: 'folder', label: 'Aperio GT 450 output folder',
-      files: [1, 2, 3].map((n) => svs(`26000325-S0${n}.svs`, -3, `15:0${n * 2}`, { gt: true, barcode: `26000325-S0${n}` })).concat([svs('Slide_0017.svs', -3, '15:09', { gt: true })]) });
+      files: [1, 2, 3].map((n) => svs(`${nth(325)}-S0${n}.svs`, -3, `15:0${n * 2}`, { gt: true, barcode: `${nth(325)}-S0${n}` })).concat([svs('Slide_0017.svs', -3, '15:09', { gt: true })]) });
     // Nothing is charged by importing: scan charges are entered on the request like any other charge (these requests
     // were charged their scans in one line each, as PHL.exe staff do), and each request's Slide images tab shows its
     // images by scan code beside those charges.
     on(-1, 'JM');
     const opal = [['DAPI', ''], ['Opal 480', 'CD8'], ['Opal 520', 'PD-L1'], ['Opal 570', 'CD68'], ['Opal 620', 'FoxP3'], ['Opal 690', 'PanCK'], ['Opal 780', 'Ki-67']];
     call('POST', '/api/wsi/import', { source: 'folder', label: 'PhenoImager HT output folder', files: [{
-      fileName: '26000312_Scan1.qptiff', path: `S:\\Scans\\PhenoImagerHT\\${addDays(today, -1)}\\26000312_Scan1.qptiff`, format: 'QPTIFF', model: 'PHENOHT', modelStated: true,
+      fileName: `${nth(312)}_Scan1.qptiff`, path: `S:\\Scans\\PhenoImagerHT\\${addDays(today, -1)}\\${nth(312)}_Scan1.qptiff`, format: 'QPTIFF', model: 'PHENOHT', modelStated: true,
       sizeBytes: 31_800_000_000, scannedOn: addDays(today, -1), scannedAt: '11:42', mag: 20, mpp: 0.4972, width: 52440, height: 38612, serial: 'PHENO-HT-01',
-      barcode: '26000312', slideId: '26000312', channels: opal.map(([name, biomarker]) => ({ name, biomarker })),
+      barcode: nth(312), slideId: nth(312), channels: opal.map(([name, biomarker]) => ({ name, biomarker })),
     }] });
   }
 
@@ -416,14 +425,14 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
 
     on(-130, 'BA');
     const iverson = est({ investigator: person('Iverson', 'Paul', 'NCI/DCTD, Biological Testing Branch'), title: 'Histology and pathology for a 28-day rat toxicology study',
-      description: '40 rats, ten tissues each: paraffin blocks, H&E and a pathology read of every slide.', species: 'RAT', type: 'HISTO', n: 40,
-      phases: [{ name: 'Histology and pathology', lines: [...plan('HISTO', 40, 10), { section: 'PATH', code: 'PA001002', units: 400 }] }],
+      description: '40 rats, ten tissues each: paraffin blocks, H&E and a pathology read of every slide.', species: 'RAT', type: 'TRM-HSTAIN', n: 40,
+      phases: [{ name: 'Histology and pathology', lines: [...plan('TRM-HSTAIN', 40, 10), { section: 'PATH', code: 'PA001002', units: 400 }] }],
       assumptions: ['Tissues arrive fixed in 10% NBF and trimmed by MHL.'] });
     on(-128, 'BA'); act(iverson, 'send');
 
     on(-60, 'BA');
     const brennan = est({ investigator: person('Brennan', 'Cole', 'NCI/CCR, Mouse Cancer Genetics'), title: 'Embryo collection and diagrams, E14.5',
-      description: 'Embryo collection with diagrams from 10 timed-pregnant dams.', species: 'MOUSE', type: 'NECRO-FULL', n: 10,
+      description: 'Embryo collection with diagrams from 10 timed-pregnant dams.', species: 'MOUSE', type: 'NEC-PATH', n: 10,
       phases: [{ name: 'Collection', lines: [{ section: 'NECRO', code: 'HP002003', units: 10 }, { section: 'NECRO', code: 'HP002006', units: 10 }] }] });
     on(-59, 'BA'); act(brennan, 'send');
     on(-45, 'BA'); act(brennan, 'decline', { reason: 'The investigator decided to collect the embryos in their own lab.' });
@@ -442,7 +451,7 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
 
     on(-11, 'BA');
     const moreau = est({ investigator: person('Moreau', 'Claire', 'NCI/DCEG, Molecular Epidemiology'), title: 'Whole-slide scanning of archival H&E slides',
-      description: '60 archival H&E slides from a case-control study, scanned at 40x for review on screen.', species: 'HUMAN', type: 'SCAN', n: 60,
+      description: '60 archival H&E slides from a case-control study, scanned at 40x for review on screen.', species: 'HUMAN', type: 'IMAGE-WSI', n: 60,
       phases: [{ name: 'Scanning', lines: [{ section: 'IMAGE', code: 'HP001007', units: 60 }] }], assumptions: ['Slides arrive labeled with coded IDs only, with no patient identifiers.'] });
     on(-10, 'BA'); email(moreau);
     on(-4, 'BA'); act(moreau, 'accept');
@@ -464,9 +473,9 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
     }
     est({ investigator: person('Halvorsen', 'Ingrid', 'NCI/CCR, Cancer and Inflammation Program'), title: 'Anti-PD-1 efficacy study in MC38 tumors',
       description: 'A pilot of 8 mice, then a main study of 32 mice in four groups. Necropsy with three tissues per animal, H&E, 20x scans and pathology; CD8 and Ki-67 IHC on the tumors in the main study.',
-      species: 'MOUSE', type: 'NECRO-FULL', n: 32,
-      phases: [{ name: 'Pilot (8 mice)', n: 8, lines: plan('NECRO-FULL', 8) },
-        { name: 'Main study (32 mice)', n: 32, ihc: ihcOrders, lines: [...plan('NECRO-FULL', 32), ...ihcLines, { section: 'BLOOD', code: 'HP002204', units: 32, optional: true, note: 'If clinical chemistry is wanted at necropsy' }] }],
+      species: 'MOUSE', type: 'NEC-PATH', n: 32,
+      phases: [{ name: 'Pilot (8 mice)', n: 8, lines: plan('NEC-PATH', 8) },
+        { name: 'Main study (32 mice)', n: 32, ihc: ihcOrders, lines: [...plan('NEC-PATH', 32), ...ihcLines, { section: 'BLOOD', code: 'HP002204', units: 32, optional: true, note: 'If clinical chemistry is wanted at necropsy' }] }],
       assumptions: ['Three tissues per animal (tumor, spleen, tumor-draining lymph node).', ...ihcNotes] });
   }
 
@@ -487,12 +496,12 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
   const ki67 = state.assays.find((a) => a.status === 'Active' && a.name === 'Ki-67' && a.species === 'Mouse' && a.fixative === '10% NBF');
   if (ki67) {
     on(-1, 'BA');
-    const nasKi = nas('okafor', 'CS900486', { project: '25X0012345.01', authorized: 1500, type: 'MOLEC', n: 6, species: 'MOUSE', description: 'Ki-67 on the lung tumors of six ZAP2215 mice already at MHL (two from each group), scanned at 20x.' });
+    const nasKi = nas('okafor', 'CS900486', { project: '25X0012345.01', authorized: 1500, type: 'MCRT-STAIN', n: 6, species: 'MOUSE', description: 'Ki-67 on the lung tumors of six ZAP2215 mice already at MHL (two from each group), scanned at 20x.' });
     const ihc = { tissue: 'Lungs', sampleType: 'BLOCK', addOn: false, he: { on: false, perBlock: 1 }, unstained: { on: false, perBlock: 1 }, scan: { x20: true, x40: false },
       stains: [{ assayId: ki67.id, chromogen: 'DAB' }], notes: 'Lung blocks from the ZAP2215 necropsies (block 1).', reagentAtCost: true };
     const est = call('POST', '/api/requests/ihc-estimate', { n: 6, species: 'MOUSE', fixative: '10%NBF', priority: 'R', ihc }).estimate;
     const picks = subjectsOf(ids.oka).filter((s, i) => i % 2 === 0);
-    call('POST', '/api/requests', { nasId: nasKi.id, type: 'MOLEC', followOf: ids.oka, subjectIds: picks.map((s) => s.id), priority: 'R', areas: est.areas,
+    call('POST', '/api/requests', { nasId: nasKi.id, type: 'MCRT-STAIN', followOf: ids.oka, subjectIds: picks.map((s) => s.id), priority: 'R', areas: est.areas,
       lines: est.lines.map((l) => ({ section: l.section, code: l.code, units: l.units })), ihc });
   }
 

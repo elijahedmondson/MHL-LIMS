@@ -106,7 +106,7 @@ test('the IHC web form is gone: an IHC request is ordered with a new request, pr
   assert.ok(est.warnings.some((w) => /listed for Human, not mouse/.test(w)));
   const nas = state.nas.find((n) => n.requester.last === 'Abernathy');
   const before = state.ihcRequests.length;
-  const body = (extra) => ({ nasId: nas.id, type: 'MOLEC', n: 2, species: 'MOUSE', fixative: '10%NBF', study: { mode: 'none' }, areas: est.estimate.areas, lines: est.estimate.lines, ihc, ...extra });
+  const body = (extra) => ({ nasId: nas.id, type: 'MCRT-STAIN', n: 2, species: 'MOUSE', fixative: '10%NBF', study: { mode: 'none' }, areas: est.estimate.areas, lines: est.estimate.lines, ihc, ...extra });
   const res = ok('POST', '/api/requests', body());
   assert.match(res.ihcNumber, /^MH26-\d{4}$/);
   assert.equal(state.ihcRequests.length, before + 1);
@@ -191,9 +191,9 @@ test('data saved before the IHC module gets the catalog on start-up', () => {
   const core = createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T09:00:00` }, save: () => { saved++; } });
   assert.equal(old.assays.length, ihcCatalog.assays.length);
   assert.deepEqual(old.ihcRequests, []);
-  assert.equal(old.version, 15);   // every later upgrade runs too
+  assert.equal(old.version, 16);   // every later upgrade runs too
   assert.deepEqual(old.pathology, {});
-  assert.equal(saved, 13);   // the catalog, the pathology module, and the version-5 to 15 stamps
+  assert.equal(saved, 14);   // the catalog, the pathology module, and the version-5 to 16 stamps
   assert.equal(core.handle('GET', '/api/meta').json.ihc.catalog.entries, ihcCatalog.assays.length);
 });
 
@@ -206,7 +206,7 @@ test('saved data from version 9 upgrades: web-form requests waiting for review o
   old.ihcRequests.push({ ...structuredClone(accepted), id: 99001, number: 'MH26-0901', status: 'Submitted', requestId: null },
     { ...structuredClone(accepted), id: 99002, number: 'MH26-0902', status: 'Declined', requestId: null, declineReason: 'Send fixed tissue.' });
   const core = createCore({ state: old, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T09:00:00` } });
-  assert.equal(old.version, 15);
+  assert.equal(old.version, 16);
   assert.deepEqual(old.calendar, { people: [], events: [] });
   assert.deepEqual(old.ihcRequests.map((w) => w.number), state.ihcRequests.map((w) => w.number));
   const note = old.audit.at(-1);
@@ -224,5 +224,5 @@ test('saved data from version 9 upgrades: web-form requests waiting for review o
   delete clean.calendar; clean.version = 9;
   const notes = clean.audit.length;
   createCore({ state: clean, priceList, ihcCatalog, clock: { today: () => TODAY, now: () => `${TODAY}T09:00:00` } });
-  assert.deepEqual([clean.version, clean.audit.length], [15, notes]);
+  assert.deepEqual([clean.version, clean.audit.length], [16, notes]);
 });

@@ -5,8 +5,8 @@
        LegacyZaphodOrganId filled in.
      * ref.Diagnosis: Zaphod lists diagnoses per organ (the same term can exist for several organs), the new
        dictionary has one row per term, linked to its organs through ref.DiagnosisOrgan. IsNeoplasm is taken from
-       Zaphod's Code column: 'Np' (Zaphod asks for a neoplasm type) is read as "neoplasm"; see the note below and
-       open questions 21 and 28.
+       Zaphod's Code column: Np, HN and Hx (hematopoietic neoplasms) are neoplasms; see the note below and open
+       questions 21 and 28.
      * Small dictionaries (sites, morphology, shape, color, consistency, fate, condition, distribution,
        laterality): terms are added if missing, never changed.
      * Trim protocols and the extra columns of necropsy protocol steps (fixative, freeze, measure organ) have no
@@ -43,14 +43,18 @@ BEGIN TRY
 
     /* ---- diagnoses: one per term; organs through ref.DiagnosisOrgan ----
        tblDiagnosis.Code (char(2)) is what Zaphod asks for when the diagnosis is entered (Organs.vb ValidateCode,
-       AvailableDiagnoses.vb): 'Gr' severity + distribution, 'Np' neoplasm type (tblNeoplasm), 'HN' a tblHN value,
-       'Hx' side of a paired organ only, blank nothing. Neoplasm = 'Np' ('N' kept in case older rows hold it). */
+       AvailableDiagnoses.vb): 'Gr' severity + distribution, 'Np' neoplasm type (tblNeoplasm), 'HN' extent (tblHN:
+       Disseminated / Localized), 'Hx' only the side of a paired organ (used for hematopoietic neoplasm in an organ), blank nothing. Neoplasms (lookups 16, 17 and 25,
+       December 2026): 'Np'; 'HN', the hematopoietic neoplasm of the animal (lymphoma, leukemia, histiocytic sarcoma ...);
+       and 'Hx', "Hematopoietic neoplasm" in each organ it involves, which stays a hematopoietic neoplasm (the lab).
+       'N' is kept in case older rows hold it. The HN extent is not migrated (the lab: it can be removed). */
     INSERT INTO ref.Diagnosis (Term, IsNeoplasm, IsGeneral, LegacyZaphodDiagnosisId, IsActive)
     SELECT t.Term,
-           CASE WHEN MAX(CASE WHEN UPPER(t.Code) IN (N'NP', N'N') THEN 1 ELSE 0 END) = 1 THEN 1 ELSE 0 END,
+           CASE WHEN MAX(CASE WHEN UPPER(t.Code) IN (N'NP', N'N', N'HN', N'HX') THEN 1 ELSE 0 END) = 1 THEN 1 ELSE 0 END,
            0, MIN(t.DiagnosisId), 1
-    FROM (SELECT LEFT(NULLIF(LTRIM(RTRIM(Diagnosis)), N''), 120) AS Term, NULLIF(LTRIM(RTRIM(Code)), N'') AS Code, CAST(DiagnosisID AS int) AS DiagnosisId
-          FROM stage.ZAP_tblDiagnosis) AS t
+    FROM (SELECT LEFT(NULLIF(LTRIM(RTRIM(zd.Diagnosis)), N''), 120) AS Term, NULLIF(LTRIM(RTRIM(zd.Code)), N'') AS Code,
+                 CAST(zd.DiagnosisID AS int) AS DiagnosisId
+          FROM stage.ZAP_tblDiagnosis AS zd) AS t
     WHERE t.Term IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ref.Diagnosis AS d WHERE d.Term = t.Term)
     GROUP BY t.Term;
     SET @cDiag = @@ROWCOUNT;

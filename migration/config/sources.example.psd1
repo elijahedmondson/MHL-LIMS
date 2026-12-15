@@ -11,13 +11,14 @@
 
     Sources = @(
         # --- PHL tracking and billing (PowerBuilder app). PHL.exe reads its connection from fas.ini in its
-        #     "Start in" folder: [Profile FASPROD] gives ServerName= and Database=. (Zaphod reads some PHL tables
-        #     through a database called FASDATA; the system of record is the one PHL.exe writes to.) ---
+        #     "Start in" folder: [Profile FASPROD] gives ServerName= and Database=. The December 2026 lookups found no
+        #     database named FASPROD on the PHL server; PHL's live tables are in FASDATA (which Zaphod also reads),
+        #     and the archive is FASRETIRE. Open question 103 asks C&SS to confirm. ---
         @{
             Name     = 'PHL'            # LoadRun.SourceSystem
             Tag      = 'PROD'           # stored in stage.<table>._SourceDb
             Server   = '<phl-production-sql-server>'
-            Database = 'FASPROD'
+            Database = 'FASDATA'
             Tables   = @(
                 @{ Source = 'dbo.phl_request';        Stage = 'PHL_phl_request' }
                 @{ Source = 'dbo.phl_phl_no';         Stage = 'PHL_phl_phl_no' }
@@ -32,12 +33,13 @@
         }
 
         # --- PHL archive ("retired") database: same shape as production for the four request tables ---
-        # fas.ini [Profile FASRETIREPROD] gives the server. Test copies: FASTEST and FASRETIRETEST (fas.ini profiles of the same names).
+        # fas.ini [Profile FASRETIREPROD] gives the server; on the PHL server the database is called FASRETIRE.
+        # Test copies: FASTEST and FASRETIRETEST (fas.ini profiles of the same names).
         @{
             Name     = 'PHLRETIRE'
             Tag      = 'RETIRE'
             Server   = '<phl-archive-sql-server>'
-            Database = 'FASRETIREPROD'
+            Database = 'FASRETIRE'
             Tables   = @(
                 @{ Source = 'dbo.phl_request';  Stage = 'PHL_phl_request' }
                 @{ Source = 'dbo.phl_phl_no';   Stage = 'PHL_phl_phl_no' }

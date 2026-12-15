@@ -28,7 +28,7 @@ function setup() {
 
 test('seed data is consistent', () => {
   const { state } = setup();
-  assert.equal(state.requests.length, 11);   // all from NAS intake; four of them are IHC requests, one a follow-on (260097A)
+  assert.equal(state.requests.length, 11);   // all from NAS intake; four of them are IHC requests, one a follow-on (270097A)
   assert.equal(state.studies.length, 2);
   assert.equal(state.batches.length, 1);
   const b = state.batches[0];
@@ -40,7 +40,7 @@ test('seed data is consistent', () => {
   assert.equal(new Set(phls).size, phls.length, 'MHL numbers are unique (a follow-on repeats its first request\'s)');
   assert.ok(state.subjects.filter((s) => s.originId).every((s) => state.subjects.find((x) => x.id === s.originId).phl === s.phl));
   assert.ok(phls.every((p) => /^\d{8}$/.test(p)), 'MHL numbers are eight digits, with no letter');
-  assert.ok(state.requests.every((r) => (r.followOf ? /^26\d{4}[A-Z]$/ : /^26\d{4}$/).test(r.number)), 'request numbers are six digits with no lab code (a letter for a follow-on)');
+  assert.ok(state.requests.every((r) => (r.followOf ? /^27\d{4}[A-Z]$/ : /^27\d{4}$/).test(r.number)), 'request numbers are six digits with no lab code (a letter for a follow-on)');
   assert.equal(Object.values(state.necropsies).filter((n) => n.status === 'APPROVED').length, 12);
   assert.equal(state.nas.filter((n) => !n.requestId).length, 3);
 });
@@ -59,16 +59,16 @@ test('search finds requests by every identifier', () => {
 
 test('intake creates a request, MHL numbers and a study from an approved NAS request', () => {
   const { ok, err, state } = setup();
-  const nas = ok('POST', '/api/nas', { requesterLast: 'Tester', requesterFirst: 'Ana', authorized: 3000, type: 'NECRO-FULL', n: 5, species: 'MOUSE', description: 'Test' }).nas;
+  const nas = ok('POST', '/api/nas', { requesterLast: 'Tester', requesterFirst: 'Ana', authorized: 3000, type: 'NEC-PATH', n: 5, species: 'MOUSE', description: 'Test' }).nas;
   assert.match(nas.number, /^CS9\d{5}$/);
   const before = state.subjects.length;
   const res = ok('POST', '/api/requests', {
-    nasId: nas.id, type: 'NECRO-FULL', n: 5, species: 'MOUSE', priority: 'S',
+    nasId: nas.id, type: 'NEC-PATH', n: 5, species: 'MOUSE', priority: 'S',
     study: { mode: 'new', title: 'Intake test study', protocolId: 2 },
     lines: [{ section: 'NECRO', code: 'HP002001', units: 5 }, { section: 'PATH', code: 'PA001002', units: 15 }],
   });
-  assert.match(res.number, /^26\d{4}$/);
-  assert.ok(res.phls.every((p) => /^26\d{6}$/.test(p)));
+  assert.match(res.number, /^27\d{4}$/);
+  assert.ok(res.phls.every((p) => /^27\d{6}$/.test(p)));
   assert.equal(res.phls.length, 5);
   assert.equal(state.subjects.length, before + 5);
   const r = state.requests.find((x) => x.id === res.id);
@@ -84,10 +84,10 @@ test('intake creates a request, MHL numbers and a study from an approved NAS req
   const nums = res.phls.map((p) => Number(p.slice(2, 8)));
   assert.deepEqual(nums, nums.map((_, i) => nums[0] + i));
   // A NAS request can fund another request (say the main study after a pilot) until it is closed.
-  const second = ok('POST', '/api/requests', { nasId: nas.id, type: 'HISTO', n: 1, lines: [{ section: 'STAIN', code: 'HP005003', units: 1 }] });
+  const second = ok('POST', '/api/requests', { nasId: nas.id, type: 'TRM-HSTAIN', n: 1, lines: [{ section: 'STAIN', code: 'HP005003', units: 1 }] });
   assert.equal(state.requests.find((x) => x.id === second.id).nasId, nas.id);
   ok('POST', `/api/nas/${nas.id}/close`, {});
-  assert.match(err('POST', '/api/requests', { nasId: nas.id, type: 'HISTO', n: 1, lines: [{ section: 'STAIN', code: 'HP005003', units: 1 }] }), /is closed/);
+  assert.match(err('POST', '/api/requests', { nasId: nas.id, type: 'TRM-HSTAIN', n: 1, lines: [{ section: 'STAIN', code: 'HP005003', units: 1 }] }), /is closed/);
 });
 
 test('a failed change leaves the data untouched', () => {
@@ -103,7 +103,7 @@ test('a failed change leaves the data untouched', () => {
 // Note: a failed change restores a copy of the data, so tests look records up again after one.
 test('moves are tracked and a request completes only when every MHL# is complete', () => {
   const { ok, err, state } = setup();
-  const scan = () => state.requests.find((x) => x.type === 'SCAN');
+  const scan = () => state.requests.find((x) => x.type === 'IMAGE-WSI');
   const r = scan();
   const ids = state.subjects.filter((s) => s.requestId === r.id).map((s) => s.id);
   assert.match(err('POST', `/api/requests/${r.id}/complete`, {}), /cannot be completed/);
@@ -118,7 +118,7 @@ test('moves are tracked and a request completes only when every MHL# is complete
 
 test('charges: add, describe, edit, approve, void and adjust', () => {
   const { ok, err, state } = setup();
-  const r = state.requests.find((x) => x.type === 'MOLEC');
+  const r = state.requests.find((x) => x.type === 'MCRT-STAIN');
   assert.match(err('POST', `/api/requests/${r.id}/charges`, { section: 'STAIN', code: 'HP009002', units: 2 }), /needs a description/);
   const c = ok('POST', `/api/requests/${r.id}/charges`, { section: 'STAIN', code: 'HP009002', units: 2, note: 'Antibody titration' }).charge;
   assert.equal(c.amount, 49.9);
@@ -147,8 +147,8 @@ test('billing QC and batch release produce the extract file and lock charges', (
   const q = { lab: 'HP', start: '2026-10-14', end: TODAY };
   const preview = ok('GET', '/api/billing/preview', null, q);
   assert.ok(preview.lines.length > 0);
-  assert.ok(preview.lines.every((l) => l.status === 'APPROVED' && l.code.startsWith('HP')));
-  assert.match(preview.file, /^H\d{5},261103,/m);
+  assert.ok(preview.lines.every((l) => l.status === 'APPROVED' && /^(HP|PA)/.test(l.code)), 'every approved charge of an HP request, pathology codes included');
+  assert.match(preview.file, /^H\d{5},261103,/m);   // the extract's date is the calendar date
   const res = ok('POST', '/api/billing/batches', q).batch;
   assert.equal(res.fileName, 'HP261103.txt');
   assert.equal(res.lineCount, preview.lines.length);
@@ -157,11 +157,15 @@ test('billing QC and batch release produce the extract file and lock charges', (
   const file = ok('GET', `/api/billing/batches/${res.id}/file`);
   assert.equal(file.name, 'HP261103.txt');
   assert.equal(file.content, preview.file);
-  // another batch with the same end date gets its own file name
-  const pa = state.requests.find((x) => x.lab === 'PA');
-  const pc = ok('POST', `/api/requests/${pa.id}/charges`, { section: 'PATH', code: 'PA001002', units: 18 }).charge;
+  // another batch with the same end date gets its own file name; pathology codes go in the HP batch (one lab for requests)
+  const had = state.requests.find((x) => x.pi.last === 'Haddad');
+  assert.equal(had.lab, 'HP', 'the pathology lab makes no requests of its own');
+  const pc = ok('POST', `/api/requests/${had.id}/charges`, { section: 'PATH', code: 'PA001002', units: 18 }).charge;
   ok('POST', `/api/charges/${pc.id}/approve`, {});
-  assert.equal(ok('POST', '/api/billing/batches', { lab: 'PA', start: '2026-10-01', end: TODAY }).batch.fileName, 'PA261103.txt');
+  assert.match(err('POST', '/api/billing/batches', { lab: 'PA', start: '2026-10-01', end: TODAY }), /pathology charges go in the HP batch/);
+  const second = ok('POST', '/api/billing/batches', { lab: 'HP', start: '2026-10-01', end: TODAY }).batch;
+  assert.equal(second.fileName, 'HP261103-2.txt');
+  assert.ok(state.charges.find((c) => c.id === pc.id).batchId === second.id, 'the PA001002 line is in the HP batch');
 });
 
 test('necropsy: draft, validation, approval creates charges, unapprove voids them', () => {

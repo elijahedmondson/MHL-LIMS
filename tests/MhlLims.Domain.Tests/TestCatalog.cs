@@ -8,7 +8,7 @@ namespace MhlLims.Domain.Tests;
 /// <summary>Builds price catalogs for tests, including the real CY2027 list converted from the billing worksheet.</summary>
 internal static class TestCatalog
 {
-    public static readonly DateOnly Cy2027Start = new(2027, 1, 1);
+    public static readonly DateOnly Cy2027Start = new(2026, 8, 31);   // contract year 2027 starts on 31 August 2026
     public static readonly DateTime Now = new(2027, 3, 15, 14, 0, 0, DateTimeKind.Utc);
 
     private sealed record JsonItem(string Code, string Lab, string Description, string Unit, bool RequiresDescription, decimal? Price, List<string> Sections);

@@ -167,14 +167,14 @@ test('the PDF writer: WinAnsi text, word wrap, tables that repeat their header o
 test('new MHL requests are numbered without HP, MHL numbers without a letter; HP typed by hand is dropped', () => {
   const { state, call } = fresh();
   const free = () => state.nas.find((n) => !n.requestId && n.status !== 'Declined' && !n.closed);
-  const body = (nas, extra = {}) => ({ nasId: nas.id, type: 'HISTO', n: 2, species: 'MOUSE', priority: 'R', lines: [{ section: 'PATH', code: 'PA001002', units: 2 }], ...extra });
+  const body = (nas, extra = {}) => ({ nasId: nas.id, type: 'TRM-HSTAIN', n: 2, species: 'MOUSE', priority: 'R', lines: [{ section: 'PATH', code: 'PA001002', units: 2 }], ...extra });
   const a = call('POST', '/api/requests', body(free()));
-  assert.match(a.number, /^26\d{4}$/);
-  assert.ok(a.phls.every((p) => /^26\d{6}$/.test(p)));
-  assert.match(call('GET', '/api/requests/next-number', null, { type: 'PATH-ONLY' }).number, /^26\d{4}$/, 'since version 14 the PA lab has no prefix either');
+  assert.match(a.number, /^27\d{4}$/);
+  assert.ok(a.phls.every((p) => /^27\d{6}$/.test(p)));
+  assert.match(call('GET', '/api/requests/next-number', null, { type: 'PATH-ONLY' }).number, /^27\d{4}$/, 'since version 14 the PA lab has no prefix either');
   const b = call('POST', '/api/requests', body(free(), { requestNumber: 'hp270400' }));
   assert.equal(b.number, '270400');
-  assert.equal(call('GET', '/api/requests/check-number', null, { type: 'HISTO', number: 'HP270400' }).problem, 'Request 270400 already exists.');
+  assert.equal(call('GET', '/api/requests/check-number', null, { type: 'TRM-HSTAIN', number: 'HP270400' }).problem, 'Request 270400 already exists.');
 });
 
 test('saved data from version 12 upgrades: HP and the letter are dropped unless the shorter number is taken; old forms still find and match', () => {
@@ -188,25 +188,26 @@ test('saved data from version 12 upgrades: HP and the letter are dropped unless 
   old.charges = old.charges.filter((c) => c.requestId !== followOn.id);
   for (const r of old.requests) delete r.followOf;
   for (const p of old.protocols.necropsy) delete p.collections;
+  // Before version 16 the pathology lab had requests of its own (Haddad's slides).
+  const pa = old.requests.find((r) => r.pi.last === 'Haddad'); pa.lab = 'PA';
   const hp = old.requests.filter((r) => r.lab === 'HP');
   hp.forEach((r) => { r.number = `HP${r.number}`; });
-  const pa = old.requests.find((r) => r.lab === 'PA');
   pa.number = `PA${pa.number}`;
   old.subjects.forEach((s) => { s.phl = `${s.phl}A`; });
-  // One request typed by hand as 260101 already: HP260101 must keep its prefix.
-  const taken = hp.find((r) => r.number === 'HP260101');
-  const typed = structuredClone(taken); typed.id = 999001; typed.number = '260101'; old.requests.push(typed);
+  // One request typed by hand as 270101 already: HP270101 must keep its prefix.
+  const taken = hp.find((r) => r.number === 'HP270101');
+  const typed = structuredClone(taken); typed.id = 999001; typed.number = '270101'; old.requests.push(typed);
   const { state, call } = fresh(old);
-  assert.equal(state.version, 15);
+  assert.equal(state.version, 16);
   assert.ok(state.protocols.necropsy.every((p) => p.collections && p.collections.cbc === false));
-  assert.ok(hp.filter((r) => r !== taken).every((r) => /^26\d{4}$/.test(r.number)));
-  assert.equal(taken.number, 'HP260101', 'version 14 leaves it too: 260101 is still taken');
-  assert.equal(pa.number, '260100', 'version 14 drops "PA"');
-  assert.ok(state.subjects.every((s) => /^26\d{6}$/.test(s.phl)));
+  assert.ok(hp.filter((r) => r !== taken).every((r) => /^27\d{4}$/.test(r.number)));
+  assert.equal(taken.number, 'HP270101', 'version 14 leaves it too: 270101 is still taken');
+  assert.equal(pa.number, '270100', 'version 14 drops "PA"');
+  assert.ok(state.subjects.every((s) => /^27\d{6}$/.test(s.phl)));
   const notes = state.audit.filter((a) => a.action === 'NUMBERS_SHORTENED' && a.by === 'UPGRADE');
   assert.equal(notes.length, 2);
-  assert.match(notes[0].detail, /request numbers without "HP".*kept as they were because the shorter number was taken: HP260101/);
-  assert.match(notes[1].detail, /PA260100 is now 260100.*kept as they were because the six digits were taken: HP260101/);
+  assert.match(notes[0].detail, /request numbers without "HP".*kept as they were because the shorter number was taken: HP270101/);
+  assert.match(notes[1].detail, /PA270100 is now 270100.*kept as they were because the six digits were taken: HP270101/);
   // Searching with the old forms still finds them; a label with the old letter still matches its MHL number.
   const oka = state.requests.find((r) => r.pi.last === 'Okafor');
   assert.ok(call('GET', '/api/search', null, { q: `HP${oka.number}` }).hits.some((h) => h.id === oka.id));
@@ -230,12 +231,12 @@ test('the standalone bundle has the PDF writer and the protocol PDF, and they wo
 
 test('review fixes: a request number searched whole does not list requests by MHL numbers that start with it; a row taller than a page is split', () => {
   const { state, call } = fresh();
-  // Request 260003 (numbered by hand here) and MHL numbers 26000300 to 26000399 on other requests.
-  const r = state.requests.find((x) => x.lab === 'HP' && x.pi.last === 'Haddad') || state.requests.find((x) => x.lab === 'HP' && !state.subjects.some((s) => s.requestId === x.id && s.phl.startsWith('260003')));
-  r.number = '260003';
-  assert.ok(state.subjects.some((s) => s.phl.startsWith('260003') && s.requestId !== r.id));
-  assert.deepEqual(call('GET', '/api/search', null, { q: '260003' }).hits.map((h) => h.id), [r.id]);
-  assert.ok(call('GET', '/api/search', null, { q: '2600030' }).hits.length >= 1, 'a longer start still finds MHL numbers');
+  // Request 270003 (numbered by hand here) and MHL numbers 27000300 to 27000399 on other requests.
+  const r = state.requests.find((x) => x.lab === 'HP' && x.pi.last === 'Haddad') || state.requests.find((x) => x.lab === 'HP' && !state.subjects.some((s) => s.requestId === x.id && s.phl.startsWith('270003')));
+  r.number = '270003';
+  assert.ok(state.subjects.some((s) => s.phl.startsWith('270003') && s.requestId !== r.id));
+  assert.deepEqual(call('GET', '/api/search', null, { q: '270003' }).hits.map((h) => h.id), [r.id]);
+  assert.ok(call('GET', '/api/search', null, { q: '2700030' }).hits.length >= 1, 'a longer start still finds MHL numbers');
   const doc = new PdfDoc({ footer: (d, i, n) => d.drawText(`p${i}/${n}`, 50, 770) });
   doc.table([{ title: 'Organ' }, { title: 'Description', width: 4 }], [['Liver', 'long text '.repeat(900)], ['Spleen', { check: true }]]);
   const pdf = doc.toString();

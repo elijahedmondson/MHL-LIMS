@@ -42,7 +42,7 @@ test('a label barcode is read field by field in the template\'s order', () => {
   for (const t of [`${LABEL}\r\n`, LABEL.slice(0, -1)]) assert.deepEqual([W.parseLabelBarcode(t).phl, W.parseLabelBarcode(t).tissue, W.parseLabelBarcode(t).problems], ['25009999', 'Femur', []]);
   assert.equal(W.parseLabelBarcode(LABEL.replace('25009999', '25009999a')).phl, '25009999A');
   // Not label barcodes: no semicolons, or fewer than ten fields.
-  for (const t of ['25009999', '26000325-S01', 'a;b;c', 'FNLCR;270999;;25009999;;;;;1']) assert.equal(W.parseLabelBarcode(t), null, t);
+  for (const t of ['25009999', '27000325-S01', 'a;b;c', 'FNLCR;270999;;25009999;;;;;1']) assert.equal(W.parseLabelBarcode(t), null, t);
   // Still label barcodes (never searched for loose numbers), with each problem said: a bad GUID, request, block or slide.
   const bad = W.parseLabelBarcode('FNLCR;0;;2500999;12345678;M03;VEH;;B-12;000;NBF 10;HE;;;;;Mouse;Lung;;20x;');
   assert.deepEqual([bad.phl, bad.block, bad.slide, bad.tissue], ['', '', '', 'Lung']);
@@ -63,17 +63,17 @@ test('the slide comes from the label\'s GUID, block, slide and stain, and an AT2
   assert.deepEqual([hit.phl, hit.block, hit.slide, hit.stain, hit.from], ['25009999', '1', '7', 'Hematox', 'slide label barcode']);
   assert.equal(W.slideIdOf({ fileName: '17244495.svs', internalName: '17244495' }, null, { numberNames: true }), null);
   assert.equal(W.slideIdOf({ fileName: '17244495.svs' }).phl, '17244495', 'without the setting, an 8-digit name looks like an MHL number');
-  assert.equal(W.slideIdOf({ fileName: '26000307-B4-HE.svs' }, null, { numberNames: true }).phl, '26000307', 'a file renamed by hand is still read');
+  assert.equal(W.slideIdOf({ fileName: '27000307-B4-HE.svs' }, null, { numberNames: true }).phl, '27000307', 'a file renamed by hand is still read');
   assert.equal(W.imageNumberOf({ fileName: '17244495.svs' }), '17244495');
-  assert.equal(W.imageNumberOf({ fileName: '26000307-B4-HE.svs', internalName: '26000307-B4-HE' }), '');
+  assert.equal(W.imageNumberOf({ fileName: '27000307-B4-HE.svs', internalName: '27000307-B4-HE' }), '');
   // The image number is never an MHL number from any source: a copy's name, a barcode or slide ID holding just the number.
   for (const info of [{ fileName: '17244495_1.svs' }, { fileName: '17244495 - Copy.svs' }, { fileName: '17244495.svs', barcode: '17244495' }, { fileName: '17244495.svs', slideId: '17244495A' }]) {
     assert.equal(W.imageNumberOf(info), '17244495');
     assert.equal(W.slideIdOf(info, null, { numberNames: true }), null, JSON.stringify(info));
   }
   // A label naming an unknown GUID does not stop a known one in the file name (for scanners whose names are slide IDs).
-  const known = (id) => id.phl === '26000307';
-  assert.equal(W.slideIdOf({ barcode: LABEL, fileName: '26000307-B4-HE.svs' }, known).from, 'file name');
+  const known = (id) => id.phl === '27000307';
+  assert.equal(W.slideIdOf({ barcode: LABEL, fileName: '27000307-B4-HE.svs' }, known).from, 'file name');
 });
 
 test('the AT2 sample on P:\\Static: the label barcode puts it on its slide with the label\'s fields; one without a barcode waits, with a reason', async () => {
@@ -81,13 +81,13 @@ test('the AT2 sample on P:\\Static: the label barcode puts it on its slide with 
   const at2 = state.wsi.scanners.find((s) => s.id === 'AT2');
   assert.deepEqual([at2.folder, at2.fileNames], ['P:\\Static', 'number']);
   const files = [await readSample('17244495.svs'), await readSample('17244496.svs')];
-  assert.equal(files[0].barcode, 'FNLCR;260097;ZAP2215;26000307;8;G2;Vehicle;;4;001;NBF 10;HE;;;;;Mouse;Liver;;20x;');
+  assert.equal(files[0].barcode, 'FNLCR;270097;ZAP2215;27000307;8;G2;Vehicle;;4;001;NBF 10;HE;;;;;Mouse;Liver;;20x;');
   const res = call('POST', '/api/wsi/import', { source: 'folder', label: 'P:\\Static', files });
   assert.deepEqual([res.imported, res.matched, res.unmatched], [2, 1, 1]);
   const [a, b] = res.results.map((r) => state.wsi.images.find((x) => x.id === r.id));
   assert.deepEqual([a.scannerId, a.status, state.subjects.find((s) => s.id === a.subjectId).phl, a.block, a.slide, a.stain, a.tissue, a.imageNumber],
-    ['AT2', 'MATCHED', '26000307', '4', '1', 'H&E', 'Liver', '17244495']);
-  assert.deepEqual([a.labelFields.requestNumber, a.labelFields.studyId, a.labelFields.group, a.labelFields.treatment, a.labelFields.fixative], ['260097', 'ZAP2215', 'G2', 'Vehicle', 'NBF 10']);
+    ['AT2', 'MATCHED', '27000307', '4', '1', 'H&E', 'Liver', '17244495']);
+  assert.deepEqual([a.labelFields.requestNumber, a.labelFields.studyId, a.labelFields.group, a.labelFields.treatment, a.labelFields.fixative], ['270097', 'ZAP2215', 'G2', 'Vehicle', 'NBF 10']);
   assert.deepEqual(a.warnings, []);
   assert.deepEqual([b.status, b.imageNumber, b.labelFields], ['UNMATCHED', '17244496', null]);
   assert.match(b.warnings.join(' '), /names its files with its own image numbers/);
@@ -98,19 +98,19 @@ test('the AT2 sample on P:\\Static: the label barcode puts it on its slide with 
 
 test('label checks: a request that differs is flagged only when both are PHL.exe-style numbers; label problems and unknown GUIDs are said', () => {
   const old = structuredClone(seeded);
-  const sub = old.subjects.find((x) => x.phl === '26000307');
+  const sub = old.subjects.find((x) => x.phl === '27000307');
   old.requests.find((r) => r.id === sub.requestId).number = '270100';   // a request numbered by hand, as PHL.exe did
   const { state, call } = fresh(old);
-  const label = (req, guid = '26000307') => `FNLCR;${req};;${guid};;;;;2;003;NBF 10;HE;;;;;Mouse;Lung;;20x;`;
+  const label = (req, guid = '27000307') => `FNLCR;${req};;${guid};;;;;2;003;NBF 10;HE;;;;;Mouse;Lung;;20x;`;
   const f = (n, barcode, extra = {}) => ({ fileName: `${n}.svs`, path: `P:\\Static\\${n}.svs`, sizeBytes: 1000 + Number(n.slice(-3)), format: 'SVS', model: 'AT2', barcode, ...extra });
-  const res = call('POST', '/api/wsi/import', { files: [f('17250001', label('270111')), f('17250002', label('000000')), f('17250003', label('270100A')), f('17250004', label('260097')),
+  const res = call('POST', '/api/wsi/import', { files: [f('17250001', label('270111')), f('17250002', label('000000')), f('17250003', label('270100A')), f('17250004', label('270097')),
     f('17250005', 'FNLCR;270100;;;;;;;2;003;NBF 10;HE;;;;;Mouse;Lung;;20x;'), f('17250006', label('270100', '25009999')),
-    { ...f('26000307-B9', label('270100', '25009999')), model: 'GT450', modelStated: true }] });
+    { ...f('27000307-B9', label('270100', '25009999')), model: 'GT450', modelStated: true }] });
   const imgs = res.results.map((r) => state.wsi.images.find((x) => x.id === r.id));
   const w = imgs.map((x) => x.warnings.join(' '));
-  assert.match(w[0], /label says request 270111, but 26000307 is on request 270100/);
+  assert.match(w[0], /label says request 270111, but 27000307 is on request 270100/);
   assert.deepEqual([w[1], w[2]], ['', ''], '000000 and a daughter letter are not flagged');
-  assert.match(w[3], /label says request 260097/);
+  assert.match(w[3], /label says request 270097/);
   // The seed's AT2 labels carry their requests' own numbers, so they have no warning.
   assert.ok(state.wsi.images.filter((x) => x.imageNumber && x.subjectId && x.id < imgs[0].id).every((x) => !x.warnings.length));
   assert.match(w[4], /has no GUID/);
@@ -125,7 +125,7 @@ test('label checks: a request that differs is flagged only when both are PHL.exe
 
 test('an AT2 file chosen under another scanner still keeps its image number out; a plain TIFF exported by hand is read by its name', () => {
   const { state, call } = fresh();
-  state.subjects.push({ ...structuredClone(state.subjects.find((x) => x.phl === '26000307')), id: 990001, phl: '17244495A' });   // a legacy MHL number from 2017
+  state.subjects.push({ ...structuredClone(state.subjects.find((x) => x.phl === '27000307')), id: 990001, phl: '17244495A' });   // a legacy MHL number from 2017
   const res = call('POST', '/api/wsi/import', { scannerId: 'GT450', files: [
     { fileName: '17244495.svs', path: 'P:\\Static\\17244495.svs', sizeBytes: 5000, format: 'SVS', model: 'AT2', modelStated: false, internalName: '17244495' },
     { fileName: '17244495.tif', path: 'C:\\Export\\17244495.tif', sizeBytes: 5001, format: 'TIFF', model: null }] });
@@ -153,11 +153,11 @@ test('the header report says when a barcode is an MHL label and when a file name
   const r = reader('17244495.svs');
   const rep = await W.headerReport({ name: '17244495.svs', size: r.size, readAt: r.readAt });
   const text = W.headerReportText([rep]);
-  assert.match(text, /Read as an MHL slide label: PI or requester FNLCR; Request 260097; Study ID ZAP2215; MHL number \(GUID\) 26000307; External ID 8; Group G2; Treatment Vehicle; Block 4; Slide 001/);
-  assert.match(text, /The file name starts with a number \(17244495\)\. On a scanner set to name files with its own image numbers \(the AT2\), that number is never read as an MHL number; there the MHL number found would be: 26000307, from the slide label barcode\./);
+  assert.match(text, /Read as an MHL slide label: PI or requester FNLCR; Request 270097; Study ID ZAP2215; MHL number \(GUID\) 27000307; External ID 8; Group G2; Treatment Vehicle; Block 4; Slide 001/);
+  assert.match(text, /The file name starts with a number \(17244495\)\. On a scanner set to name files with its own image numbers \(the AT2\), that number is never read as an MHL number; there the MHL number found would be: 27000307, from the slide label barcode\./);
   const r3 = reader('17244496.svs');
   const t3 = W.headerReportText([await W.headerReport({ name: '17244496.svs', size: r3.size, readAt: r3.readAt })]);
   assert.match(t3, /there the MHL number found would be: none\./);
-  const r2 = reader('26000326-S01.svs');
-  assert.match(W.headerReportText([await W.headerReport({ name: '26000326-S01.svs', size: r2.size, readAt: r2.readAt })]), /not in the MHL label format/);
+  const r2 = reader('27000326-S01.svs');
+  assert.match(W.headerReportText([await W.headerReport({ name: '27000326-S01.svs', size: r2.size, readAt: r2.readAt })]), /not in the MHL label format/);
 });

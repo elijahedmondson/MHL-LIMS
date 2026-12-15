@@ -53,7 +53,7 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 | `c_charge_code` | `ChargeCode` | codes not in `billing.ChargeCode` are added inactive with the charge's own description | Known |
 | `c_charge_units`, `c_charge_price` | `Units`, `UnitPrice` | **historical price kept; never repriced**; zero units, negative price, or no request → skipped and logged | Known |
 | negative `c_charge_units` | `SourceType = ADJUSTMENT` | points at the earliest earlier line with the same request, PHL number and code; none → skipped (CREDIT_NO_ORIGINAL) | Known |
-| `c_extract_date` | `Status = RELEASED` in a `RELEASED` batch per lab and date (`RPT080`); no extract date → `PENDING` | Pending lines must be reviewed before billing | Known |
+| `c_extract_date` | `Status = RELEASED` in a `RELEASED` batch per lab and date (`RPT080`); no extract date → `PENDING`, or `VOID` when dated before 1 January 2017 (the lab, December 2026) or on a no-charge or cancelled request | Pending lines must be reviewed before billing | Known; 2017 cut-off **Decided** (open question 105) |
 | `c_charge_date` | `ChargeDate` | | Known |
 | `c_update_user`, `c_update_date` | `EnteredByUserId`, `EnteredAt` | | Known |
 | (code → section) | `SectionCode` | first section in `billing.ChargeCodeSection`, else `LEGACY` | Known |
@@ -73,7 +73,7 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 | Legacy | Target | Rule | Basis |
 |---|---|---|---|
 | `tblOrgans` | `ref.Organ` | name is the code; `OrganID` → `LegacyZaphodOrganId`; paired-organ flag not loaded | Assumed columns |
-| `tblDiagnosis` | `ref.Diagnosis`, `ref.DiagnosisOrgan` | one row per term; Code `Np` → neoplasm (Code says what entry asks for: `Gr` severity + distribution, `Np` neoplasm type, `HN` a `tblHN` value, `Hx` paired-organ side) | Columns confirmed by the December 2026 snapshot; codes **Known** from Zaphod source (`Organs.vb`, `AvailableDiagnoses.vb`); what HN means is still open (open questions 21, 28) |
+| `tblDiagnosis` | `ref.Diagnosis`, `ref.DiagnosisOrgan` | one row per term; neoplasm = Code `Np`, `HN` (the animal's hematopoietic neoplasm: lymphoma, leukemia, histiocytic sarcoma) or `Hx` ("Hematopoietic neoplasm" in each organ it involves, which stays a hematopoietic neoplasm). `Gr` takes severity + distribution | Columns confirmed by the December 2026 snapshot; codes **Known** from Zaphod source and lookups 16, 17, 25; neoplasm rule **Decided** by the lab (open questions 21, 28) |
 | `tblSite/Morphology/Shape/Color/Consistency/Fate/Condition/Distribution/PairedOrgans` | `ref.DictionaryTerm` | terms added if missing | Assumed columns |
 | `tblNecropsyProtocols`, `tblNecropsyProtocolSteps` | `path.NecropsyProtocol`, `path.NecropsyProtocolOrgan` | fixative, freeze, measure-organ, trim protocols stay in stage | Known |
 | `tblStudies` (+ `vwStudies`, `tblACUC`) | `lims.Study` | `InvestigatorID` assumed = `ssg_investigators.i_inves_no`; latest ACUC row | Known; investigator link **Assumed** |
@@ -84,7 +84,7 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 | `tblNecropsyFindings` | `path.NecropsyFinding` | free-text size goes to notes | Known |
 | `tblPathologyHeaders` | `path.PathologyCase` | loaded as DRAFT with the study's pathologist; signed out by `235` only when Zaphod's PathologyComplete flag and `DateCompleted` are present and everything loaded; signer recorded as `LEGACY\MIGRATION`, time = `DateCompleted` | Known |
 | `tblPathologyOrgans` | `path.PathologyTissue` | result via `TISSUE_RESULT` map | Known; map **Guess** |
-| `tblPathologyDiagnoses` | `path.PathologyDiagnosis` | severity and neoplasm text via `SEVERITY` and `NEOPLASM` maps | Known + Assumed id column; maps **Guess** |
+| `tblPathologyDiagnoses` | `path.PathologyDiagnosis` | severity and neoplasm text via `SEVERITY` and `NEOPLASM` maps, seeded from Zaphod's real lists: severe stays severe (5 of 5) and "Malignant with metastasis" loads as malignant primary (the lab, December 2026). `HNID` (Disseminated or Localized) is **not migrated**, by the lab's decision. **Not loaded yet:** `Comments`, `Qty` and `Location`; the target has a `Comment` column but no place for the other two (open question 21) | Columns confirmed by the snapshot; maps **Decided** |
 | `tblPathologyCorrelation` | `path.PathologyCorrelation` | through `tblPathologyFindings.NecropsyFindingID` | Assumed columns |
 | `tblChemistry`, `tblHematology` (+ ranges) | **staged only** | the SQL schema has no clinical-pathology tables yet; the pilot has them | — |
 | `tblApprovers` | **staged only** | Zaphod role flags; map to `sec.UserRole` by hand | — |

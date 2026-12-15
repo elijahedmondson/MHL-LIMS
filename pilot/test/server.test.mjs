@@ -74,14 +74,14 @@ test('reads the instrument folders like Zaphod: imports each file and moves it t
   const chem = path.join(dataDir, 'chem'); const hema = path.join(dataDir, 'hema');
   mkdirSync(chem); mkdirSync(hema);
   const samples = path.join(here, '..', 'samples', 'instruments');
-  copyFileSync(path.join(samples, 'VS2-26000327A.txt'), path.join(chem, 'VS2-26000327A.txt'));
+  copyFileSync(path.join(samples, 'VS2-27000327A.txt'), path.join(chem, 'VS2-27000327A.txt'));
   copyFileSync(path.join(samples, 'Hemavet-export-2026-11-05.xls'), path.join(hema, 'Hemavet.xls'));
   const old = new Date(Date.now() - 5 * 60_000);
-  utimesSync(path.join(chem, 'VS2-26000327A.txt'), old, old); utimesSync(path.join(hema, 'Hemavet.xls'), old, old);
+  utimesSync(path.join(chem, 'VS2-27000327A.txt'), old, old); utimesSync(path.join(hema, 'Hemavet.xls'), old, old);
   writeFileSync(path.join(chem, 'putty-still-writing.log'), 'VETSCAN VS2\n');   // just changed: left for the next read
   assert.equal((await send('PUT', '/api/settings', { instrumentFolders: { chemistry: chem, hematology: hema } })).status, 200);
   const res = await (await send('POST', '/api/bloodwork/read-folder', {})).json();
-  assert.deepEqual(res.files.map((f) => [f.name, f.imported ?? 'skipped']), [['VS2-26000327A.txt', 1], ['putty-still-writing.log', 'skipped'], ['Hemavet.xls', 3]]);
+  assert.deepEqual(res.files.map((f) => [f.name, f.imported ?? 'skipped']), [['VS2-27000327A.txt', 1], ['putty-still-writing.log', 'skipped'], ['Hemavet.xls', 3]]);
   assert.deepEqual(readdirSync(chem).sort(), ['Processed', 'putty-still-writing.log']);
   assert.deepEqual(readdirSync(path.join(hema, 'Processed')), ['Hemavet.xls']);
   const again = await (await send('POST', '/api/bloodwork/read-folder', {})).json();
@@ -94,8 +94,8 @@ test('reads the scanner folders: imports the data of new slide images in place, 
   const scans = path.join(here, '..', 'samples', 'scanners');
   const old = new Date(Date.now() - 10 * 60_000);
   const put = (dir, name) => { copyFileSync(path.join(scans, name), path.join(dir, name)); utimesSync(path.join(dir, name), old, old); };
-  put(gt, '26000326-S01.svs'); put(gt, '26000326-S02.svs');
-  for (const n of ['26000306-B2-IF.afi', '26000306-B2-IF_DAPI.svs', '26000306-B2-IF_FITC.svs', '26000306-B2-IF_TRITC.svs']) put(fl, n);
+  put(gt, '27000326-S01.svs'); put(gt, '27000326-S02.svs');
+  for (const n of ['27000306-B2-IF.afi', '27000306-B2-IF_DAPI.svs', '27000306-B2-IF_FITC.svs', '27000306-B2-IF_TRITC.svs']) put(fl, n);
   assert.equal((await send('PUT', '/api/wsi/scanners/GT450', { folder: gt })).status, 200);
   assert.equal((await send('PUT', '/api/wsi/scanners/FL', { folder: path.dirname(fl) })).status, 200);
   const stamp = (dir) => readdirSync(dir).map((n) => { const st = statSync(path.join(dir, n)); return `${n}|${st.size}|${st.mtimeMs}|${readFileSync(path.join(dir, n)).toString('base64')}`; }).sort();
@@ -105,12 +105,12 @@ test('reads the scanner folders: imports the data of new slide images in place, 
   const by = Object.fromEntries(res.scanners.map((r) => [r.scanner, r]));
   assert.equal(by['Aperio GT 450'].imported, 2);
   assert.equal(by['Aperio FL'].imported, 1, 'the channel .svs files belong to the .afi');
-  assert.deepEqual(readdirSync(gt).sort(), ['26000326-S01.svs', '26000326-S02.svs'], 'images are not moved');
+  assert.deepEqual(readdirSync(gt).sort(), ['27000326-S01.svs', '27000326-S02.svs'], 'images are not moved');
   const again = await (await send('POST', '/api/wsi/read-folders', {})).json();
   assert.ok(again.scanners.every((r) => !r.imported));
   const home = await (await get('/api/wsi')).json();
   const afi = home.images.find((x) => x.format === 'AFI');
-  assert.deepEqual([afi.phl, afi.scannerId, afi.channels], ['26000306', 'FL', 3]);
+  assert.deepEqual([afi.phl, afi.scannerId, afi.channels], ['27000306', 'FL', 3]);
 });
 
 test('the AT2 share: files older than the scanner\'s date are left alone, and an 8-digit image number is read from its label barcode', async () => {
@@ -129,12 +129,12 @@ test('the AT2 share: files older than the scanner\'s date are left alone, and an
   assert.deepEqual([second.imported, second.matched, second.unmatched, second.more], [2, 1, 1, 0]);
   const home = await (await get('/api/wsi')).json();
   const img = home.images.find((x) => x.fileName === '17244495.svs');
-  assert.deepEqual([img.phl, img.block, img.imageNumber], ['26000307', '4', '17244495']);
+  assert.deepEqual([img.phl, img.block, img.imageNumber], ['27000307', '4', '17244495']);
   // A file already imported by another route (a browser folder pick, with another path) is known by name and size, so
   // it is not read again and does not take a place in the next batch.
-  copyFileSync(path.join(scans, '26000326-S01.svs'), path.join(dir, '26000326-S01.svs')); utimesSync(path.join(dir, '26000326-S01.svs'), old, old);
-  const size = statSync(path.join(dir, '26000326-S01.svs')).size;
-  assert.equal((await send('POST', '/api/wsi/import', { source: 'folder', files: [{ fileName: '26000326-S01.svs', path: 'Static\\26000326-S01.svs', sizeBytes: size, format: 'SVS', model: 'GT450', modelStated: true, barcode: '26000326-S01' }] })).status, 200);
+  copyFileSync(path.join(scans, '27000326-S01.svs'), path.join(dir, '27000326-S01.svs')); utimesSync(path.join(dir, '27000326-S01.svs'), old, old);
+  const size = statSync(path.join(dir, '27000326-S01.svs')).size;
+  assert.equal((await send('POST', '/api/wsi/import', { source: 'folder', files: [{ fileName: '27000326-S01.svs', path: 'Static\\27000326-S01.svs', sizeBytes: size, format: 'SVS', model: 'GT450', modelStated: true, barcode: '27000326-S01' }] })).status, 200);
   const third = (await (await send('POST', '/api/wsi/read-folders', {})).json()).scanners.find((r) => r.scanner === 'Aperio AT2');
   assert.deepEqual([third.imported, third.duplicates || 0, third.more], [0, 0, 0]);
 });
@@ -144,8 +144,8 @@ test('an unreadable file in a scanner folder is counted and skipped; exported TI
   mkdirSync(dir, { recursive: true });
   const scans = path.join(here, '..', 'samples', 'scanners');
   const old = new Date(Date.now() - 10 * 60_000);
-  for (const n of ['26000307-B4-HE.svs', 'Slide_0042.svs']) { copyFileSync(path.join(scans, n), path.join(dir, n)); utimesSync(path.join(dir, n), old, old); }
-  copyFileSync(path.join(scans, '26000307-B4-HE.svs'), path.join(dir, '26000307-B4-HE_thumbnail.tif')); utimesSync(path.join(dir, '26000307-B4-HE_thumbnail.tif'), old, old);
+  for (const n of ['27000307-B4-HE.svs', 'Slide_0042.svs']) { copyFileSync(path.join(scans, n), path.join(dir, n)); utimesSync(path.join(dir, n), old, old); }
+  copyFileSync(path.join(scans, '27000307-B4-HE.svs'), path.join(dir, '27000307-B4-HE_thumbnail.tif')); utimesSync(path.join(dir, '27000307-B4-HE_thumbnail.tif'), old, old);
   chmodSync(path.join(dir, 'Slide_0042.svs'), 0o000);
   // On Windows, or as root, the file stays readable; then both are imported and nothing is skipped.
   const blocked = (() => { try { readFileSync(path.join(dir, 'Slide_0042.svs')); return false; } catch { return true; } })();

@@ -25,7 +25,7 @@ import * as STOCK from './antibodystock.mjs';
 import * as NASX from './nasimport.mjs';
 import { DEFAULT_PER_SLIDE_UL } from './dilution.mjs';
 import { describe, sig, fisherExact } from './stats.mjs';
-import { AREAS, AREA_ORDER, TERMINAL_AREAS, REQUEST_TYPES, SPECIES, DICTIONARIES, NECROPSY_EXTRAS, PERFUSION_CODES, PATHOLOGISTS } from './defs.mjs';
+import { AREAS, AREA_ORDER, TERMINAL_AREAS, REQUEST_TYPES, DEFAULT_TYPE, OLD_TYPE_CODES, REQUEST_FIXATIVES, TISSUE_DISPOSITIONS, ihcFixativeOf, SPECIES, DICTIONARIES, NECROPSY_EXTRAS, PERFUSION_CODES, PATHOLOGISTS } from './defs.mjs';
 
 export class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -39,7 +39,7 @@ export function addDays(iso, days) {
 
 export function emptyState(today) {
   return {
-    version: 15,
+    version: 16,
     createdOn: today,
     settings: { initials: '', pricingFrom: '2026-01-01', instrumentFolders: { chemistry: '', hematology: '' } },
     counters: {},
@@ -67,6 +67,48 @@ export const newOutside = () => ({ hpa: { version: '', summary: null, tissue: nu
 // P:\Static holds years of scans, so the AT2 starts reading from the day the LIMS is set up (change it under Scanners).
 const newWsi = (today = '') => ({ scanners: WSIX.SCANNERS.map((s) => ({ ...s, status: 'Available', folder: s.id === 'AT2' ? 'P:\\Static' : '', serials: [], notes: '',
   fileNames: s.id === 'AT2' ? 'number' : 'slide', since: s.id === 'AT2' ? today : '' })), images: [], runs: [] });
+
+// Data saved before version 16 (December 2026):
+// * Request types are PHL.exe's: NECRO-FULL becomes NEC-PATH, HISTO TRM-HSTAIN, MOLEC MCRT-STAIN and SCAN IMAGE-WSI
+//   (PATH-ONLY and XENIUM keep their codes), on requests, NAS requests and estimates. A request keeps its own work areas.
+// * The fixative FRESH is PHL.exe's NONE (fresh or frozen), and one typed with spaces ("10% NBF") gets its code.
+// * There is one lab for requests: the pathology lab no longer makes its own, so a PA request becomes the MHL lab's (HP).
+//   It keeps its number; billing files already written keep what they said, and its charges go in the HP batch.
+// * Numbers already given out keep their year; new request and MHL numbers take the contract year (27 from 31 August 2026).
+export function upgradeToV16(state, now = null) {
+  if (state.version >= 16) return false;
+  const mapType = (t) => (!t ? t : REQUEST_TYPES[t] ? t : OLD_TYPE_CODES[t] || DEFAULT_TYPE);
+  const fixCode = (f) => {
+    if (!f || REQUEST_FIXATIVES.some(([c]) => c === f)) return f;
+    const k = String(f).replace(/\s+/g, '').toUpperCase();
+    return k === 'FRESH' ? 'NONE' : REQUEST_FIXATIVES.find(([c]) => c === k)?.[0] || f;   // "10% NBF" typed with a space is 10%NBF
+  };
+  for (const r of state.requests || []) {
+    r.type = mapType(r.type) || DEFAULT_TYPE;
+    r.fixative = fixCode(r.fixative);
+    if (r.tissueDisp && !TISSUE_DISPOSITIONS.some(([c]) => c === r.tissueDisp)) {
+      if (/^RET|^RTN/.test(r.tissueDisp)) r.tissueDisp = 'RTRN'; else if (/^DIS/.test(r.tissueDisp)) r.tissueDisp = 'DISC';
+    }
+  }
+  for (const n of state.nas || []) { n.type = mapType(n.type); n.fixative = fixCode(n.fixative); }   // a type of '' (imported from NAS, kind not known) stays ''
+  for (const e of state.estimates || []) { e.type = mapType(e.type); e.fixative = fixCode(e.fixative); }
+  const moved = (state.requests || []).filter((r) => r.lab === 'PA');
+  for (const r of moved) r.lab = 'HP';
+  // A PA request that kept "PA" because an HP request had its six digits (PA270101 beside 270101) now shares that
+  // request's Rpt080 trans ID (H70101): say so, as the billing preview will.
+  const trans = (r) => R.transId('HP', r.number);
+  const clashes = moved.map((r) => [r, (state.requests || []).find((x) => x !== r && x.lab === 'HP' && trans(x) === trans(r))]).filter(([, x]) => x)
+    .map(([r, x]) => `${r.number} and ${x.number} (both ${trans(r)})`);
+  if (moved.length) {
+    const ids = (state.audit || []).map((a) => a.id).filter(Number.isFinite);
+    state.audit ||= [];
+    state.audit.push({ id: Math.max(0, ...ids, state.counters?.id || 0) + 1, at: now ? now() : '', by: 'UPGRADE', action: 'LAB_MERGED', entity: 'system', entityId: 0,
+      detail: `One lab for requests: ${moved.slice(0, 20).map((r) => r.number).join(', ')}${moved.length > 20 ? ` and ${moved.length - 20} more` : ''} moved from the PA lab to MHL (HP).${clashes.length ? ` These now share a billing trans ID, so release them in different periods: ${clashes.join('; ')}.` : ''}` });
+    if (state.counters) state.counters.id = Math.max(state.counters.id || 0, state.audit.at(-1).id);
+  }
+  state.version = 16;
+  return true;
+}
 
 // Data saved before version 15: NAS budgets can be brought up to date from NAS's open-work spreadsheet. Nothing saved
 // changes: a NAS request that has never been in an import has no NAS status or billed amount, and its budget is counted
@@ -392,6 +434,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   if (upgradeToV13(state, () => clock.now())) commit();
   if (upgradeToV14(state, () => clock.now())) commit();
   if (upgradeToV15(state)) commit();
+  if (upgradeToV16(state, () => clock.now())) commit();
 
   function audit(action, entity, entityId, detail = '', who = null) {
     state.audit.push({ id: nextId(), at: clock.now(), by: who || by(), action, entity, entityId, detail });
@@ -541,7 +584,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function meta() {
     const unpriced = priceList.items.filter((i) => i.price == null).map((i) => i.code);
     return {
-      today: clock.today(), settings: state.settings, areas: AREAS, terminalAreas: TERMINAL_AREAS, requestTypes: REQUEST_TYPES,
+      today: clock.today(), settings: state.settings, areas: AREAS, terminalAreas: TERMINAL_AREAS, requestTypes: REQUEST_TYPES, defaultType: DEFAULT_TYPE,
+      requestFixatives: REQUEST_FIXATIVES, tissueDispositions: TISSUE_DISPOSITIONS, contractYear: R.contractYear(clock.today()),
       species: SPECIES, dictionaries: lists(), extras: NECROPSY_EXTRAS, perfusionCodes: PERFUSION_CODES,
       protocols: {
         necropsy: state.protocols.necropsy.map((p) => ({ id: p.id, name: p.name, approved: p.approved, obsolete: p.obsolete })),
@@ -966,12 +1010,13 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   }
 
   // ---------- request numbers ----------
-  // Six digits, the same for every lab since December 2026 (no "HP" or "PA" in front): two-digit year + a counter the
-  // labs share (260103), skipping any number in use, or with follow-ons in use. By hand: a number such as a PHL.exe
-  // request ID (270333, or 270333A for one of its follow-ons); "HP" or "PA" typed in front is dropped. A follow-on
-  // request on the same MHL numbers is its first request's number with the next letter (260103A, 260103B ...).
-  // The Rpt080 billing extract knows a request by its lab letter and the last five characters of its number (H60103,
-  // H0103A). Those repeat over the years (250103A and 260103A; 160103 and 260103), so a new number must not match one of
+  // Six digits with no lab code (there is one lab for requests since December 2026): the two-digit contract year (it
+  // starts on 31 August, so December 2026 is 27) + a counter (270103), skipping any number in use, or with follow-ons in
+  // use. By hand: a number such as a PHL.exe request ID (270333, or 270333A for one of its follow-ons); "HP" or "PA"
+  // typed in front is dropped. A follow-on request on the same MHL numbers is its first request's number with the next
+  // letter (270103A, 270103B ...).
+  // The Rpt080 billing extract knows a request by its lab letter and the last five characters of its number (H70103,
+  // H0103A). Those repeat over the years (260103A and 270103A; 170103 and 270103), so a new number must not match one of
   // the same lab that could go into the same extract: a request still open, or with charges not yet released. The
   // billing preview warns if two requests in one extract share a trans ID all the same.
   const transIdOf = (lab, number) => R.transId(lab, number);
@@ -984,7 +1029,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const n = String(number || '');
     const p = R.parseRequestNumber(n);
     // A follow-on takes its first request's number, which may be an older form kept from before (PA260008).
-    if (!followOn && (!p || !/[1-9]/.test(p.base))) return 'A request number is six digits (260107), with a letter after it only for a follow-on request (260107A).';
+    if (!followOn && (!p || !/[1-9]/.test(p.base))) return 'A request number is six digits (270107), with a letter after it only for a follow-on request (270107A).';
     if (state.requests.some((r) => r.number === n)) return `Request ${n} already exists.`;
     if (!followOn && p.letter && state.requests.some((r) => r.number === p.base)) {
       return `Request ${p.base} is in the LIMS: make ${n} from it with "Follow-on request" on its page, so it keeps the same MHL numbers.`;
@@ -994,7 +1039,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return '';
   }
   function nextRequestNumber(lab, today, { take = false } = {}) {
-    const yy = today.slice(2, 4);
+    const yy = R.contractYY(today);   // the counter restarts with each contract year
     // One counter for every lab ('REQ'); data from before version 14 had one per lab, and the shared one carries on from the higher.
     let n = state.counters.REQ?.[yy] || Math.max(1, ...['REQ-HP', 'REQ-PA'].map((k) => state.counters[k]?.[yy] || 0));
     const billable = billableTest();
@@ -1004,11 +1049,11 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return R.formatRequestNumber(lab, today, n);
   }
   function peekRequestNumber({ query }) {
-    const def = REQUEST_TYPES[text(query.type, 20)] || REQUEST_TYPES['NECRO-FULL'];
+    const def = REQUEST_TYPES[text(query.type, 20)] || REQUEST_TYPES[DEFAULT_TYPE];
     return { number: nextRequestNumber(def.lab, clock.today()), lab: def.lab };
   }
   function checkRequestNumber({ query }) {
-    const def = REQUEST_TYPES[text(query.type, 20)] || REQUEST_TYPES['NECRO-FULL'];
+    const def = REQUEST_TYPES[text(query.type, 20)] || REQUEST_TYPES[DEFAULT_TYPE];
     const number = typedRequestNumber(query.number);
     const problem = requestNumberProblem(def.lab, number);
     return { number, ok: !problem, problem, transId: problem ? '' : transIdOf(def.lab, number) };
@@ -1088,22 +1133,27 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (st.mode === 'existing') {
       studyId = getStudy(st.studyId).id;
     } else if (st.mode === 'new') {
-      studyId = insertStudy({ zap: st.zap, title: st.title, pi, acuc: st.acuc, protocolId: st.protocolId || (type === 'NECRO-FULL' ? 1 : 2),
+      studyId = insertStudy({ zap: st.zap, title: st.title, pi, acuc: st.acuc, protocolId: st.protocolId || (def.areas.includes('NECRO') ? 1 : 2),
         necropsyProtocolId: st.necropsyProtocolId, trimProtocolId: st.trimProtocolId }).id;
     }
 
     const today = clock.today();
     const lab = def.lab;
-    const yy = today.slice(2, 4);
+    const yy = R.contractYY(today);
+    const fix = text(fixative, 20) || '10%NBF';
+    // A follow-on keeps its first request's fixative, which may predate the list.
+    if (!follow && !REQUEST_FIXATIVES.some(([c]) => c === fix)) fail(`Choose a fixative from the list (${REQUEST_FIXATIVES.map(([c]) => c).join(', ')}).`);
+    const disp = text(tissueDisp, 20).toUpperCase();
+    if (disp && !TISSUE_DISPOSITIONS.some(([c]) => c === disp)) fail('The tissue disposition is RTRN (return to investigator), DISC (discard), or blank.');
     if (follow) studyId = follow.root.studyId ?? null;
     const manual = follow ? '' : typedRequestNumber(requestNumber);
     if (manual) { const problem = requestNumberProblem(lab, manual); if (problem) fail(problem); }
     const number = follow ? nextFollowOnNumber(follow.root, lab) : manual || nextRequestNumber(lab, today, { take: true });
     const request = {
       id: nextId(), number, lab, type, status: 'Open', received: today, due: addDays(today, def.days), completed: null,
-      pi: { ...pi }, nasId: nas?.id ?? null, project: text(project, 40), studyId, priority: prio, species, fixative: text(fixative, 20) || '10%NBF',
+      pi: { ...pi }, nasId: nas?.id ?? null, project: text(project, 40), studyId, priority: prio, species, fixative: fix,
       areas: workAreas, description: text(description, 1000), chargeType: 'C', estimateLines, estimateTotal: R.sumMoney(estimateLines.map((l) => l.amount)),
-      webRequestId, createdBy: by(), createdAt: clock.now(), numberEnteredByHand: !!manual, tissueDisp: text(tissueDisp, 20).toUpperCase(),
+      webRequestId, createdBy: by(), createdAt: clock.now(), numberEnteredByHand: !!manual, tissueDisp: disp,
       followOf: follow ? follow.root.id : null,
     };
     state.requests.push(request);
@@ -1287,12 +1337,16 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return { requests: rows.sort((a, b) => b.pending.count - a.pending.count || a.number.localeCompare(b.number)) };
   }
 
+  // A batch takes the approved charges of the lab's requests, whatever their codes: there is one lab for requests (HP)
+  // since the pathology lab stopped making its own, and pathology codes (PA001002, PA001004) go in the HP batch, as
+  // PHL.exe has billed them since 2022.
   function eligible(lab, start, end) {
-    if (!['HP', 'PA'].includes(lab)) fail('Choose the HP or PA lab.');
+    if (lab !== 'HP') fail('Billing batches are for the MHL lab (HP): the pathology lab no longer makes requests of its own, so pathology charges go in the HP batch.');
     if (!isDate(start) || !isDate(end)) fail('Enter a valid billing period.');
     if (end < start) fail('The billing period ends before it starts.');
     const batch = { lab, periodStart: start, periodEnd: end };
-    return state.charges.filter((c) => R.isEligible(batch, c));
+    const labOf = new Map(state.requests.map((r) => [r.id, r.lab]));
+    return state.charges.filter((c) => R.isEligible(batch, { ...c, lab: labOf.get(c.requestId) || 'HP' }));
   }
 
   function extractLines(lines) {
@@ -3313,7 +3367,10 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       }
       for (const x of d.diagnoses) {
         if (libDx(x.term)) continue;
-        const neoplasm = /^n/i.test(x.code);   // Zaphod's Code (H/N) read as N = neoplasm; see open question 21
+        // Zaphod's Code says what a diagnosis asks for: Np a neoplasm type, HN the hematopoietic neoplasm (lymphoma,
+        // leukemia ...) of the animal, Hx a hematopoietic neoplasm in this organ, Gr a severity. All but Gr and blank are
+        // neoplasms (the lab, December 2026: organ involvement stays a hematopoietic neoplasm).
+        const neoplasm = /^(np?|hn|hx)$/i.test(x.code);
         const list = TERM.sendList(neoplasm);
         const organ = x.organ ? libOrgan(x.organ) : null;
         state.library.diagnoses.push({ term: x.term, organs: organ ? [organ.name] : ['*'], neoplasm, system: organ?.system || 'general', active: true, source: 'zaphod',
@@ -3994,8 +4051,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const a = s.assayId ? assayById(s.assayId) : null;
     return { ...s, snapshot: a ? assaySnapshot(a) : null };
   };
-  const IHC_SPECIES_OF = { MOUSE: 'Mouse', RAT: 'Rat', HUMAN: 'Human', PDX: 'PDX', ORGANOID: 'Organoid' };
-  const IHC_FIXATIVE_OF = { '10%NBF': '10% NBF', '4%PFA': '4% PFA', FRESH: 'Fresh frozen (OCT)' };
+  const IHC_SPECIES_OF = { MOUSE: 'Mouse', RAT: 'Rat', HUMAN: 'Human', PDX: 'PDX', ORGANOID: 'Organoid', DOG: 'Canine', MUSXDOG: 'Canine' };
+  const IHC_FIXATIVE_OF = Object.fromEntries(REQUEST_FIXATIVES.map(([code]) => [code, ihcFixativeOf(code)]));
 
   function ihcDraftForRequest({ pi, project, species, fixative, priority, n, phls = [], ihc }) {
     const sampleType = IHC.SAMPLE_TYPES.some(([k]) => k === ihc.sampleType) ? ihc.sampleType : 'BLOCK';
@@ -4045,7 +4102,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   // "EST26-0003 rev 2", as shown on screen, finds EST26-0003.
   const estimateQuery = (q) => q.replace(/\s*rev\s*\d+\s*$/i, '');
   const SECTION_CODES = priceList.sections.map((x) => x.code);
-  const FIXATIVES = ['10%NBF', '4%PFA', 'FRESH', 'OTHER'];
+  const FIXATIVES = REQUEST_FIXATIVES.map(([code]) => code);
 
   // Reads what the editor sends. Drafts may be saved with unfinished lines; sending checks them.
   function readEstimate(b) {

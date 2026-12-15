@@ -123,13 +123,13 @@ test('saved data from version 9: groups kept as "Group: X" in the notes of a req
   assert.deepEqual(r.groups, [{ code: 'G1', name: '', sex: 'F', genotype: '', treatment: '' }, { code: 'G2', name: '', sex: '', genotype: '', treatment: '' }]);
   assert.deepEqual(subs.map((s) => s.groupCode), ['G1', 'G1', 'G2', 'G2', null, null]);
   assert.deepEqual(subs.map((s) => s.notes), ['', 'thin section', 'Treatment: Compound A', 'ok. Treatment: Compound B', '', 'Group 3 in the investigator\'s words']);
-  const study = old.requests.find((x) => x.number === '260097');
+  const study = old.requests.find((x) => x.number === '270097');
   assert.equal(study.groups, undefined, 'a study\'s requests keep using the study\'s groups');
 });
 
 test('a study\'s requests keep the study\'s groups: the request groups page shows them read-only and refuses changes', () => {
   const t = fresh();
-  const oka = t.state.requests.find((r) => r.number === '260097');
+  const oka = t.state.requests.find((r) => r.number === '270097');
   const g = t.call('GET', `/api/requests/${oka.id}/groups`);
   assert.deepEqual([g.editable, g.study.zap, g.groups.map((x) => x.code)], [false, 'ZAP2215', ['G1', 'G2', 'G3']]);
   assert.match(t.fails('PUT', `/api/requests/${oka.id}/groups`, { groups: [{ code: 'X' }] }), /belongs to study ZAP2215; its groups are set on the study page/);
@@ -143,7 +143,7 @@ test('IHC requests come only from New request: no review queue, no accept or dec
   const t = fresh();
   for (const p of ['/api/ihc/requests', '/api/ihc/estimate']) assert.equal(t.core.handle('POST', p, {}, {}).status, 404, p);
   const list = t.call('GET', '/api/ihc/requests').requests;
-  assert.deepEqual(list.map((w) => w.investigator.split(',')[0]).sort(), ['Ferreira', 'Okafor', 'Varga', 'Whitcombe']);   // Okafor's: on the follow-on 260097A
+  assert.deepEqual(list.map((w) => w.investigator.split(',')[0]).sort(), ['Ferreira', 'Okafor', 'Varga', 'Whitcombe']);   // Okafor's: on the follow-on 270097A
   assert.ok(list.every((w) => w.status === 'Accepted' && w.source === 'NEW_REQUEST' && w.requestId));
   const v = list.find((w) => w.investigator.startsWith('Varga'));
   const d = t.call('GET', `/api/requests/${v.requestId}`);

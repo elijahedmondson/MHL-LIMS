@@ -27,7 +27,8 @@ test('quotes match the worksheet', () => {
 test('quote refusals', () => {
   assert.throws(() => R.quote(catalog(), 'HP002018', '2027-06-01'), /no price/);
   assert.throws(() => R.quote(catalog(), 'HP999999', '2027-06-01'), /Unknown/);
-  assert.throws(() => R.quote(catalog(), 'HP002001', '2026-12-31'), /No approved price list/);
+  assert.throws(() => R.quote(catalog(), 'HP002001', '2026-08-30'), /No approved price list/);   // CY2027 starts on 31 August 2026
+  assert.equal(R.quote(catalog(), 'HP002001', '2026-08-31').unitPrice, 41.06);
   assert.throws(() => R.quote(R.loadCatalog(json, { status: 'DRAFT' }), 'HP002001', '2027-06-01'), /No approved/);
 });
 

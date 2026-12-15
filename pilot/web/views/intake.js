@@ -14,6 +14,11 @@ import { guessType, guessSpecies, statusKind } from '../lib/nasimport.mjs';
 const STEPS = ['Choose NAS request', 'Request details', 'Stains, IHC and RNAscope', 'Estimate', 'Create and label'];
 let wiz = null;
 let showClosed = false;
+// The request types (from meta), for the helpers below that are not handed meta.
+let TYPES = {};
+// A request for stains on material sent in (blocks, fixed tissue or slides): the stains step is where its work is chosen.
+const isIhcType = (t) => !!TYPES[t]?.ihc;
+const dispOptions = (meta) => [['', 'Not given'], ...meta.tissueDispositions.map(([c, n]) => [c, `${c}: ${n}`])];
 
 // A new wizard for a NAS request (n is the NAS request with its usage, from /api/nas). fo: a follow-on being made (the
 // plan from /api/requests/:id/follow-on, with the MHL numbers ticked so far).
@@ -21,7 +26,8 @@ function startWizard(n, meta, fo = null) {
   // A NAS request imported from NAS's open work does not say the kind of request, the species or how many MHL numbers:
   // start from a guess made from its project name (or histology on one mouse) and say so on step 2.
   const about = [n.nasInfo?.projectName, n.description].filter(Boolean).join(' ');
-  const typeCode = meta.requestTypes[n.type] ? n.type : guessType(about) || 'HISTO';
+  TYPES = meta.requestTypes;
+  const typeCode = meta.requestTypes[n.type] ? n.type : guessType(about) || 'TRM-HSTAIN';
   const def = meta.requestTypes[typeCode];
   const firstOk = (list) => (list.find((p) => p.approved && !p.obsolete) || list[0])?.id || '';
   // From an estimate in phases, start from the first phase no request has used yet.
@@ -35,14 +41,14 @@ function startWizard(n, meta, fo = null) {
   // stains" fill in step 3 (they then replace that IHC order's lines rather than being counted twice).
   wiz = { step: 1, nas: n, type: typeCode, n: ph?.n || n.n || 1, species: meta.species[n.species] ? n.species : guessSpecies(about) || 'MOUSE', priority: 'R',
     nasGuess: !meta.requestTypes[n.type] || !n.n || !meta.species[n.species], fixative: n.fixative || '10%NBF', areas: [...def.areas], lines: null, fromScope: false, phase,
-    study: { mode: typeCode === 'NECRO-FULL' && !n.usage.requests.length ? 'new' : 'none', studyId: '', zap: '', title: '', acuc: '', necropsyProtocolId: firstOk(meta.protocols.necropsy), trimProtocolId: firstOk(meta.protocols.trim) },
+    study: { mode: def.areas.includes('NECRO') && !n.usage.requests.length ? 'new' : 'none', studyId: '', zap: '', title: '', acuc: '', necropsyProtocolId: firstOk(meta.protocols.necropsy), trimProtocolId: firstOk(meta.protocols.trim) },
     ihc: null, ihcLines: [], ihcKey: '', ihcSource: null, nAuto: true };   // nAuto: the MHL numbers follow the phase until typed
   if (fo) {
     // The follow-on keeps its first request's MHL numbers, species, fixative and study; only the work is new.
     Object.assign(wiz, { followOf: fo.plan, pick: [...fo.pick], n: fo.pick.length, nAuto: false, species: fo.plan.base.species, fixative: fo.plan.base.fixative || '10%NBF',
-      tissueDisp: fo.plan.base.tissueDisp || '', study: { ...wiz.study, mode: 'none' } });
+      tissueDisp: meta.tissueDispositions.some(([c]) => c === fo.plan.base.tissueDisp) ? fo.plan.base.tissueDisp : '', study: { ...wiz.study, mode: 'none' } });
     // An animal is necropsied once: from a necropsy NAS request, a follow-on starts as IHC and stains (change it on step 2).
-    if (typeCode === 'NECRO-FULL') { wiz.type = 'MOLEC'; wiz.areas = [...meta.requestTypes.MOLEC.areas]; }
+    if (def.areas.includes('NECRO')) { wiz.type = 'MCRT-STAIN'; wiz.areas = [...meta.requestTypes['MCRT-STAIN'].areas]; }
   }
   fillFromEstimate(orderChoices()[0] || null);
 }
@@ -219,7 +225,7 @@ async function stepNas(app, box, meta) {
         <div class="field"><label for="nn">NAS# (leave blank to number it)</label><input id="nn" maxlength="30"></div>
         <div class="field"><label for="np">Project number</label><input id="np" maxlength="30" placeholder="e.g. 25X0012345.01"></div>
         <div class="field"><label for="na">Authorized amount ($)</label><input id="na" type="number" min="1" step="0.01" required></div>
-        <div class="field"><label for="nt">Request type</label><select id="nt">${options(types, 'NECRO-FULL')}</select></div>
+        <div class="field"><label for="nt">Request type</label><select id="nt">${options(types, meta.defaultType)}</select></div>
         <div class="field"><label for="nc">MHL numbers needed (animals, cases or samples)</label><input id="nc" type="number" min="1" max="500" value="10" required></div>
         <div class="field"><label for="ns">Species or material</label><select id="ns">${options(Object.entries(meta.species).map(([k, v]) => [k, v.name]), 'MOUSE')}</select></div>
         <div class="field full"><label for="nd">Description of the work</label><textarea id="nd" maxlength="1000"></textarea></div>
@@ -270,9 +276,8 @@ async function stepDetails(app, box, meta) {
       <div class="field"><label for="n">Number of MHL numbers (one per animal, case or sample)</label><input id="n" type="number" min="1" max="500" value="${wiz.animals ? wiz.animals.length : wiz.n}" ${wiz.animals ? 'disabled title="Set by the animal list"' : ''}>${wiz.animals ? '<span class="small muted">From the animal list below</span>' : ''}</div>
       <div class="field"><label for="species">Species or material</label><select id="species">${options(Object.entries(meta.species).map(([k, v]) => [k, v.name]), wiz.species)}</select></div>
       <div class="field"><label for="priority">Priority</label><select id="priority">${options([['R', 'Routine'], ['P', 'Priority'], ['S', 'STAT']], wiz.priority)}</select></div>
-      <div class="field"><label for="fixative">Fixative</label><select id="fixative">${options([['10%NBF', '10% neutral buffered formalin'], ['4%PFA', '4% paraformaldehyde'], ['FRESH', 'Fresh or unfixed'], ['OTHER', 'Other']], wiz.fixative)}</select></div>
-      <div class="field"><label for="tdisp">Tissue disposition (for the tracking sheet)</label><input id="tdisp" list="tdisps" maxlength="20" value="${esc(wiz.tissueDisp || '')}" placeholder="e.g. RTRN" style="text-transform:uppercase">
-        <datalist id="tdisps"><option value="RTRN">Return to the investigator</option></datalist></div>
+      <div class="field"><label for="fixative">Fixative</label><select id="fixative">${options(meta.requestFixatives.map(([c, n]) => [c, n]), wiz.fixative)}</select></div>
+      <div class="field"><label for="tdisp">Tissue disposition (for the tracking sheet)</label><select id="tdisp">${options(dispOptions(meta), wiz.tissueDisp || '')}</select></div>
       <div class="field"><span class="lbl">Due date</span><div class="ro">${fmtDate(addDays(meta.today, def.days))} <span class="muted" style="font-weight:400">(${def.days}-day turnaround)</span></div></div>
       <div class="field full"><span class="lbl">Work areas</span>
         <div class="checks" id="areas">${allAreas.map((a) => `<label><input type="checkbox" value="${a.code}" ${wiz.areas.includes(a.code) ? 'checked' : ''}> ${esc(a.name)}</label>`).join('')}</div></div>
@@ -311,7 +316,7 @@ async function stepDetails(app, box, meta) {
     if (typeChanged || n !== wiz.n) wiz.lines = null;
     if (wiz.animals || n !== wiz.n) wiz.nAuto = false;   // set by an animal list or typed: no longer follows the phase
     wiz.areas = typeChanged ? [...meta.requestTypes[newType].areas] : $$('#areas input:checked', box).map((i) => i.value);
-    Object.assign(wiz, { type: newType, n, species: $('#species').value, priority: $('#priority').value, fixative: $('#fixative').value, tissueDisp: $('#tdisp').value.trim().toUpperCase() });
+    Object.assign(wiz, { type: newType, n, species: $('#species').value, priority: $('#priority').value, fixative: $('#fixative').value, tissueDisp: $('#tdisp').value });
     wiz.study = { mode: $('input[name="smode"]:checked', box)?.value || 'none', studyId: $('#sid').value, zap: $('#szap').value.trim(), title: $('#stitle').value.trim(), acuc: $('#sacuc').value.trim(),
       necropsyProtocolId: Number($('#sprot').value), trimProtocolId: $('#strim').value ? Number($('#strim').value) : '' };
     // A new type: stains filled in from the estimate are filled in again as it priced them; stains chosen by hand stay,
@@ -351,8 +356,7 @@ async function stepFollowOn(app, box, meta) {
       <div class="field"><label for="priority">Priority</label><select id="priority">${options([['R', 'Routine'], ['P', 'Priority'], ['S', 'STAT']], wiz.priority)}</select></div>
       <div class="field"><span class="lbl">Species or material</span><div class="ro">${esc(meta.species[wiz.species]?.name || wiz.species)}<span class="src">from ${esc(fo.base.number)}</span></div></div>
       <div class="field"><span class="lbl">Study</span><div class="ro">${fo.base.study ? `<a href="#/study/${fo.base.study.id}">${esc(fo.base.study.zap)}</a> ${esc(fo.base.study.title)}` : 'None'}<span class="src">from ${esc(fo.base.number)}</span></div></div>
-      <div class="field"><label for="tdisp">Tissue disposition (for the tracking sheet)</label><input id="tdisp" list="tdisps" maxlength="20" value="${esc(wiz.tissueDisp || '')}" placeholder="e.g. RTRN" style="text-transform:uppercase">
-        <datalist id="tdisps"><option value="RTRN">Return to the investigator</option></datalist></div>
+      <div class="field"><label for="tdisp">Tissue disposition (for the tracking sheet)</label><select id="tdisp">${options(dispOptions(meta), wiz.tissueDisp || '')}</select></div>
       <div class="field"><span class="lbl">Due date</span><div class="ro">${fmtDate(addDays(meta.today, def.days))} <span class="muted" style="font-weight:400">(${def.days}-day turnaround)</span></div></div>
       <div class="field full"><span class="lbl">Work areas</span>
         <div class="checks" id="areas">${allAreas.map((a) => `<label><input type="checkbox" value="${a.code}" ${wiz.areas.includes(a.code) ? 'checked' : ''}> ${esc(a.name)}</label>`).join('')}</div>
@@ -379,7 +383,7 @@ async function stepFollowOn(app, box, meta) {
     const pick = $$('.fopick:checked', box).map((c) => Number(c.value));
     if (typeChanged || pick.length !== wiz.n) wiz.lines = null;
     wiz.areas = typeChanged ? [...meta.requestTypes[newType].areas] : $$('#areas input:checked', box).map((i) => i.value);
-    Object.assign(wiz, { type: newType, pick, n: Math.max(1, pick.length), priority: $('#priority').value, tissueDisp: $('#tdisp').value.trim().toUpperCase() });
+    Object.assign(wiz, { type: newType, pick, n: Math.max(1, pick.length), priority: $('#priority').value, tissueDisp: $('#tdisp').value });
     if (typeChanged) {
       wiz.foIhcMode = '';
       if (wiz.ihcSource && ihcUntouched()) fillFromEstimate(wiz.ihcSource, newType);
@@ -495,8 +499,8 @@ function wireAnimalList(app, box, meta, readForm) {
 // For an IHC, RNAscope or multiplex request this is where the antibodies are chosen. For a necropsy or histology
 // request it adds stains on the blocks the request makes (an "add-on", so no extra trimming or embedding is estimated).
 function blankIhc(type) {
-  const molec = type === 'MOLEC';
-  return { tissue: '', sampleType: molec ? 'FIXED' : 'BLOCK', addOn: !molec, he: { on: molec, perBlock: 1 }, unstained: { on: false, perBlock: 1 },
+  const molec = isIhcType(type);
+  return { tissue: '', sampleType: molec ? TYPES[type].sample || 'BLOCK' : 'BLOCK', addOn: !molec, he: { on: molec, perBlock: 1 }, unstained: { on: false, perBlock: 1 },
     scan: { x20: false, x40: false }, stains: [], notes: '', reagentAtCost: true };
 }
 const ihcChosen = (ihc) => ihc.stains.length > 0 || (ihc.addOn ? false : ihc.he.on) || ihc.unstained.on;
@@ -529,15 +533,15 @@ async function stepIhc(app, box, meta) {
   const existing = onExistingBlocks();
   // Set once each time a follow-on moves between the two (choices made on this step are then kept): existing blocks with
   // no H&E unless asked for (they have one), or an add-on on the blocks it makes.
-  const mode = !wiz.followOf ? '' : existing ? 'existing' : wiz.type === 'MOLEC' ? 'molec' : 'addon';
+  const mode = !wiz.followOf ? '' : existing ? 'existing' : isIhcType(wiz.type) ? 'molec' : 'addon';
   if (mode && wiz.foIhcMode !== mode) {
     if (mode === 'existing') { ihc.addOn = false; if (ihc.sampleType === 'FIXED') ihc.sampleType = 'BLOCK'; if (!wiz.ihcSource) ihc.he = { on: false, perBlock: ihc.he.perBlock || 1 }; }
     if (mode === 'addon') { ihc.addOn = true; ihc.sampleType = 'BLOCK'; }
     wiz.foIhcMode = mode;
   }
-  const molec = wiz.type === 'MOLEC' || existing;
-  const species = { MOUSE: 'Mouse', RAT: 'Rat', HUMAN: 'Human', PDX: 'PDX', ORGANOID: 'Organoid' }[wiz.species] || 'Other';
-  const fixative = { '10%NBF': '10% NBF', '4%PFA': '4% PFA', FRESH: 'Fresh frozen (OCT)' }[wiz.fixative] || 'Other';
+  const molec = isIhcType(wiz.type) || existing;
+  const species = { MOUSE: 'Mouse', RAT: 'Rat', HUMAN: 'Human', PDX: 'PDX', ORGANOID: 'Organoid', DOG: 'Canine', MUSXDOG: 'Canine' }[wiz.species] || 'Other';
+  const fixative = meta.requestFixatives.find(([c]) => c === wiz.fixative)?.[2] || 'Other';
   let pending = [];
   box.innerHTML = `
     <p class="muted">${existing ? `Stains on the blocks the ${wiz.n} MHL numbers of ${esc(wiz.followOf.base.number)} already have (chosen on the previous step); the first slide from each block is estimated as a new section.`
@@ -710,7 +714,7 @@ async function stepEstimate(app, box, meta) {
     // it): only that order's lines are replaced; the others stay as the estimate priced them.
     const covered = fromEstimate ? orderChoices(phase ? phase.name : '') : [];
     const src = covered.find((c) => sameChoice(c, wiz.ihcSource)) || null;
-    const start = requestStartLines({ base, estimateIhc: src ? src.lines : [], stainLines: ihcLines, fromEstimate, ihcRequest: wiz.type === 'MOLEC' });
+    const start = requestStartLines({ base, estimateIhc: src ? src.lines : [], stainLines: ihcLines, fromEstimate, ihcRequest: isIhcType(wiz.type) });
     wiz.replacedIhc = start.replacedIhc;
     wiz.replacedLike = start.replacedLike;
     wiz.keptOrders = covered.filter((c) => !sameChoice(c, src) && c.lines.length);

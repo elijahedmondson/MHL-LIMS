@@ -7,7 +7,7 @@ Convert the MHL billing worksheet (e.g. "MHL CY2027 Billing.xlsx") into:
 
 Usage:
   python convert_price_list.py "MHL CY2027 Billing.xlsx" --name CY2027 \
-      --effective-from 2027-01-01 --out-json ../../src/SeedData/price-list-CY2027.json \
+      --effective-from 2026-08-31 --out-json ../../src/SeedData/price-list-CY2027.json \
       --out-sql ../../db/110_seed_price_list_CY2027.sql --out-report ../../docs/price-list-review-CY2027.md
 
 Requires: openpyxl  (pip install openpyxl)
@@ -192,7 +192,7 @@ def write_sql(pl, path):
     for c in pl["items"]:
         for i, s in enumerate(c["sections"]):
             L.append(f"INSERT INTO billing.ChargeCodeSection (ChargeCode, SectionCode, SortOrder) VALUES ({q(c['code'])}, {q(s)}, {c['worksheetRows'][i]});")
-    L.append(f"\n-- 3. Price list header (DRAFT until approved). Confirm the effective date: {pl['effectiveFrom']}")
+    L.append(f"\n-- 3. Price list header (DRAFT until approved). Effective date: {pl['effectiveFrom']} (the start of the contract year)")
     L.append(f"DECLARE @PriceListId int = (SELECT PriceListId FROM billing.PriceList WHERE Name = {q(pl['name'])});")
     L.append("IF @PriceListId IS NULL BEGIN")
     L.append(f"    INSERT INTO billing.PriceList (Name, EffectiveFrom, Status, SourceFile) VALUES ({q(pl['name'])}, '{pl['effectiveFrom']}', N'DRAFT', {q(pl['source'])});")

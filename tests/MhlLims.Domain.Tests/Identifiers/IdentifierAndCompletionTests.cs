@@ -70,6 +70,20 @@ public class PhlNumberTests
     }
 
     [Fact]
+    public void Numbers_take_the_contract_year_which_starts_on_31_August()
+    {
+        Assert.Equal(2026, ContractYear.Of(new DateOnly(2026, 8, 30)));
+        Assert.Equal(2027, ContractYear.Of(new DateOnly(2026, 8, 31)));
+        Assert.Equal(2024, ContractYear.Of(new DateOnly(2024, 9, 27)));   // PHL.exe's dates: CY2024 ran to 27 September
+        Assert.Equal(2025, ContractYear.Of(new DateOnly(2024, 9, 28)));
+        Assert.Equal(2028, ContractYear.Of(new DateOnly(2027, 8, 31)));   // after the table, by the 31 August rule
+        Assert.Equal("260007", RequestNumberGenerator.Format("HP", new DateOnly(2026, 8, 30), 7));
+        Assert.Equal("270007", RequestNumberGenerator.Format("HP", new DateOnly(2026, 12, 15), 7));
+        Assert.Equal("27000001", PhlNumberGenerator.Format(1, 1, PhlNumberFormat.YearPrefixed, new DateOnly(2026, 9, 1))[0].Value);
+        Assert.Equal(27, RequestNumberGenerator.CounterPeriod(new DateOnly(2026, 9, 1)));
+    }
+
+    [Fact]
     public void Follow_on_requests_take_the_next_letter_after_the_highest_used()
     {
         Assert.Equal('A', RequestNumberGenerator.NextFollowOnLetter(Array.Empty<char>()));

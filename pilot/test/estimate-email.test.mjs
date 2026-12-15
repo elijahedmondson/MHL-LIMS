@@ -55,7 +55,7 @@ test('the email form suggests the investigator, a subject and message, and says 
   assert.deepEqual([f.problem, f.kinds, f.to], ['', ['send', 'review'], ['ingrid.halvorsen@example.org']]);
   assert.equal(f.defaults.send.subject, 'MHL cost estimate EST26-0005: Anti-PD-1 efficacy study in MC38 tumors');
   assert.match(f.defaults.send.message, /^Dear Ingrid Halvorsen,/);
-  assert.match(f.defaults.send.message, /comes to \$14,885\.68, plus \$2,209\.92 for optional work.*valid until 8 Feb 2027/s);
+  assert.match(f.defaults.send.message, /comes to \$13,168\.08, plus \$2,209\.92 for optional work.*valid until 8 Feb 2027/s);
   assert.match(f.defaults.review.subject, /^Draft for review: /);
   assert.match(f.defaults.review.message, /has not been sent to the investigator/);
   assert.match(f.signOff, /^Best regards,\nTT\nMolecular Histopathology Laboratory/);
@@ -186,7 +186,7 @@ test('the mailto: link carries the whole estimate when it fits, a summary when i
   const big = t.call('POST', `/api/estimates/${h.id}/email`, { to: 'ingrid.halvorsen@example.org', subject: 'Estimate', message: 'Dear Ingrid,', markSent: true, method: 'mailto' });
   assert.equal(big.mailtoShort, true);
   const body = decodeURIComponent(big.mailto.split('&body=')[1]);
-  assert.match(body, /Pilot \(8 mice\): \$2,016\.24\r\n  Main study \(32 mice\): \$12,869\.44\r\n  Total: \$14,885\.68/);
+  assert.match(body, /Pilot \(8 mice\): \$1,672\.72\r\n  Main study \(32 mice\): \$11,495\.36\r\n  Total: \$13,168\.08/);
   assert.match(body, /itemized estimate is in the attached PDF/);
   assert.match(t.fails('POST', `/api/estimates/${h.id}/email`, { to: 'ingrid.halvorsen@example.org', subject: 'Estimate', message: 'x '.repeat(1500), method: 'mailto' }), /too long for an email link/);
   const copied = t.call('POST', `/api/estimates/${c.id}/email`, { to: 'ruth.castellanos@example.org', subject: 'Estimate', message: 'Hello', method: 'copy' });
