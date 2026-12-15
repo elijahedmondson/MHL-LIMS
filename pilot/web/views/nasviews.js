@@ -83,11 +83,11 @@ export async function renderNasBudgets(box, meta, reload) {
     shown.sort((a, b) => Number(a.n.closed) - Number(b.n.closed) || b.flags.filter((f) => f.level === 'warn').length - a.flags.filter((f) => f.level === 'warn').length || String(b.n.number).localeCompare(String(a.n.number)));
     list.innerHTML = shown.length ? `
       <div class="scroll-x"><table class="t">
-        <thead><tr><th>NAS#</th><th>Requester and project</th><th>NAS status</th><th class="n">Authorized</th><th class="n">In the LIMS</th><th class="n">Billed in NAS</th><th class="n">Left</th><th style="min-width:180px">Needs a look</th></tr></thead>
+        <thead><tr><th>NAS#</th><th>Investigator and project</th><th>NAS status</th><th class="n">Authorized</th><th class="n">In the LIMS</th><th class="n">Billed in NAS</th><th class="n">Left</th><th style="min-width:180px">Needs a look</th></tr></thead>
         <tbody>${shown.slice(0, 400).map(({ n, flags }) => `
           <tr${n.closed ? ' class="muted"' : ''}>
             <td><a class="idtxt" href="#/billing/nas/${n.id}">${esc(n.number)}</a>${n.closed ? '<br><span class="small muted">closed</span>' : ''}</td>
-            <td><strong>${who(n.requester)}</strong>${n.nasInfo?.supervisor && n.nasInfo.supervisor.toLowerCase() !== `${n.requester.last}, ${n.requester.first}`.toLowerCase() ? ` <span class="small muted">(${esc(n.nasInfo.supervisor)})</span>` : ''}
+            <td><strong>${who(n.requester)}</strong>${n.contact && `${n.contact.last}|${n.contact.first}`.toLowerCase() !== `${n.requester.last}|${n.requester.first}`.toLowerCase() ? ` <span class="small muted">(submitted by ${who(n.contact)})</span>` : ''}
               <div class="small">${esc(n.nasInfo?.projectName || n.description || '')}</div>
               ${n.usage.requests.length ? `<div class="small">${n.usage.requests.map((r) => `<a class="idtxt" href="#/request/${r.id}">${esc(r.number)}</a>`).join(', ')}</div>` : ''}</td>
             <td>${nasStatusBadge(n.nasStatus)}</td>
@@ -235,8 +235,9 @@ export async function renderNasPage(app, id) {
       <section class="panel">
         <h2>From NAS</h2>
         <dl class="dl">
-          <dt>Requester</dt><dd>${who(n.requester)}${n.requester.inst ? `<div class="small muted">${esc(n.requester.inst)}</div>` : ''}</dd>
-          ${dd('Supervisor', esc(info.supervisor))}
+          <dt>Investigator</dt><dd>${who(n.requester)}${n.requester.inst ? `<div class="small muted">${esc(n.requester.inst)}</div>` : ''}<div class="small muted">${n.source === 'NAS' ? 'NAS\'s Supervisor (the PI)' : ''}</div></dd>
+          ${n.contact ? `<dt>Contact</dt><dd>${who(n.contact)} <span class="small muted">submitted it in NAS</span></dd>` : ''}
+          ${dd('Supervisor in NAS', esc(info.supervisor))}
           ${dd('Study or project', esc(info.projectName || n.description))}
           <dt>Project number</dt><dd>${esc(n.project || 'None')}${info.account && info.account !== n.project ? `<div class="small muted">Financial account in NAS: ${esc(info.account)}</div>` : ''}</dd>
           ${dd('Annual FY budget', info.fyBudget != null ? money(info.fyBudget) : '')}

@@ -25,7 +25,7 @@ function resultsTable(rows, { assign = false } = {}) {
 
 export async function renderBloodwork(app, tab = 'review') {
   const [home, meta] = await Promise.all([api('GET', '/api/bloodwork'), getMeta()]);
-  const tabs = [['review', `To review (${home.toReview.length + home.unmatched.length})`], ['import', 'Import results'], ['captures', `Analyzer captures${home.captures.notRead ? ` (${home.captures.notRead} not read)` : ''}`],
+  const tabs = [['review', `To review (${home.toReview.length + home.unmatched.length})`], ['waiting', `Waiting (${home.waiting.length})`], ['import', 'Import results'], ['captures', `Analyzer captures${home.captures.notRead ? ` (${home.captures.notRead} not read)` : ''}`],
     ['cytology', `Cytology (${home.cytology.length})`], ['ranges', 'Reference ranges'], ['recent', 'Released']];
   app.innerHTML = `
     <h1>Bloodwork</h1>
@@ -37,6 +37,7 @@ export async function renderBloodwork(app, tab = 'review') {
   if (tab === 'import') importTab(box, home);
   else if (tab === 'captures') capturesTab(box, (await api('GET', '/api/bloodwork/captures')).captures);
   else if (tab === 'cytology') cytologyTab(box, home, meta);
+  else if (tab === 'waiting') waitingTab(box, home, () => renderBloodwork(app, 'waiting'));
   else if (tab === 'ranges') await rangesTab(box, meta);
   else if (tab === 'recent') {
     box.innerHTML = `<h2>Released and rejected</h2>${resultsTable(home.recent)}
@@ -52,6 +53,24 @@ export async function renderBloodwork(app, tab = 'review') {
       ${resultsTable(home.unmatched, { assign: true })}`;
   }
   $$('tr.click', box).forEach((tr) => tr.addEventListener('click', (e) => { if (!e.target.closest('a,button')) location.hash = tr.dataset.href; }));
+}
+
+// ---------- waiting ----------
+// Bloodwork and cytology the necropsy protocol says were collected, with nothing received yet (open question 87).
+function waitingTab(box, home, reload) {
+  box.innerHTML = `
+    <h2>Waiting for results</h2>
+    <p class="small muted" style="max-width:860px">Animals whose necropsy protocol ticks CBC, plasma chemistry or cytology, with no result (or cytology record) for them yet. Each line goes when its result is matched to the MHL number. If a sample is not coming (not enough blood, clotted), say so and it leaves the list. A tail snip is only a reminder on the necropsy page.</p>
+    ${home.waiting.length ? `<table class="t"><thead><tr><th>MHL#</th><th>Animal</th><th>Request</th><th>Necropsy</th><th>Waiting for</th></tr></thead><tbody>
+      ${home.waiting.map((w) => `<tr><td class="code">${esc(w.phl)}</td><td>${esc(w.label)}</td><td><a class="idtxt" href="#/request/${w.requestId}">${esc(w.requestNumber)}</a></td>
+        <td>${fmtDate(w.necropsyDate)}${w.necropsyStatus === 'DRAFT' ? ' <span class="small muted">(draft)</span>' : ''}</td>
+        <td>${w.waitingFor.map((x) => `<span class="badge warn">${esc(x.label)}</span> <button class="btn small quiet" type="button" data-nx="${w.subjectId}" data-k="${x.key}" data-l="${esc(x.label)}" data-p="${esc(w.phl)}">Not coming</button>`).join(' ')}</td></tr>`).join('')}</tbody></table>`
+      : '<p class="empty">Nothing is waiting.</p>'}`;
+  $$('[data-nx]', box).forEach((b) => b.addEventListener('click', () => {
+    const reason = window.prompt(`${b.dataset.p}: why is the ${b.dataset.l.toLowerCase()} not coming?`, 'Not enough blood');
+    if (!reason) return;
+    act(b, async () => { await api('POST', '/api/bloodwork/not-expected', { subjectId: Number(b.dataset.nx), key: b.dataset.k, reason }); await reload(); }, `${b.dataset.l} for ${b.dataset.p} taken off the list`);
+  }));
 }
 
 // ---------- import ----------

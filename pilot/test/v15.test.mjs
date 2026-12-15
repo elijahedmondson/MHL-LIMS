@@ -169,7 +169,8 @@ test('importing the sample updates the seed\'s NAS requests, adds the authorized
   assert.deepEqual([t.nas('CS900474').billed, t.nas('CS900474').billedOn, t.nas('CS900474').nasInfo.projectName], [1200, TODAY, 'RNAscope on glioma blocks (first 6 blocks done before the LIMS)']);
   const added = t.nas('CS900502');
   assert.deepEqual([added.requester.last, added.requester.first, added.authorized, added.project, added.type, added.n, added.source, added.closed],
-    ['Oyelaran', 'Quinn', 1850, '600.616.15.01.024.001.0099.001', '', null, 'NAS', false]);
+    ['Brandt', 'Helena', 1850, '600.616.15.01.024.001.0099.001', '', null, 'NAS', false]);   // the Supervisor is the investigator (question 93)
+  assert.deepEqual([added.contact.last, added.contact.first], ['Oyelaran', 'Quinn'], 'the requester is the contact');
   assert.equal(added.nasInfo.supervisor, 'Brandt, Helena');
   assert.ok(!t.nas('CS900504'));   // not authorized yet
   assert.equal(t.nas('CS900477').inOpenWork, undefined);   // never in an export: not marked
@@ -252,7 +253,7 @@ test('a request can be made from a NAS request added by an import (New request s
   const nas = t.nas('CS900502');
   const id = t.call('POST', '/api/requests', { nasId: nas.id, type: 'MCRT-STAIN', n: 2, species: 'OTHER', lines: [{ section: 'MICROTOMY', code: 'HP004001', units: 2 }] }).id;
   const r = t.state.requests.find((x) => x.id === id);
-  assert.deepEqual([r.nasId, r.pi.last, r.project], [nas.id, 'Oyelaran', '600.616.15.01.024.001.0099.001']);
+  assert.deepEqual([r.nasId, r.pi.last, r.project], [nas.id, 'Brandt', '600.616.15.01.024.001.0099.001']);
   // Its project is NCI-F's dotted form, which the billing file's center number is not cut for: the preview says so.
   const c = t.call('POST', `/api/requests/${id}/charges`, { section: 'MICROTOMY', code: 'HP004001', units: 1, date: TODAY }).charge;
   t.call('POST', `/api/charges/${c.id}/approve`, {});

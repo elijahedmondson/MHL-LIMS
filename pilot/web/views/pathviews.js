@@ -104,7 +104,7 @@ function draw(app, meta, pl) {
       <button class="btn small quiet" type="button" id="next" ${d.nextId ? '' : 'disabled'}>Next case</button>
     </div>
     <div class="row small" style="margin:2px 0 4px">${d.groupsEditable && d.groups.length ? '<label for="grp" class="muted">Group</label>' : '<span class="muted">Group</span>'}
-      ${d.groupsEditable ? `${d.groups.length ? `<select id="grp" class="inp" style="width:auto" ${signed ? 'disabled title="The report is signed out; change the group on the groups page"' : ''}>${options(d.groups.map((g) => [g.code, `${g.code}${g.name ? `, ${g.name}` : ''}${g.sex === 'F' || g.sex === 'M' ? ` (${g.sex})` : ''}`]), s.groupCode, { blank: 'None' })}</select>` : '<span class="muted">No groups yet.</span>'}
+      ${d.groupsEditable ? `${d.groups.length ? `<select id="grp" class="inp" style="width:auto" ${signed && s.groupCode ? 'disabled title="The report is signed out; amend it to change the group"' : ''}>${options(d.groups.map((g) => [g.code, `${g.code}${g.name ? `, ${g.name}` : ''}${g.sex === 'F' || g.sex === 'M' ? ` (${g.sex})` : ''}`]), s.groupCode, { blank: 'None' })}</select>` : '<span class="muted">No groups yet.</span>'}
         <a href="#/pathology/groups/${d.request.id}">${d.groups.length ? 'Edit groups' : 'Add groups'}</a>`
         : `<span id="grp">${s.groupCode ? esc(`${s.groupCode}${group?.name ? `, ${group.name}` : ''}`) : '<span class="muted">None</span>'}</span> <a href="#/study/${d.study.id}">Study groups (${esc(d.study.zap)})</a>`}
     </div>
@@ -334,7 +334,8 @@ export async function renderPathGroups(app, requestId) {
     if (g && (g.sex === 'F' || g.sex === 'M') && !a.sexNow) { a.sexNow = g.sex; a.autoSex = true; }
   };
   const nextCode = () => { let k = 1; while (groups.some((g) => g.code.trim().toUpperCase() === `G${k}`)) k++; return `G${k}`; };
-  const changedSigned = () => animals.filter((a) => a.signed && ((groups[a.gi]?.code || '') !== a.groupCode || (a.sexNow || '') !== (a.sex || '')));
+  // Filling in a group or sex the report did not state is allowed; replacing or clearing one needs an amendment (question 65).
+  const changedSigned = () => animals.filter((a) => a.signed && ((a.groupCode && (groups[a.gi]?.code || '').toUpperCase() !== a.groupCode.toUpperCase()) || (a.sex && (a.sexNow || '') !== a.sex)));
 
   const groupRows = () => groups.map((g, i) => `<tr>
       <td><input class="inp" data-g="${i}" data-f="code" value="${esc(g.code)}" maxlength="20" style="width:80px" aria-label="Code of group ${i + 1}" placeholder="G${i + 1}"></td>
@@ -395,7 +396,8 @@ export async function renderPathGroups(app, requestId) {
       const blank = groups.findIndex((g, i) => !g.code.trim() && animals.some((a) => a.gi === i));
       if (blank >= 0) { toast(`Group ${blank + 1} has animals but no code. Give it a code, or move its animals first.`, 'error'); $(`[data-g="${blank}"][data-f="code"]`, app)?.focus(); return; }
       const signed = changedSigned();
-      if (signed.length && !window.confirm(`${signed.map((a) => a.phl).join(', ')} ${signed.length === 1 ? 'has a' : 'have'} signed-out pathology report${signed.length === 1 ? '' : 's'}. The report${signed.length === 1 ? '' : 's'} will show the new group or sex. Save anyway?`)) return;
+      // A signed-out report states the group and sex, so changing them needs an amendment first (open question 65).
+      if (signed.length) { toast(`${signed.map((a) => a.phl).join(', ')} ${signed.length === 1 ? 'has a' : 'have'} signed-out pathology report${signed.length === 1 ? '' : 's'}. Amend ${signed.length === 1 ? 'it' : 'them'} first ("Amend report" on the case), then change the group or sex.`, 'error'); return; }
       act(e.currentTarget, async () => {
         const res = await api('PUT', `/api/requests/${r.id}/groups`, {
           groups: groups.map((g) => ({ code: g.code.trim(), name: g.name, sex: g.sex, genotype: g.genotype || '', treatment: g.treatment })),

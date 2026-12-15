@@ -21,6 +21,7 @@ const seeded = seedState({ priceList, ihcCatalog, today: TODAY });
 
 function fresh(state = structuredClone(seeded), clock = { day: TODAY }) {
   state.settings.initials = 'FE';
+  state.settings.role = 'LAB_MANAGER';   // staff productivity is for the lab manager (question 113)
   const core = createCore({ state, priceList, ihcCatalog, clock: { today: () => clock.day, now: () => `${clock.day}T10:00:00` } });
   const call = (method, p, body = null, query = {}) => { const r = core.handle(method, p, query, body); if (r.status !== 200) throw new Error(`${method} ${p}: ${r.json?.error}`); return r.file || r.json; };
   const fails = (method, p, body = null, query = {}) => { const r = core.handle(method, p, query, body); assert.notEqual(r.status, 200, `${method} ${p} should fail`); return r.json.error; };
@@ -142,13 +143,13 @@ test('a slide image import moving an MHL number on to Scan charges the area it l
   for (const to of ['TRIMM', 'EMBED', 'MICRO', 'STAIN']) moveAll(t, id, to, [a]);   // by hand: trim/embed and microtomy charged
   const file = (phl) => ({ fileName: `${phl}-S01.svs`, path: `S:\\Scans\\${phl}-S01.svs`, format: 'SVS', model: 'GT450', modelStated: true, sizeBytes: 2_400_000_000, scannedOn: TODAY, scannedAt: '10:00',
     mag: 40, mpp: 0.263, width: 98304, height: 61440, serial: 'SS45001', barcode: `${phl}-S01`, internalName: `${phl}-S01`, hasLabel: true, hasMacro: true });
-  t.call('POST', '/api/wsi/import', { source: 'folder', label: 'GT 450 test', files: [file(a.phl), file(b.phl)] });
-  assert.equal(a.area, 'IMAGE'); assert.equal(b.area, 'IMAGE');
+  const imp = t.call('POST', '/api/wsi/import', { source: 'folder', label: 'GT 450 test', files: [file(a.phl), file(b.phl)] });
+  // b is still Accessioned, before Stain: the image does not move it (question 111), and says so.
+  assert.equal(a.area, 'IMAGE'); assert.equal(b.area, 'ENTRY');
+  assert.match(imp.notMoved[0], new RegExp(`${b.phl} is in Accessioned, before Stain, so the image did not move it to Scan`));
   const stain = work(t, id).find((c) => c.subjectId === a.id && c.workSection === 'STAIN');
   assert.deepEqual([stain.code, stain.workVia], ['HP005003', 'image'], 'its slides were stained');
   assert.equal(work(t, id).filter((c) => c.subjectId === b.id).length, 0, 'b jumped from Accessioned: nothing charged by the image');
-  const note = t.state.audit.filter((x) => x.action === 'WORK_CHARGED' && x.entityId === id).at(-1).detail;
-  assert.match(note, new RegExp(`${b.phl} was moved on to Scan from Accessioned by a slide image, so the areas it skipped \\(Trim / embed, Microtomy, Staining / molecular\\) were not charged`));
   assert.equal(t.state.events.filter((e) => e.subjectId === a.id).at(-1).via, 'image');
   // Removing or reassigning an image changes no charges (the stain charge is for work done on a, whose slides exist).
   const img = t.state.wsi.images.find((x) => x.subjectId === a.id);

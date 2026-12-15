@@ -161,8 +161,15 @@ function overviewTab(box, d, meta, reload) {
         <div class="row" style="margin-bottom:8px">
           <label class="small muted" for="to">Move selected to</label>
           <select id="to" class="inp" style="width:auto">${options(d.track.map((a) => [a.code, a.name]), '')}</select>
+          <label class="small muted" for="doneby">done by</label>
+          <input id="doneby" class="inp" style="width:5em" maxlength="4" list="assignstaff" value="${esc(meta.settings.initials || '')}" aria-label="Who did the work (initials)" title="Who did the work: credited in staff productivity">
           <button class="btn small" type="button" id="move">Move</button>
           <span class="small muted" id="selcount">0 selected</span>
+        </div>
+        <div class="row small" id="recutrow" style="margin:-2px 0 8px" hidden>
+          <label><input type="checkbox" id="recut"> Investigator's recut</label>
+          <label class="muted" for="recutn">extra slides each</label><input id="recutn" class="inp" type="number" min="1" max="50" value="1" style="width:4.5em" disabled>
+          <span class="muted">charged as HP004002 when they move on from Microtomy again; a recut for the lab's own reasons is not charged.</span>
         </div>
         ${r.status === 'Open' && r.chargeType === 'C' && r.areas.some((a) => ['TRIMM', 'EMBED', 'MICRO', 'STAIN'].includes(a)) ? '<p class="small muted" style="margin:0 0 8px">Moving MHL numbers on from Trim, Embed, Microtomy or Stain charges that work, once per MHL number: its share of the estimate\'s lines for the section.</p>' : ''}
         <table class="t" id="subjects">
@@ -184,10 +191,15 @@ function overviewTab(box, d, meta, reload) {
   const count = () => { $('#selcount').textContent = `${sel().length} selected`; };
   $$('.sel', box).forEach((c) => c.addEventListener('change', count));
   $('#all').addEventListener('change', (e) => { $$('.sel', box).forEach((c) => { c.checked = e.target.checked; }); count(); });
+  // An investigator's recut is charged, so it is offered only on an open, charged request.
+  const recutShown = () => { $('#recutrow').hidden = $('#to').value !== 'MICRO' || r.status !== 'Open' || r.chargeType !== 'C'; };
+  $('#to').addEventListener('change', recutShown); recutShown();
+  $('#recut').addEventListener('change', (e) => { $('#recutn').disabled = !e.target.checked; });
   $('#move').addEventListener('click', (e) => {
     const to = $('#to').value;
+    const recut = to === 'MICRO' && $('#recut').checked ? { slides: Number($('#recutn').value) } : null;
     act(e.currentTarget, async () => {
-      const res = await api('POST', `/api/requests/${r.id}/move`, { to, subjectIds: sel() });
+      const res = await api('POST', `/api/requests/${r.id}/move`, { to, subjectIds: sel(), doneBy: $('#doneby').value.trim().toUpperCase(), ...(recut ? { recut } : {}) });
       await reload();
       // Moving on from Trim, Embed, Microtomy or Stain charges that work (core/workcharges.mjs); say what was charged or skipped.
       for (const msg of res.work?.skipped || []) toast(msg, 'warn');

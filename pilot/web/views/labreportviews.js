@@ -69,7 +69,9 @@ const num = (n) => (n == null ? '' : Number(n).toLocaleString('en-US', { maximum
 
 // ---------- staff productivity ----------
 async function staff(box, params) {
-  const rep = await api('GET', `/api/reports/productivity?${periodQuery(params)}`);
+  let rep;
+  try { rep = await api('GET', `/api/reports/productivity?${periodQuery(params)}`); }
+  catch (e) { box.innerHTML = `<div class="note info" style="max-width:720px">${esc(e.message)} <a href="#/settings">Settings</a></div>`; return; }
   const acts = rep.used.map((k) => rep.activities.find((a) => a.key === k));
   const cell = (x, a) => (x?.count ? `${num(x.count)}${a.units && x.units ? `<br><span class="small muted">${num(x.units)} ${esc(x.unitLabel || a.units)}</span>` : ''}` : '<span class="muted">·</span>');
   const moved = ['TRIMM', 'EMBED', 'MICRO', 'STAIN', 'SPATL', 'IMAGE'].reduce((n, k) => n + (rep.totals[k]?.count || 0), 0);

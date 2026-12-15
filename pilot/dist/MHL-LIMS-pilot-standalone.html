@@ -6295,10 +6295,10 @@ function planNasImport(read, nasList, { today, budgetOf = null } = {}) {
     const warnings = rowWarnings(r, today);
     if (!nas) {
       if (r.kind === 'AUTHORIZED' && r.estimate > 0) {
-        plan.add.push({ id: r.id, key: r.key, line: r.line, row: r, requester: r.requester.last ? r.requester : r.supervisor, authorized: r.estimate, billed: r.billed, status: r.status,
+        plan.add.push({ id: r.id, key: r.key, line: r.line, row: r, requester: r.supervisor.last ? r.supervisor : r.requester, authorized: r.estimate, billed: r.billed, status: r.status,
           projectName: r.projectName, project: projectFrom(r.account), warnings });
       } else {
-        plan.waiting.push({ id: r.id, key: r.key, line: r.line, row: r, requester: r.requester.last ? r.requester : r.supervisor, status: r.status, kind: r.kind, estimate: r.estimate, projectName: r.projectName,
+        plan.waiting.push({ id: r.id, key: r.key, line: r.line, row: r, requester: r.supervisor.last ? r.supervisor : r.requester, status: r.status, kind: r.kind, estimate: r.estimate, projectName: r.projectName,
           why: r.kind === 'AUTHORIZED' ? 'NAS gives no estimate for it' : `its NAS status is ${STATUS_KIND_TEXT[r.kind]}` });
       }
       continue;
@@ -7622,7 +7622,10 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     if (!AREA_ORDER.includes(to)) fail(`Unknown work area ${to}.`);
     if (subject.area === to) return false;
     const from = subject.area;
-    state.events.push({ id: nextId(), subjectId: subject.id, requestId: subject.requestId, from, to, date: clock.today(), at: clock.now(), by: by(), note, ...(opts.via ? { via: opts.via } : {}) });
+    // Who did the work (open question 113): the person named on the move, else whoever recorded it.
+    const doneBy = opts.doneBy && opts.doneBy !== by() ? opts.doneBy : '';
+    state.events.push({ id: nextId(), subjectId: subject.id, requestId: subject.requestId, from, to, date: clock.today(), at: clock.now(), by: doneBy || by(), note,
+      ...(doneBy ? { recordedBy: by() } : {}), ...(opts.via ? { via: opts.via } : {}), ...(opts.recut ? { recut: true } : {}) });
     subject.area = to;
     subject.since = clock.today();
     chargeWork(subject, from, to, opts);
@@ -7634,6 +7637,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   // (the request page, a slide image imported for it, and so on). The rules are in core/workcharges.mjs. workLog keeps
   // what the moves of the current call charged or skipped, for its answer and one audit line per request.
   let workLog = [];
+  const RECUT_CODE = 'HP004002';   // an additional section from a block
   // The request's lines whose IHC block was left out on the worksheet (matched as the worksheet matches them).
   function ihcLeftOutIds(request) {
     const w = request.webRequestId ? state.ihcRequests.find((x) => x.id === request.webRequestId) : null;
@@ -7657,7 +7661,18 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const log = (x) => workLog.push({ requestId: request.id, subjectId: subject.id, phl: subject.phl, ...x });
     if (finished.length < all.length) log({ imageSkipped: all.filter((x) => x.skipped).map((x) => sectionLabel(x.section)), toName: areaLabel(to), fromName: areaLabel(from) });
     for (const { section, area, skipped } of finished) {
-      const mine = state.charges.filter((c) => c.requestId === request.id && c.subjectId === subject.id && c.workSection === section && c.sourceType !== 'ADJUSTMENT');
+      // An investigator's recut waiting to be charged: the extra slides as additional sections (HP004002), once.
+      if (section === 'MICROTOMY') {
+        for (const rc of (subject.recuts || []).filter((x) => !x.chargeId)) {
+          try {
+            const c = newCharge(request, { section, code: RECUT_CODE, date: clock.today(), units: rc.slides, subjectId: subject.id,
+              note: `Investigator's recut: ${rc.slides} extra slide${rc.slides === 1 ? '' : 's'}` }, 'EVENT', { workSection: section, workArea: area, recut: true, ...(opts.via ? { workVia: opts.via } : {}), ...(opts.doneBy ? { doneBy: opts.doneBy } : {}) });
+            rc.chargeId = c.id;
+            log({ section, area, code: c.code, units: c.units, amount: c.amount, chargeId: c.id });
+          } catch (e) { log({ section, area, code: RECUT_CODE, problem: e.message }); }
+        }
+      }
+      const mine = state.charges.filter((c) => c.requestId === request.id && c.subjectId === subject.id && c.workSection === section && c.sourceType !== 'ADJUSTMENT' && !c.recut);
       // Charged already, the first time it passed (a recut does not charge again).
       if (mine.some((c) => c.status !== 'VOID')) continue;
       // Its charge was voided: charged again only if it has come back to the section's areas since (moved on by mistake,
@@ -7666,7 +7681,8 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       if (mine.length) {
         const last = Math.max(...mine.map((c) => c.id));
         const upTo = Math.max(...WC.areasOfSection(section).map((a) => AREA_ORDER.indexOf(a)));
-        if (!state.events.some((e) => e.subjectId === subject.id && e.id > last && AREA_ORDER.indexOf(e.to) <= upTo)) continue;
+        // A recut sent back is not a return for the voided work (its extra slides are charged on their own).
+        if (!state.events.some((e) => e.subjectId === subject.id && e.id > last && AREA_ORDER.indexOf(e.to) <= upTo && !e.recut)) continue;
       }
       const live = state.charges.filter((c) => c.requestId === request.id && c.status !== 'VOID');
       const lines = WC.workLines({ section, estimateLines: request.estimateLines, plan: REQUEST_TYPES[request.type]?.plan || [], count: subjects.length, index, items: priceList.items,
@@ -7682,7 +7698,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
         try {
           const note = WC.workNote({ areaName: areaLabel(area), toName: areaLabel(to), skipped, line, count: subjects.length });
           const c = newCharge(request, { section, code: line.code, date: clock.today(), units: line.units, note, subjectId: subject.id }, 'EVENT',
-            { workSection: section, workArea: area, ...(opts.via ? { workVia: opts.via } : {}) });
+            { workSection: section, workArea: area, ...(opts.via ? { workVia: opts.via } : {}), ...(opts.doneBy ? { doneBy: opts.doneBy } : {}) });
           log({ section, area, code: c.code, units: c.units, amount: c.amount, chargeId: c.id });
         } catch (e) {
           log({ section, area, code: line.code, problem: e.message });
@@ -8032,6 +8048,10 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     return { file: importSummary(read, plan), plan, closable: [...closable(plan)], lastImport: (state.nasImports || []).at(-1) || null };
   }
 
+  const investigatorOfRow = (r) => (r.supervisor.last ? { last: text(r.supervisor.last, 100), first: text(r.supervisor.first, 100), inst: text(r.institute, 200) }
+    : { last: text(r.requester.last, 100) || '(not given)', first: text(r.requester.first, 100), inst: text(r.institute, 200) });
+  const contactOfRow = (r) => (r.requester.last ? { last: text(r.requester.last, 100), first: text(r.requester.first, 100) } : null);
+
   // Applies the export: every NAS request the LIMS has is brought up to date; the authorized ones it does not have are
   // added (all of them, or those listed in body.add); those listed in body.close are closed.
   function applyNasImport({ body }) {
@@ -8047,7 +8067,17 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const importId = nextId();
     const record = { id: importId, at: clock.now(), by: by(), fileName, sheetName: read.sheetName, rows: read.rows.length, updated: 0, unchanged: plan.unchanged.length,
       added: 0, waiting: plan.waiting.length, other: read.other.length, missing: plan.missing.length, closed: 0, problems: plan.problems.length };
+    // A NAS request from an earlier import that no request has used yet takes the supervisor as its investigator too.
+    const restamp = (nas, row) => {
+      if (nas.source !== 'NAS' || nas.estimateId || requestsOfNas(nas).length) return;
+      const inv = investigatorOfRow(row);
+      if (inv.last !== '(not given)' && (inv.last !== nas.requester.last || inv.first !== nas.requester.first)) {
+        audit('NAS_UPDATED', 'nas', nas.id, `NAS# ${nas.number}: investigator ${piName(nas.requester)} to ${piName(inv)} (NAS's Supervisor)`);
+        nas.requester = inv; nas.contact = contactOfRow(row);
+      }
+    };
     const stamp = (nas, row) => {
+      restamp(nas, row);
       const next = NASX.budgetFrom(row, nas);
       Object.assign(nas, { nasStatus: next.nasStatus, nasEstimate: next.nasEstimate, billed: next.billed, pendingEstimate: next.pendingEstimate, nasInfo: NASX.infoOf(row),
         syncedOn: today, importId, inOpenWork: true });
@@ -8069,9 +8099,10 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       const r = a.row;
       const nas = {
         id: nextId(), number: r.id,
-        // NAS's requester (the person who submitted it); a row with none takes its supervisor.
-        requester: r.requester.last ? { last: text(r.requester.last, 100), first: text(r.requester.first, 100), inst: text(r.institute, 200) }
-          : { last: text(r.supervisor.last, 100) || '(not given)', first: text(r.supervisor.first, 100), inst: text(r.institute, 200) },
+        // The investigator is NAS's Supervisor, the PI (open question 93); a row with none takes the requester. The
+        // requester (who submitted it) is kept as the contact.
+        requester: investigatorOfRow(r),
+        contact: contactOfRow(r),
         project: text(a.project, 30), authorized: round2(r.estimate), submitted: r.submitted || today, description: text(r.projectName, 1000),
         type: '', n: null, species: '', scope: null, requestId: null, closed: false, source: 'NAS', addedByImport: importId,
       };
@@ -8265,7 +8296,10 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     subjects.forEach((s, i) => { s.label = animals[i].label; });   // at intake the label is given when the MHL number is made
     for (const s of subjects) {
       if (keep.has(s.id)) Object.assign(s, keep.get(s.id));
-      else for (const k of absent) s[k] = was.get(s.id)[k];
+      else {
+        for (const k of absent) s[k] = was.get(s.id)[k];
+        if (signedOut(s)) for (const k of ['groupCode', 'sex']) if (rewrites(was.get(s.id)[k], s[k])) s[k] = was.get(s.id)[k];   // needs an amendment first
+      }
       syncCopies(s);
     }
     // An animal that kept its details keeps its ID, which must not be given to another MHL number (handle() rolls back).
@@ -8276,10 +8310,12 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       seen.set(k, s.phl);
     }
     const changed = subjects.length - kept.length;
+    const signedKept = subjects.filter((s, i) => !keep.has(s.id) && signedOut(s) && ((animals[i].groupCode && (s.groupCode || '').toUpperCase() !== animals[i].groupCode.toUpperCase()) || (animals[i].sex && s.sex !== animals[i].sex))).map((s) => s.phl);
     audit('ANIMAL_LIST_APPLIED', 'request', r.id, `${r.number}: animal list${body.animalFile ? ` ${text(body.animalFile, 200)}` : ''} applied to ${changed} MHL numbers${kept.length ? `; ${kept.length} kept their details (necropsy started: ${kept.map((s) => s.phl).join(', ')})` : ''}${started.length && !kept.length ? ` (including ${started.length} after necropsy started, ${ROLES[state.settings.role]})` : ''}`);
     commit();
     return { ok: true, changed, kept: kept.map((s) => s.phl),
-      warning: kept.length ? `Necropsy has started on ${kept.map((s) => s.phl).join(', ')}, so ${kept.length === 1 ? 'it keeps its' : 'they keep their'} details. Only the lab manager or a pathologist may change them.` : '' };
+      warning: [kept.length ? `Necropsy has started on ${kept.map((s) => s.phl).join(', ')}, so ${kept.length === 1 ? 'it keeps its' : 'they keep their'} details. Only the lab manager or a pathologist may change them.` : '',
+        signedKept.length ? `${signedKept.join(', ')} kept ${signedKept.length === 1 ? 'its' : 'their'} group and sex: a signed-out pathology report needs an amendment first.` : ''].filter(Boolean).join(' ') };
   }
 
   // ---------- request numbers ----------
@@ -8354,6 +8390,12 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   const ROLES = { STAFF: 'Staff', LAB_MANAGER: 'Lab manager', PATHOLOGIST: 'Pathologist' };
   const mayEditAfterNecropsy = () => ['LAB_MANAGER', 'PATHOLOGIST'].includes(state.settings.role);
   const necropsyStarted = (s) => !!state.necropsies[mat(s)];
+  // A signed-out pathology report states the animal's group and sex, so changing them needs an amendment first
+  // (open question 65): amending reopens the report, and the change shows in the amended version.
+  const signedOut = (s) => state.pathology[mat(s)]?.status === 'SIGNED';
+  // A recorded value replaced or cleared (filling in one the report did not state is not a change to what it says).
+  const rewrites = (was, next) => next !== undefined && !!was && String(next || '').toUpperCase() !== String(was).toUpperCase();
+  const amendFirstMsg = (phls) => `${phls.join(', ')}: ${phls.length === 1 ? 'its pathology report is' : 'their pathology reports are'} signed out, so a recorded group or sex can change only in an amendment. Use "Amend report" on the pathology case first, then change it.`;
   const ANIMAL_FIELDS = ['label', 'groupCode', 'sex', 'strain', 'genotype', 'dob', 'age', 'cage', 'necropsyDate', 'tissues', 'notes'];
   // After the animal's details change on its first line, its lines on follow-ons show the same.
   function syncCopies(origin) {
@@ -8488,9 +8530,29 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const ids = new Set((body.subjectIds || []).map(Number));
     const subjects = subjectsOf(r).filter((s) => ids.has(s.id));
     if (subjects.length === 0) fail('Select at least one MHL number.');
+    const doneBy = String(body.doneBy ?? '').trim().toUpperCase();
+    if (doneBy && !/^[A-Z]{2,4}$/.test(doneBy)) fail('Who did the work: their initials, two to four letters.');
+    // A recut the investigator asked for (open question 112): sent back to Microtomy with the number of extra slides,
+    // which are charged (HP004002) when it moves on from Microtomy again. A recut for the lab's own reasons is not.
+    const recut = body.recut ? Math.round(Number(body.recut.slides)) : 0;
+    if (body.recut) {
+      if (to !== 'MICRO') fail('An investigator\'s recut sends MHL numbers back to Microtomy.');
+      if (!(recut >= 1 && recut <= 50)) fail('Say how many extra slides the investigator asked for (1 to 50 a block).');
+      if (r.status !== 'Open') fail(`Request ${r.number} is ${r.status.toLowerCase()}; make a follow-on request for the investigator's recut, so it is charged.`);
+      if (r.chargeType !== 'C') fail(`Request ${r.number} is not charged (charge type ${r.chargeType}), so an investigator's recut on it would not be charged.`);
+      const out = ihcLeftOutIds(r);
+      const leftOut = subjects.filter((s) => out.has(s.id));
+      if (leftOut.length) fail(`${leftOut.map((s) => s.phl).join(', ')} ${leftOut.length === 1 ? 'is' : 'are'} left out on the IHC worksheet; put ${leftOut.length === 1 ? 'it' : 'them'} back first.`);
+      const notBack = subjects.filter((s) => !(AREA_ORDER.indexOf(s.area) > AREA_ORDER.indexOf('MICRO')));
+      if (notBack.length) fail(`${notBack.map((s) => s.phl).join(', ')} ${notBack.length === 1 ? 'has' : 'have'} not been past Microtomy, so ${notBack.length === 1 ? 'it is' : 'they are'} not a recut.`);
+    }
     let moved = 0;
-    for (const s of subjects) if (move(s, to, text(body.note, 200))) moved++;
-    if (moved) audit('SUBJECTS_MOVED', 'request', r.id, `${moved} to ${AREAS.find((a) => a.code === to)?.name || to}`);
+    for (const s of subjects) {
+      if (!move(s, to, text(body.note, 200) || (recut ? `Investigator's recut: ${recut} extra slide${recut === 1 ? '' : 's'}` : ''), { doneBy, recut: !!recut })) continue;
+      moved++;
+      if (recut) (s.recuts ||= []).push({ slides: recut, at: clock.now(), by: by(), chargeId: null });
+    }
+    if (moved) audit('SUBJECTS_MOVED', 'request', r.id, `${moved} to ${AREAS.find((a) => a.code === to)?.name || to}${recut ? ` for the investigator's recut (${recut} extra slides each)` : ''}${doneBy && doneBy !== by() ? `, work done by ${doneBy}` : ''}`);
     commit();
     // The charges the moves made for the work done (Trim, Embed, Microtomy, Stain): see chargeWork.
     return { moved, work: workSummary() };
@@ -8788,6 +8850,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const subj = originOf(row);
     const study = subj.studyId ? state.studies.find((s) => s.id === subj.studyId) : null;
     const detail = ['groupCode', 'sex', 'label', 'dob', 'necropsyDate', 'tissues'].some((k) => body[k] !== undefined);
+    if (signedOut(subj) && (rewrites(subj.groupCode, body.groupCode === undefined ? undefined : text(body.groupCode, 20)) || rewrites(subj.sex, body.sex))) fail(amendFirstMsg([subj.phl]));
     if (detail && necropsyStarted(subj) && !mayEditAfterNecropsy()) fail(`Necropsy has started on ${subj.phl}, so only the lab manager or a pathologist may change its details. (In the pilot, choose your role under Settings.)`);
     if (body.groupCode !== undefined) {
       const groups = study ? study.groups : groupsOfRequest(requestOf(subj));
@@ -8864,12 +8927,13 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       want.set(s.id, { groupCode: g.code, sex: undefined });
     }
     let changed = 0;
-    const locked = [];
+    const locked = []; const amendFirst = [];
     for (const s of subjects) {
       const w = want.get(s.id);
       if (!w) continue;
       const before = `${s.groupCode || ''}|${s.sex || ''}`;
       const isLocked = necropsyStarted(s) && !mayEditAfterNecropsy();
+      if (signedOut(s) && (rewrites(s.groupCode, w.groupCode ?? '') || rewrites(s.sex, w.sex))) { amendFirst.push(s.phl); continue; }
       if (isLocked && ((w.groupCode || '').toUpperCase() !== (s.groupCode || '').toUpperCase() || (w.sex !== undefined && (w.sex || '') !== (s.sex || '')))) { locked.push(s.phl); continue; }
       s.groupCode = w.groupCode;
       if (w.sex !== undefined) s.sex = w.sex;
@@ -8877,6 +8941,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       if (g && (g.sex === 'F' || g.sex === 'M') && !s.sex && !isLocked) s.sex = g.sex;   // a group of one sex fills in an animal's missing sex
       if (`${s.groupCode || ''}|${s.sex || ''}` !== before) changed++;
     }
+    if (amendFirst.length) fail(amendFirstMsg(amendFirst));
     if (locked.length) fail(`Necropsy has started on ${locked.join(', ')}, so only the lab manager or a pathologist may change ${locked.length === 1 ? 'its' : 'their'} group or sex. (In the pilot, choose your role under Settings.)`);
     const was = (r.groups || []).map((g) => g.code).join(', ');
     const now = groups.map((g) => g.code).join(', ');
@@ -11044,10 +11109,54 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       specimen: c.specimen, collectedOn: c.collectedOn, status: c.status, pathologist: c.pathologist, version: c.version, signedAt: c.signedAt };
   }
 
+  // What a necropsy's protocol says was collected and the lab has not received yet (open question 87): a CBC with no
+  // hematology result, plasma chemistry with no chemistry result, cytology with no cytology record, for the animal on
+  // any of its requests. A tail snip stays a reminder (there is no code for it). Staff can say one is not coming.
+  const WAITING_KINDS = { cbc: { label: 'CBC', kind: 'HEMATOLOGY' }, chemistry: { label: 'Plasma chemistry', kind: 'CHEMISTRY' }, cytology: { label: 'Cytology' } };
+  function waitingWork() {
+    const byId = new Map(state.subjects.map((s) => [s.id, s]));
+    const reqById = new Map(state.requests.map((r) => [r.id, r]));
+    const got = new Map();   // animal -> kinds received
+    const add = (id, k) => { const x = byId.get(id); if (!x) return; const m = x.originId || x.id; if (!got.has(m)) got.set(m, new Set()); got.get(m).add(k); };
+    // Only animals still being worked on: a line on an open request (its first request's or a follow-on's), so finished
+    // and migrated history does not fill the list.
+    const open = new Map();
+    for (const x of state.subjects) { const r = reqById.get(x.requestId); if (r?.status === 'Open') { const m = x.originId || x.id; if (!open.has(m)) open.set(m, { line: x, request: r }); } }
+    for (const r of BWS().results) if (r.subjectId && r.status !== 'REJECTED') add(r.subjectId, r.kind);
+    for (const c of BWS().cytology) add(c.subjectId, 'CYTOLOGY');
+    const out = [];
+    for (const n of Object.values(state.necropsies)) {
+      const subject = byId.get(n.subjectId);
+      const where = open.get(n.subjectId);
+      if (!subject || !where) continue;
+      const req = reqById.get(subject.requestId)?.status === 'Open' ? reqById.get(subject.requestId) : where.request;
+      const col = necropsyProtocolOf(n, subject).collections || {};
+      const have = got.get(n.subjectId) || new Set();
+      const want = Object.entries(WAITING_KINDS).filter(([k, w]) => col[k] && !n.notExpected?.[k] && !have.has(w.kind || 'CYTOLOGY')).map(([k, w]) => ({ key: k, label: w.label }));
+      if (!want.length) continue;
+      out.push({ subjectId: subject.id, phl: subject.phl, label: subject.label, requestId: req.id, requestNumber: req.number, necropsyDate: n.date, necropsyStatus: n.status, waitingFor: want });
+    }
+    return out.sort((a, b) => (a.necropsyDate || '').localeCompare(b.necropsyDate || '') || a.phl.localeCompare(b.phl));
+  }
+  function notExpected({ body }) {
+    const subject = getSubject(body.subjectId);
+    const n = state.necropsies[mat(subject)];
+    if (!n) fail(`${subject.phl} has no necropsy.`);
+    const key = text(body.key, 20);
+    if (!WAITING_KINDS[key]) fail('Choose CBC, plasma chemistry or cytology.');
+    const reason = text(body.reason, 200);
+    if (!reason) fail('Say why it is not coming (for example, "not enough blood").');
+    (n.notExpected ||= {})[key] = { reason, by: by(), at: clock.now() };
+    audit('BLOODWORK_NOT_EXPECTED', 'request', subject.requestId, `${subject.phl}: ${WAITING_KINDS[key].label} not expected. ${reason}`);
+    commit();
+    return { ok: true };
+  }
+
   function bloodworkHome() {
     const all = BWS().results;
     const sum = (rows) => rows.map(resultSummary);
     return {
+      waiting: waitingWork(),
       toReview: sum(all.filter((r) => r.status === 'TO_REVIEW')).sort((a, b) => (a.phl || '').localeCompare(b.phl || '') || a.kind.localeCompare(b.kind)),
       unmatched: (() => { const cands = nearCandidates(); return sum(all.filter((r) => r.status === 'UNMATCHED')).map((r) => ({ ...r, suggestion: BW.bestNearId(r.sampleId, cands) })); })(),
       recent: sum(all.filter((r) => r.status === 'RELEASED' || r.status === 'REJECTED').slice(-40).reverse()),
@@ -12184,7 +12293,8 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
         status: subject ? 'MATCHED' : 'UNMATCHED', removed: null, chargeId: null, link: '',
         history: [{ at: clock.now(), by: by(), action: `Imported from ${run.label}` }],
       };
-      if (subject) scannedEvent(subject, `Slide image imported: ${fileName}`);
+      const notMoved = subject ? scannedEvent(subject, `Slide image imported: ${fileName}`) : '';
+      if (notMoved) (out.notMoved ||= []).push(notMoved);
       WSI().images.push(x);
       out.imported++; if (subject) out.matched++; else out.unmatched++;
       out.results.push(imageSummary(x));
@@ -12224,9 +12334,17 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   // Work events drive tracking: an image of a slide means the slide was scanned. Moving on to Scan charges the area the
   // MHL number leaves (Stain, as a rule: its slides were stained) but not areas it skipped, since the image may have been
   // matched to the wrong MHL number, or to the wrong line of an animal on a follow-on; the audit says what was skipped.
+  // An image moves its MHL number on to Scan, charging only the area it leaves (question 111). From an area before Stain
+  // on a request that stains, it does not move it at all: the slide cannot have been stained yet, so the image is more
+  // likely matched to the wrong MHL number; it returns a warning instead, for staff to check.
   function scannedEvent(subject, why) {
     const req = requestOf(subject);
-    if (req.areas.includes('IMAGE') && AREA_ORDER.indexOf(subject.area) < AREA_ORDER.indexOf('IMAGE')) move(subject, 'IMAGE', why, { via: 'image', areaLeftOnly: true });
+    if (!req.areas.includes('IMAGE') || AREA_ORDER.indexOf(subject.area) >= AREA_ORDER.indexOf('IMAGE')) return '';
+    if (req.areas.includes('STAIN') && subject.area && AREA_ORDER.indexOf(subject.area) < AREA_ORDER.indexOf('STAIN')) {
+      return `${subject.phl} is in ${areaLabel(subject.area)}, before Stain, so the image did not move it to Scan. Check that the image is this MHL number's, then move it on by hand.`;
+    }
+    move(subject, 'IMAGE', why, { via: 'image', areaLeftOnly: true });
+    return '';
   }
 
   // Put an image on the right MHL number: one whose barcode could not be read, or one matched to the wrong slide. Block
@@ -12245,10 +12363,10 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     Object.assign(x, { subjectId: subject.id, status: 'MATCHED', block: text(id?.block || body.block || '', 6), slide: text(id?.slide || body.slide || '', 6),
       idFrom: 'hand', idText: text(body.phl, 120) });
     x.history.push({ at: clock.now(), by: by(), action: `Assigned to ${subject.phl}${x.block ? ` block ${x.block}` : ''}${x.slide ? ` slide ${x.slide}` : ''}${was && was !== subject.phl ? ` (was ${was})` : ''}` });
-    scannedEvent(subject, `Slide image assigned: ${x.fileName}`);
-    audit('WSI_ASSIGNED', 'request', subject.requestId, `${subject.phl}: ${x.fileName}${was && was !== subject.phl ? ` (was ${was})` : ''}`);
+    const notMoved = scannedEvent(subject, `Slide image assigned: ${x.fileName}`);
+    audit('WSI_ASSIGNED', 'request', subject.requestId, `${subject.phl}: ${x.fileName}${was && was !== subject.phl ? ` (was ${was})` : ''}${notMoved ? ' (not moved to Scan: before Stain)' : ''}`);
     commit();
-    return imageDetail({ params });
+    return { ...imageDetail({ params }), warning: notMoved };
   }
 
   function setImageScanner({ params, body }) {
@@ -12517,11 +12635,18 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const unitOf = (code) => priceList.items.find((i) => i.code === code)?.unit || '';
     const work = new Map();
     for (const c of state.charges) {
-      if (!c.workSection || c.status === 'VOID' || c.subjectId == null) continue;
+      if (!c.workSection || c.status === 'VOID' || c.subjectId == null || c.recut) continue;
       const k = `${c.subjectId}|${c.workSection}`;
       const w = work.get(k) || { units: 0, nouns: new Set() };
       w.units = round2(w.units + c.units); w.nouns.add(unitOf(c.code));
       work.set(k, w);
+    }
+    // An investigator's recut is credited to the move that made its charge: the subject's last move before the charge.
+    const recutOf = new Map();
+    for (const c of state.charges) {
+      if (!c.recut || c.status === 'VOID') continue;
+      const e = state.events.filter((x) => x.subjectId === c.subjectId && x.id < c.id).reduce((m, x) => (!m || x.id > m.id ? x : m), null);
+      if (e) recutOf.set(e.id, round2((recutOf.get(e.id) || 0) + c.units));
     }
     const passed = new Set();
     // Moves made by a sign-out, an amendment or a slide image import are not someone's work in the area they left (older
@@ -12538,6 +12663,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
         const w = WC.SECTION_OF_AREA[e.from] ? work.get(`${e.subjectId}|${WC.SECTION_OF_AREA[e.from]}`) : null;
         if (w) { units = w.units; unit = w.nouns.size === 1 ? [...w.nouns][0] : ''; }
       }
+      if (recutOf.has(e.id)) { const before = units; units = round2(units + recutOf.get(e.id)); const u = unitOf(RECUT_CODE); unit = before && unit !== u ? '' : u; }
       facts.push({ who: e.by, key: e.from, date: e.date, units, unit });
     }
     for (const x of state.wsi.images) { const h = x.history?.[0]; if (h) facts.push({ who: h.by, key: 'images', date: dayOf(h.at) }); }
@@ -12554,12 +12680,14 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       if (c.approvedBy && c.approvedAt) facts.push({ who: c.approvedBy, key: 'qc', date: dayOf(c.approvedAt) });
       // Work charged: the charges the person's own work made (necropsy approvals, sign-outs, releases, samples moved on),
       // not histology charged by a sign-out's or an image's move.
-      if (c.sourceType === 'EVENT' && !c.workVia) value.push({ who: c.enteredBy, date: c.date, amount: c.amount });
+      if (c.sourceType === 'EVENT' && !c.workVia) value.push({ who: c.doneBy || c.enteredBy, date: c.date, amount: c.amount });
     }
     return { facts, value };
   }
 
   function productivityReport({ query }) {
+    // Per-person figures are for the lab manager (open question 113); the pilot takes the role from Settings.
+    if (state.settings.role !== 'LAB_MANAGER') throw new HttpError(403, 'Staff productivity is shown only to the lab manager. (In the pilot, choose your role under Settings.)');
     const period = reportPeriod(query);
     const { facts, value } = productivityFacts();
     return { period: periodView(period), presets: period.presets, activities: LR.ACTIVITIES, ...LR.productivity(facts, value, period) };
@@ -12578,7 +12706,8 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const period = reportPeriod(query);
     const status = LR.INVESTIGATOR_STATUSES.some(([k]) => k === query.status) ? query.status : 'all';
     const counts = mhlCounts();
-    const requests = state.requests.map((r) => ({ id: r.id, number: r.number, type: REQUEST_TYPES[r.type]?.name || r.type, status: r.status, received: r.received, pi: r.pi,
+    // Work on no-charge requests (charge type N or L) is left out (open question 114).
+    const requests = state.requests.filter((r) => r.chargeType === 'C').map((r) => ({ id: r.id, number: r.number, type: REQUEST_TYPES[r.type]?.name || r.type, status: r.status, received: r.received, pi: r.pi,
       nasNumber: nasOf(r)?.number || '', mhl: counts.get(r.id) || 0 }));
     const out = LR.investigatorServices({ charges: state.charges, requests, items: priceList.items, sections: priceList.sections, period, status });
     return { period: periodView(period), presets: period.presets, status, statuses: LR.INVESTIGATOR_STATUSES, sectionNames: Object.fromEntries(priceList.sections.map((s) => [s.code, s.name])), ...out };
@@ -12747,6 +12876,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     ['POST', /^\/api\/protocols\/(necropsy|trim)\/(\d+)\/obsolete$/, setProtocolFlag('obsolete')],
     ['POST', /^\/api\/protocols\/(necropsy|trim)\/(\d+)\/restore$/, setProtocolFlag('restore')],
     ['GET', /^\/api\/bloodwork$/, bloodworkHome],
+    ['POST', /^\/api\/bloodwork\/not-expected$/, notExpected],
     ['POST', /^\/api\/bloodwork\/import$/, importBloodwork],
     ['GET', /^\/api\/bloodwork\/captures$/, listCaptures],
     ['GET', /^\/api\/bloodwork\/captures\/(\d+)$/, captureDetail],
@@ -13541,18 +13671,34 @@ __define('lookup', function () {
 const { $, $$, api, esc, money, fmtDate, getMeta, areaName, pageTop, kindBadge } = __require('ui');
 let timer = null;
 
-// Charged so far against the estimate sent to NAS: amounts, a small bar, and the NAS authorization.
-function billingCell(b) {
+// Two columns (open question 40): what the request has been charged against its estimate, split into released for
+// billing and not yet released; and what its NAS request has spent against the NAS authorization (every request it
+// funds, and NAS's own billing once imported).
+function estimateCell(b) {
   if (!b) return '';
   const pct = b.estimate ? Math.min(100, (b.charged / b.estimate) * 100) : 0;
-  const cls = b.state === 'OVER_AUTHORIZED' ? 'over-auth' : b.state === 'OVER_ESTIMATE' ? 'over' : '';
-  const label = `Charged ${money(b.charged)} of the ${money(b.estimate)} estimate${b.authorized != null ? `; ${money(b.authorized)} authorized by NAS` : '; no NAS request linked'}`;
+  const cls = b.state === 'OVER_ESTIMATE' || (b.estimate && b.charged > b.estimate) ? 'over' : '';
+  const pending = Math.round((b.charged - b.released) * 100) / 100;
+  const label = `Charged ${money(b.charged)} of the ${money(b.estimate)} estimate: ${money(b.released)} released, ${money(pending)} not released yet`;
   return `<div class="bill ${cls}" title="${esc(label)}">
     <div class="bill-amt"><b>${money(b.charged)}</b> <span class="muted">of ${money(b.estimate)}</span></div>
     <div class="bill-bar" role="img" aria-label="${esc(label)}"><span style="width:${pct}%"></span></div>
-    <div class="small muted">${b.state === 'OVER_AUTHORIZED' ? '<b class="hi">Over the NAS authorization</b>' : b.state === 'OVER_ESTIMATE' ? `<b class="warn-text">${Math.round(b.pctOfEstimate)}%: over the estimate</b>` : b.estimate ? `${Math.round(b.pctOfEstimate)}% of estimate` : 'No estimate'}<br>${b.authorized != null ? `${money(b.authorized)} authorized` : 'NAS not linked'}</div>
+    <div class="small muted">${money(b.released)} released · ${money(pending)} pending${b.estimate ? `<br>${cls ? `<b class="warn-text">${Math.round(b.pctOfEstimate)}%: over the estimate</b>` : `${Math.round(b.pctOfEstimate)}% of estimate`}` : '<br>No estimate'}</div>
   </div>`;
 }
+function authorizationCell(b) {
+  if (!b) return '';
+  if (b.authorized == null) return '<span class="small muted">No NAS request linked</span>';
+  const pct = b.authorized ? Math.min(100, (b.nasSpent / b.authorized) * 100) : 100;
+  const cls = b.state === 'OVER_AUTHORIZED' ? 'over-auth' : '';
+  const label = `NAS# ${b.nasNumber}: ${money(b.nasSpent)} spent of ${money(b.authorized)} authorized${b.nasRequests > 1 ? `, over its ${b.nasRequests} requests` : ''}`;
+  return `<div class="bill ${cls}" title="${esc(label)}">
+    <div class="bill-amt"><b>${money(b.nasSpent)}</b> <span class="muted">of ${money(b.authorized)}</span></div>
+    <div class="bill-bar" role="img" aria-label="${esc(label)}"><span style="width:${pct}%"></span></div>
+    <div class="small muted">${cls ? '<b class="hi">Over the NAS authorization</b>' : `NAS# ${esc(b.nasNumber)}`}${b.nasRequests > 1 ? `<br>${b.nasRequests} requests share it` : ''}</div>
+  </div>`;
+}
+const billingCell = (b) => (b ? `${estimateCell(b)}${b.authorized != null ? `<div style="margin-top:4px">${authorizationCell(b)}</div>` : ''}` : '');
 
 async function renderLookup(app, q) {
   const [meta, open] = await Promise.all([getMeta(), api('GET', '/api/requests?status=Open')]);
@@ -13576,9 +13722,9 @@ async function renderLookup(app, q) {
     <div id="results" aria-live="polite"></div>
     <section class="section" id="open">
       <h2>Open requests</h2>
-      ${open.requests.length ? `<p class="small muted">Charged so far counts every charge that is not void, released for billing or not. The estimate is the one sent back to NAS when the request was created.</p>
+      ${open.requests.length ? `<p class="small muted">Charged so far counts every charge that is not void; released charges have gone to finance, pending ones not yet. The estimate is the one sent back to NAS when the request was created. NAS authorization compares everything charged to the NAS request (all the requests it funds, or what NAS has billed, if more) with what NAS authorized.</p>
       <div class="scroll-x"><table class="t">
-        <thead><tr><th>Request</th><th>Investigator</th><th>Type</th><th>Due</th><th>Where the MHL numbers are</th><th>Charged so far vs NAS estimate</th><th class="n">Charges to review</th></tr></thead>
+        <thead><tr><th>Request</th><th>Investigator</th><th>Type</th><th>Due</th><th>Where the MHL numbers are</th><th>Charged vs estimate</th><th>NAS authorization</th><th class="n">Charges to review</th></tr></thead>
         <tbody>${open.requests.map((r) => `
           <tr class="click" data-href="#/request/${r.id}">
             <td><a class="idtxt" href="#/request/${r.id}">${esc(r.number)}</a>${r.restricted ? ' <span class="restricted">Restricted</span>' : ''}</td>
@@ -13586,7 +13732,7 @@ async function renderLookup(app, q) {
             <td>${esc(r.type)}${r.zap ? `<br><span class="muted small">${esc(r.zap)}</span>` : ''}</td>
             <td>${r.due < meta.today ? `<span class="overdue" title="Past the due date">${fmtDate(r.due)}</span>` : fmtDate(r.due)}</td>
             <td><div class="areas-mini">${Object.entries(r.areas).map(([a, n]) => `<span>${esc(areaName(meta, a))} ${n}</span>`).join('')}</div></td>
-            <td>${billingCell(r.billing)}</td>
+            <td>${estimateCell(r.billing)}</td><td>${authorizationCell(r.billing)}</td>
             <td class="n">${r.pending ? `<span class="badge warn">${r.pending}</span>` : ''}</td>
           </tr>`).join('')}</tbody></table></div>`
       : '<p class="empty">No open requests. Start one from an approved NAS request under New request.</p>'}
@@ -13787,8 +13933,15 @@ function overviewTab(box, d, meta, reload) {
         <div class="row" style="margin-bottom:8px">
           <label class="small muted" for="to">Move selected to</label>
           <select id="to" class="inp" style="width:auto">${options(d.track.map((a) => [a.code, a.name]), '')}</select>
+          <label class="small muted" for="doneby">done by</label>
+          <input id="doneby" class="inp" style="width:5em" maxlength="4" list="assignstaff" value="${esc(meta.settings.initials || '')}" aria-label="Who did the work (initials)" title="Who did the work: credited in staff productivity">
           <button class="btn small" type="button" id="move">Move</button>
           <span class="small muted" id="selcount">0 selected</span>
+        </div>
+        <div class="row small" id="recutrow" style="margin:-2px 0 8px" hidden>
+          <label><input type="checkbox" id="recut"> Investigator's recut</label>
+          <label class="muted" for="recutn">extra slides each</label><input id="recutn" class="inp" type="number" min="1" max="50" value="1" style="width:4.5em" disabled>
+          <span class="muted">charged as HP004002 when they move on from Microtomy again; a recut for the lab's own reasons is not charged.</span>
         </div>
         ${r.status === 'Open' && r.chargeType === 'C' && r.areas.some((a) => ['TRIMM', 'EMBED', 'MICRO', 'STAIN'].includes(a)) ? '<p class="small muted" style="margin:0 0 8px">Moving MHL numbers on from Trim, Embed, Microtomy or Stain charges that work, once per MHL number: its share of the estimate\'s lines for the section.</p>' : ''}
         <table class="t" id="subjects">
@@ -13810,10 +13963,15 @@ function overviewTab(box, d, meta, reload) {
   const count = () => { $('#selcount').textContent = `${sel().length} selected`; };
   $$('.sel', box).forEach((c) => c.addEventListener('change', count));
   $('#all').addEventListener('change', (e) => { $$('.sel', box).forEach((c) => { c.checked = e.target.checked; }); count(); });
+  // An investigator's recut is charged, so it is offered only on an open, charged request.
+  const recutShown = () => { $('#recutrow').hidden = $('#to').value !== 'MICRO' || r.status !== 'Open' || r.chargeType !== 'C'; };
+  $('#to').addEventListener('change', recutShown); recutShown();
+  $('#recut').addEventListener('change', (e) => { $('#recutn').disabled = !e.target.checked; });
   $('#move').addEventListener('click', (e) => {
     const to = $('#to').value;
+    const recut = to === 'MICRO' && $('#recut').checked ? { slides: Number($('#recutn').value) } : null;
     act(e.currentTarget, async () => {
-      const res = await api('POST', `/api/requests/${r.id}/move`, { to, subjectIds: sel() });
+      const res = await api('POST', `/api/requests/${r.id}/move`, { to, subjectIds: sel(), doneBy: $('#doneby').value.trim().toUpperCase(), ...(recut ? { recut } : {}) });
       await reload();
       // Moving on from Trim, Embed, Microtomy or Stain charges that work (core/workcharges.mjs); say what was charged or skipped.
       for (const msg of res.work?.skipped || []) toast(msg, 'warn');
@@ -14339,7 +14497,7 @@ async function stepNas(app, box, meta) {
   const card = (n) => `
       <div class="qitem${n.closed ? ' dim' : ''}" data-q="${esc(findText(n))}">
         <div><div class="nas"><a href="#/billing/nas/${n.id}" title="NAS budget">${esc(n.number)}</a></div><div class="muted small">${n.syncedOn ? 'Submitted' : 'Approved'} ${fmtDate(n.nasInfo?.submitted || n.submitted)}</div>${n.estimateId ? `<div class="small"><a href="#/estimates/${n.estimateId}">Estimate ${esc(n.estimateLabel)}</a></div>` : ''}</div>
-        <div><strong>${esc(n.requester.last)}${n.requester.first ? `, ${esc(n.requester.first)}` : ''}</strong>${following && otherPi(n) ? ` <span class="badge warn" title="Any NAS request may pay for a follow-on">Not ${esc(wiz.followOf.base.piName)}'s</span>` : ''}<div class="desc">${esc(n.description)}</div>${nasFacts(n, meta)}
+        <div><strong>${esc(n.requester.last)}${n.requester.first ? `, ${esc(n.requester.first)}` : ''}</strong>${following && otherPi(n) ? ` <span class="badge warn" title="Any NAS request may pay for a follow-on">Not ${esc(wiz.followOf.base.piName)}'s</span>` : ''}${n.contact && !samePerson(n.contact, n.requester) ? `<div class="small muted">Submitted by ${esc([n.contact.first, n.contact.last].filter(Boolean).join(' '))} (contact)</div>` : ''}<div class="desc">${esc(n.description)}</div>${nasFacts(n, meta)}
           ${used(n).length ? `<div class="small" style="margin-top:4px">${used(n).length === 1 ? 'Request' : `${used(n).length} requests`} made from it: ${used(n).map((r) => `<a class="idtxt" href="#/request/${r.id}">${esc(r.number)}</a>${r.estimatePhase ? ` <span class="muted">(${esc(r.estimatePhase)})</span>` : ''}`).join(', ')}
             <span class="muted">· ${money(n.usage.estimated)} estimated, ${money(n.usage.remaining)} left${n.usage.outside > 0 ? ' after NAS billing outside the LIMS' : ''}</span></div>` : ''}
           ${n.closed ? `<div class="small muted">Closed ${fmtDate(n.closedOn)} by ${esc(n.closedBy || '')}</div>` : ''}</div>
@@ -16704,7 +16862,7 @@ function draw(app, meta, pl) {
       <button class="btn small quiet" type="button" id="next" ${d.nextId ? '' : 'disabled'}>Next case</button>
     </div>
     <div class="row small" style="margin:2px 0 4px">${d.groupsEditable && d.groups.length ? '<label for="grp" class="muted">Group</label>' : '<span class="muted">Group</span>'}
-      ${d.groupsEditable ? `${d.groups.length ? `<select id="grp" class="inp" style="width:auto" ${signed ? 'disabled title="The report is signed out; change the group on the groups page"' : ''}>${options(d.groups.map((g) => [g.code, `${g.code}${g.name ? `, ${g.name}` : ''}${g.sex === 'F' || g.sex === 'M' ? ` (${g.sex})` : ''}`]), s.groupCode, { blank: 'None' })}</select>` : '<span class="muted">No groups yet.</span>'}
+      ${d.groupsEditable ? `${d.groups.length ? `<select id="grp" class="inp" style="width:auto" ${signed && s.groupCode ? 'disabled title="The report is signed out; amend it to change the group"' : ''}>${options(d.groups.map((g) => [g.code, `${g.code}${g.name ? `, ${g.name}` : ''}${g.sex === 'F' || g.sex === 'M' ? ` (${g.sex})` : ''}`]), s.groupCode, { blank: 'None' })}</select>` : '<span class="muted">No groups yet.</span>'}
         <a href="#/pathology/groups/${d.request.id}">${d.groups.length ? 'Edit groups' : 'Add groups'}</a>`
         : `<span id="grp">${s.groupCode ? esc(`${s.groupCode}${group?.name ? `, ${group.name}` : ''}`) : '<span class="muted">None</span>'}</span> <a href="#/study/${d.study.id}">Study groups (${esc(d.study.zap)})</a>`}
     </div>
@@ -16934,7 +17092,8 @@ async function renderPathGroups(app, requestId) {
     if (g && (g.sex === 'F' || g.sex === 'M') && !a.sexNow) { a.sexNow = g.sex; a.autoSex = true; }
   };
   const nextCode = () => { let k = 1; while (groups.some((g) => g.code.trim().toUpperCase() === `G${k}`)) k++; return `G${k}`; };
-  const changedSigned = () => animals.filter((a) => a.signed && ((groups[a.gi]?.code || '') !== a.groupCode || (a.sexNow || '') !== (a.sex || '')));
+  // Filling in a group or sex the report did not state is allowed; replacing or clearing one needs an amendment (question 65).
+  const changedSigned = () => animals.filter((a) => a.signed && ((a.groupCode && (groups[a.gi]?.code || '').toUpperCase() !== a.groupCode.toUpperCase()) || (a.sex && (a.sexNow || '') !== a.sex)));
 
   const groupRows = () => groups.map((g, i) => `<tr>
       <td><input class="inp" data-g="${i}" data-f="code" value="${esc(g.code)}" maxlength="20" style="width:80px" aria-label="Code of group ${i + 1}" placeholder="G${i + 1}"></td>
@@ -16995,7 +17154,8 @@ async function renderPathGroups(app, requestId) {
       const blank = groups.findIndex((g, i) => !g.code.trim() && animals.some((a) => a.gi === i));
       if (blank >= 0) { toast(`Group ${blank + 1} has animals but no code. Give it a code, or move its animals first.`, 'error'); $(`[data-g="${blank}"][data-f="code"]`, app)?.focus(); return; }
       const signed = changedSigned();
-      if (signed.length && !window.confirm(`${signed.map((a) => a.phl).join(', ')} ${signed.length === 1 ? 'has a' : 'have'} signed-out pathology report${signed.length === 1 ? '' : 's'}. The report${signed.length === 1 ? '' : 's'} will show the new group or sex. Save anyway?`)) return;
+      // A signed-out report states the group and sex, so changing them needs an amendment first (open question 65).
+      if (signed.length) { toast(`${signed.map((a) => a.phl).join(', ')} ${signed.length === 1 ? 'has a' : 'have'} signed-out pathology report${signed.length === 1 ? '' : 's'}. Amend ${signed.length === 1 ? 'it' : 'them'} first ("Amend report" on the case), then change the group or sex.`, 'error'); return; }
       act(e.currentTarget, async () => {
         const res = await api('PUT', `/api/requests/${r.id}/groups`, {
           groups: groups.map((g) => ({ code: g.code.trim(), name: g.name, sex: g.sex, genotype: g.genotype || '', treatment: g.treatment })),
@@ -17624,7 +17784,7 @@ function resultsTable(rows, { assign = false } = {}) {
 
 async function renderBloodwork(app, tab = 'review') {
   const [home, meta] = await Promise.all([api('GET', '/api/bloodwork'), getMeta()]);
-  const tabs = [['review', `To review (${home.toReview.length + home.unmatched.length})`], ['import', 'Import results'], ['captures', `Analyzer captures${home.captures.notRead ? ` (${home.captures.notRead} not read)` : ''}`],
+  const tabs = [['review', `To review (${home.toReview.length + home.unmatched.length})`], ['waiting', `Waiting (${home.waiting.length})`], ['import', 'Import results'], ['captures', `Analyzer captures${home.captures.notRead ? ` (${home.captures.notRead} not read)` : ''}`],
     ['cytology', `Cytology (${home.cytology.length})`], ['ranges', 'Reference ranges'], ['recent', 'Released']];
   app.innerHTML = `
     <h1>Bloodwork</h1>
@@ -17636,6 +17796,7 @@ async function renderBloodwork(app, tab = 'review') {
   if (tab === 'import') importTab(box, home);
   else if (tab === 'captures') capturesTab(box, (await api('GET', '/api/bloodwork/captures')).captures);
   else if (tab === 'cytology') cytologyTab(box, home, meta);
+  else if (tab === 'waiting') waitingTab(box, home, () => renderBloodwork(app, 'waiting'));
   else if (tab === 'ranges') await rangesTab(box, meta);
   else if (tab === 'recent') {
     box.innerHTML = `<h2>Released and rejected</h2>${resultsTable(home.recent)}
@@ -17651,6 +17812,24 @@ async function renderBloodwork(app, tab = 'review') {
       ${resultsTable(home.unmatched, { assign: true })}`;
   }
   $$('tr.click', box).forEach((tr) => tr.addEventListener('click', (e) => { if (!e.target.closest('a,button')) location.hash = tr.dataset.href; }));
+}
+
+// ---------- waiting ----------
+// Bloodwork and cytology the necropsy protocol says were collected, with nothing received yet (open question 87).
+function waitingTab(box, home, reload) {
+  box.innerHTML = `
+    <h2>Waiting for results</h2>
+    <p class="small muted" style="max-width:860px">Animals whose necropsy protocol ticks CBC, plasma chemistry or cytology, with no result (or cytology record) for them yet. Each line goes when its result is matched to the MHL number. If a sample is not coming (not enough blood, clotted), say so and it leaves the list. A tail snip is only a reminder on the necropsy page.</p>
+    ${home.waiting.length ? `<table class="t"><thead><tr><th>MHL#</th><th>Animal</th><th>Request</th><th>Necropsy</th><th>Waiting for</th></tr></thead><tbody>
+      ${home.waiting.map((w) => `<tr><td class="code">${esc(w.phl)}</td><td>${esc(w.label)}</td><td><a class="idtxt" href="#/request/${w.requestId}">${esc(w.requestNumber)}</a></td>
+        <td>${fmtDate(w.necropsyDate)}${w.necropsyStatus === 'DRAFT' ? ' <span class="small muted">(draft)</span>' : ''}</td>
+        <td>${w.waitingFor.map((x) => `<span class="badge warn">${esc(x.label)}</span> <button class="btn small quiet" type="button" data-nx="${w.subjectId}" data-k="${x.key}" data-l="${esc(x.label)}" data-p="${esc(w.phl)}">Not coming</button>`).join(' ')}</td></tr>`).join('')}</tbody></table>`
+      : '<p class="empty">Nothing is waiting.</p>'}`;
+  $$('[data-nx]', box).forEach((b) => b.addEventListener('click', () => {
+    const reason = window.prompt(`${b.dataset.p}: why is the ${b.dataset.l.toLowerCase()} not coming?`, 'Not enough blood');
+    if (!reason) return;
+    act(b, async () => { await api('POST', '/api/bloodwork/not-expected', { subjectId: Number(b.dataset.nx), key: b.dataset.k, reason }); await reload(); }, `${b.dataset.l} for ${b.dataset.p} taken off the list`);
+  }));
 }
 
 // ---------- import ----------
@@ -18666,6 +18845,7 @@ function importTab(box, home) {
     const res = await api('POST', '/api/wsi/import', { source, label, scannerId, files });
     await getMeta(true);
     await redraw(`<p class="small"><strong>${res.imported} imported</strong> (${res.matched} on MHL numbers${res.unmatched ? `, <a href="#/wsi/unmatched">${res.unmatched} without an MHL number</a>` : ''})${res.duplicates + skipped ? `, ${res.duplicates + skipped} already imported` : ''}${res.unreadable ? `, ${res.unreadable} could not be read` : ''}${extra}.</p>
+      ${res.notMoved?.length ? `<div class="note"><strong>Not moved to Scan (${res.notMoved.length}):</strong><ul class="small">${res.notMoved.slice(0, 10).map((m) => `<li>${esc(m)}</li>`).join('')}${res.notMoved.length > 10 ? `<li>and ${res.notMoved.length - 10} more</li>` : ''}</ul></div>` : ''}
       ${res.results.length ? `<ul class="small">${res.results.slice(0, 20).map((x) => `<li><a href="#/wsi/image/${x.id}">${esc(x.fileName)}</a>: ${x.phl ? `${esc(x.phl)}${slideText(x) ? `, ${esc(slideText(x))}` : ''}` : '<span class="fitnote">no MHL number</span>'} · ${esc(x.scannerName)}</li>`).join('')}${res.results.length > 20 ? `<li class="muted">and ${res.results.length - 20} more</li>` : ''}</ul>` : ''}`);
   };
   $('#wfiles').addEventListener('change', (e) => act(null, async () => {
@@ -18787,7 +18967,7 @@ async function renderWsiImage(app, id) {
   const reload = () => renderWsiImage(app, id);
   $('#copy')?.addEventListener('click', async () => { try { await navigator.clipboard.writeText(x.path); toast('Path copied'); } catch { toast('Copy the path from the box.', 'error'); } });
   $('#lform').addEventListener('submit', (e) => { e.preventDefault(); act(null, async () => { await api('POST', `/api/wsi/images/${id}/link`, { link: $('#link').value }); await reload(); }, 'Link saved'); });
-  $('#assign')?.addEventListener('submit', (e) => { e.preventDefault(); act(e.submitter, async () => { await api('POST', `/api/wsi/images/${id}/assign`, { phl: $('#aphl').value, block: $('#ablk').value, slide: $('#asl').value }); await getMeta(true); await reload(); }, 'Assigned'); });
+  $('#assign')?.addEventListener('submit', (e) => { e.preventDefault(); act(e.submitter, async () => { const res = await api('POST', `/api/wsi/images/${id}/assign`, { phl: $('#aphl').value, block: $('#ablk').value, slide: $('#asl').value }); if (res.warning) toast(res.warning, 'warn'); await getMeta(true); await reload(); }, 'Assigned'); });
   $('#wsc')?.addEventListener('change', (e) => act(null, async () => { await api('POST', `/api/wsi/images/${id}/scanner`, { scannerId: e.target.value }); await reload(); }, 'Scanner set'));
   $('#remove')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/wsi/images/${id}/remove`, { reason: $('#rmwhy').value }); await getMeta(true); await reload(); }, 'Removed from the LIMS'));
   $('#restore')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/wsi/images/${id}/restore`, {}); await getMeta(true); await reload(); }, 'Restored'));
@@ -21044,11 +21224,11 @@ async function renderNasBudgets(box, meta, reload) {
     shown.sort((a, b) => Number(a.n.closed) - Number(b.n.closed) || b.flags.filter((f) => f.level === 'warn').length - a.flags.filter((f) => f.level === 'warn').length || String(b.n.number).localeCompare(String(a.n.number)));
     list.innerHTML = shown.length ? `
       <div class="scroll-x"><table class="t">
-        <thead><tr><th>NAS#</th><th>Requester and project</th><th>NAS status</th><th class="n">Authorized</th><th class="n">In the LIMS</th><th class="n">Billed in NAS</th><th class="n">Left</th><th style="min-width:180px">Needs a look</th></tr></thead>
+        <thead><tr><th>NAS#</th><th>Investigator and project</th><th>NAS status</th><th class="n">Authorized</th><th class="n">In the LIMS</th><th class="n">Billed in NAS</th><th class="n">Left</th><th style="min-width:180px">Needs a look</th></tr></thead>
         <tbody>${shown.slice(0, 400).map(({ n, flags }) => `
           <tr${n.closed ? ' class="muted"' : ''}>
             <td><a class="idtxt" href="#/billing/nas/${n.id}">${esc(n.number)}</a>${n.closed ? '<br><span class="small muted">closed</span>' : ''}</td>
-            <td><strong>${who(n.requester)}</strong>${n.nasInfo?.supervisor && n.nasInfo.supervisor.toLowerCase() !== `${n.requester.last}, ${n.requester.first}`.toLowerCase() ? ` <span class="small muted">(${esc(n.nasInfo.supervisor)})</span>` : ''}
+            <td><strong>${who(n.requester)}</strong>${n.contact && `${n.contact.last}|${n.contact.first}`.toLowerCase() !== `${n.requester.last}|${n.requester.first}`.toLowerCase() ? ` <span class="small muted">(submitted by ${who(n.contact)})</span>` : ''}
               <div class="small">${esc(n.nasInfo?.projectName || n.description || '')}</div>
               ${n.usage.requests.length ? `<div class="small">${n.usage.requests.map((r) => `<a class="idtxt" href="#/request/${r.id}">${esc(r.number)}</a>`).join(', ')}</div>` : ''}</td>
             <td>${nasStatusBadge(n.nasStatus)}</td>
@@ -21196,8 +21376,9 @@ async function renderNasPage(app, id) {
       <section class="panel">
         <h2>From NAS</h2>
         <dl class="dl">
-          <dt>Requester</dt><dd>${who(n.requester)}${n.requester.inst ? `<div class="small muted">${esc(n.requester.inst)}</div>` : ''}</dd>
-          ${dd('Supervisor', esc(info.supervisor))}
+          <dt>Investigator</dt><dd>${who(n.requester)}${n.requester.inst ? `<div class="small muted">${esc(n.requester.inst)}</div>` : ''}<div class="small muted">${n.source === 'NAS' ? 'NAS\'s Supervisor (the PI)' : ''}</div></dd>
+          ${n.contact ? `<dt>Contact</dt><dd>${who(n.contact)} <span class="small muted">submitted it in NAS</span></dd>` : ''}
+          ${dd('Supervisor in NAS', esc(info.supervisor))}
           ${dd('Study or project', esc(info.projectName || n.description))}
           <dt>Project number</dt><dd>${esc(n.project || 'None')}${info.account && info.account !== n.project ? `<div class="small muted">Financial account in NAS: ${esc(info.account)}</div>` : ''}</dd>
           ${dd('Annual FY budget', info.fyBudget != null ? money(info.fyBudget) : '')}
@@ -21301,7 +21482,9 @@ const num = (n) => (n == null ? '' : Number(n).toLocaleString('en-US', { maximum
 
 // ---------- staff productivity ----------
 async function staff(box, params) {
-  const rep = await api('GET', `/api/reports/productivity?${periodQuery(params)}`);
+  let rep;
+  try { rep = await api('GET', `/api/reports/productivity?${periodQuery(params)}`); }
+  catch (e) { box.innerHTML = `<div class="note info" style="max-width:720px">${esc(e.message)} <a href="#/settings">Settings</a></div>`; return; }
   const acts = rep.used.map((k) => rep.activities.find((a) => a.key === k));
   const cell = (x, a) => (x?.count ? `${num(x.count)}${a.units && x.units ? `<br><span class="small muted">${num(x.units)} ${esc(x.unitLabel || a.units)}</span>` : ''}` : '<span class="muted">·</span>');
   const moved = ['TRIMM', 'EMBED', 'MICRO', 'STAIN', 'SPATL', 'IMAGE'].reduce((n, k) => n + (rep.totals[k]?.count || 0), 0);

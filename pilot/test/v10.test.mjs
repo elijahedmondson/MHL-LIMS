@@ -64,6 +64,7 @@ test('one animal\'s group changes from the case page; a code the request does no
   const t = fresh();
   const r = haddad(t);
   const [a, b] = animalsOf(t, r);
+  for (const x of [a, b]) if (t.state.pathology[x.id]) t.state.pathology[x.id].status = 'DRAFT';   // a signed report's group or sex changes only in an amendment (question 65)
   assert.match(t.fails('PATCH', `/api/subjects/${a.id}`, { groupCode: 'G1' }), /Group G1 is not defined for this request/);
   t.call('PUT', `/api/requests/${r.id}/groups`, { groups: [{ code: 'G1', sex: 'M' }, { code: 'G2' }] });
   t.call('PATCH', `/api/subjects/${b.id}`, { groupCode: 'G1' });
@@ -77,6 +78,7 @@ test('groups are checked: codes needed and unique, the summary words kept, anima
   const t = fresh();
   const r = haddad(t);
   const [a, b] = animalsOf(t, r);
+  for (const x of [a, b]) if (t.state.pathology[x.id]) t.state.pathology[x.id].status = 'DRAFT';   // a signed report's group or sex changes only in an amendment (question 65)
   const put = (body) => t.fails('PUT', `/api/requests/${r.id}/groups`, body);
   assert.match(put({ groups: [{ code: '', name: 'Vehicle' }] }), /needs a code/);
   assert.match(put({ groups: [{ code: 'G1' }, { code: 'g1' }] }), /its own code/);
@@ -102,6 +104,7 @@ test('putting an animal in a group keeps the sex already recorded, from the case
   const t = fresh();
   const r = haddad(t);
   const [a, b] = animalsOf(t, r);
+  for (const x of [a, b]) if (t.state.pathology[x.id]) t.state.pathology[x.id].status = 'DRAFT';   // a signed report's group or sex changes only in an amendment (question 65)
   t.call('PUT', `/api/requests/${r.id}/groups`, { groups: [{ code: 'F1', sex: 'F' }, { code: 'U1', sex: 'U' }], animals: [{ id: a.id, groupCode: '', sex: 'M' }] });
   t.call('PATCH', `/api/subjects/${a.id}`, { groupCode: 'f1' });
   t.call('PATCH', `/api/subjects/${b.id}`, { groupCode: 'U1' });

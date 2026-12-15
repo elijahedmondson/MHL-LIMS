@@ -135,11 +135,16 @@ test('the animal\'s details change for all its lines; priority stays with each r
   const line = t.linesOf(t.req('270097A'))[0]; const first = t.state.subjects.find((x) => x.id === line.originId);   // after the refusal rolled the state back
   t.call('PATCH', `/api/subjects/${line.id}`, { priority: 'S' });   // priority is not one of the animal's details
   t.call('PUT', '/api/settings', { role: 'PATHOLOGIST' });
+  // Its pathology report is signed out: a recorded sex or group changes only in an amendment (question 65).
+  assert.equal(t.state.pathology[first.id]?.status, 'SIGNED');
+  assert.match(t.fails('PATCH', `/api/subjects/${line.id}`, { sex: first.sex === 'F' ? 'M' : 'F' }), /only in an amendment/);
+  t.state.pathology[first.id].status = 'DRAFT';   // as if amended
   t.call('PATCH', `/api/subjects/${line.id}`, { label: 'M-17', sex: 'F', priority: 'S' });
-  assert.deepEqual([first.label, first.sex, line.label, line.sex], ['M-17', 'F', 'M-17', 'F']);
-  assert.deepEqual([line.priority, first.priority], ['S', 'R']);
+  const now = (x) => t.state.subjects.find((y) => y.id === x.id);   // the refusal above rolled the state back, so look again
+  assert.deepEqual([now(first).label, now(first).sex, now(line).label, now(line).sex], ['M-17', 'F', 'M-17', 'F']);
+  assert.deepEqual([now(line).priority, now(first).priority], ['S', 'R']);
   t.call('PATCH', `/api/subjects/${first.id}`, { groupCode: 'G2' });
-  assert.equal(line.groupCode, 'G2');
+  assert.equal(now(line).groupCode, 'G2');
 });
 
 test('a follow-on of a request without a study uses its groups; they are set on the first request, and its lines follow', () => {

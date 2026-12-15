@@ -312,10 +312,10 @@ export function planNasImport(read, nasList, { today, budgetOf = null } = {}) {
     const warnings = rowWarnings(r, today);
     if (!nas) {
       if (r.kind === 'AUTHORIZED' && r.estimate > 0) {
-        plan.add.push({ id: r.id, key: r.key, line: r.line, row: r, requester: r.requester.last ? r.requester : r.supervisor, authorized: r.estimate, billed: r.billed, status: r.status,
+        plan.add.push({ id: r.id, key: r.key, line: r.line, row: r, requester: r.supervisor.last ? r.supervisor : r.requester, authorized: r.estimate, billed: r.billed, status: r.status,
           projectName: r.projectName, project: projectFrom(r.account), warnings });
       } else {
-        plan.waiting.push({ id: r.id, key: r.key, line: r.line, row: r, requester: r.requester.last ? r.requester : r.supervisor, status: r.status, kind: r.kind, estimate: r.estimate, projectName: r.projectName,
+        plan.waiting.push({ id: r.id, key: r.key, line: r.line, row: r, requester: r.supervisor.last ? r.supervisor : r.requester, status: r.status, kind: r.kind, estimate: r.estimate, projectName: r.projectName,
           why: r.kind === 'AUTHORIZED' ? 'NAS gives no estimate for it' : `its NAS status is ${STATUS_KIND_TEXT[r.kind]}` });
       }
       continue;

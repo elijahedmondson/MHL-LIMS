@@ -233,6 +233,7 @@ function importTab(box, home) {
     const res = await api('POST', '/api/wsi/import', { source, label, scannerId, files });
     await getMeta(true);
     await redraw(`<p class="small"><strong>${res.imported} imported</strong> (${res.matched} on MHL numbers${res.unmatched ? `, <a href="#/wsi/unmatched">${res.unmatched} without an MHL number</a>` : ''})${res.duplicates + skipped ? `, ${res.duplicates + skipped} already imported` : ''}${res.unreadable ? `, ${res.unreadable} could not be read` : ''}${extra}.</p>
+      ${res.notMoved?.length ? `<div class="note"><strong>Not moved to Scan (${res.notMoved.length}):</strong><ul class="small">${res.notMoved.slice(0, 10).map((m) => `<li>${esc(m)}</li>`).join('')}${res.notMoved.length > 10 ? `<li>and ${res.notMoved.length - 10} more</li>` : ''}</ul></div>` : ''}
       ${res.results.length ? `<ul class="small">${res.results.slice(0, 20).map((x) => `<li><a href="#/wsi/image/${x.id}">${esc(x.fileName)}</a>: ${x.phl ? `${esc(x.phl)}${slideText(x) ? `, ${esc(slideText(x))}` : ''}` : '<span class="fitnote">no MHL number</span>'} · ${esc(x.scannerName)}</li>`).join('')}${res.results.length > 20 ? `<li class="muted">and ${res.results.length - 20} more</li>` : ''}</ul>` : ''}`);
   };
   $('#wfiles').addEventListener('change', (e) => act(null, async () => {
@@ -354,7 +355,7 @@ export async function renderWsiImage(app, id) {
   const reload = () => renderWsiImage(app, id);
   $('#copy')?.addEventListener('click', async () => { try { await navigator.clipboard.writeText(x.path); toast('Path copied'); } catch { toast('Copy the path from the box.', 'error'); } });
   $('#lform').addEventListener('submit', (e) => { e.preventDefault(); act(null, async () => { await api('POST', `/api/wsi/images/${id}/link`, { link: $('#link').value }); await reload(); }, 'Link saved'); });
-  $('#assign')?.addEventListener('submit', (e) => { e.preventDefault(); act(e.submitter, async () => { await api('POST', `/api/wsi/images/${id}/assign`, { phl: $('#aphl').value, block: $('#ablk').value, slide: $('#asl').value }); await getMeta(true); await reload(); }, 'Assigned'); });
+  $('#assign')?.addEventListener('submit', (e) => { e.preventDefault(); act(e.submitter, async () => { const res = await api('POST', `/api/wsi/images/${id}/assign`, { phl: $('#aphl').value, block: $('#ablk').value, slide: $('#asl').value }); if (res.warning) toast(res.warning, 'warn'); await getMeta(true); await reload(); }, 'Assigned'); });
   $('#wsc')?.addEventListener('change', (e) => act(null, async () => { await api('POST', `/api/wsi/images/${id}/scanner`, { scannerId: e.target.value }); await reload(); }, 'Scanner set'));
   $('#remove')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/wsi/images/${id}/remove`, { reason: $('#rmwhy').value }); await getMeta(true); await reload(); }, 'Removed from the LIMS'));
   $('#restore')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/wsi/images/${id}/restore`, {}); await getMeta(true); await reload(); }, 'Restored'));

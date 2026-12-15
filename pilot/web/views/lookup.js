@@ -3,18 +3,34 @@ import { $, $$, api, esc, money, fmtDate, getMeta, areaName, pageTop, kindBadge 
 
 let timer = null;
 
-// Charged so far against the estimate sent to NAS: amounts, a small bar, and the NAS authorization.
-function billingCell(b) {
+// Two columns (open question 40): what the request has been charged against its estimate, split into released for
+// billing and not yet released; and what its NAS request has spent against the NAS authorization (every request it
+// funds, and NAS's own billing once imported).
+function estimateCell(b) {
   if (!b) return '';
   const pct = b.estimate ? Math.min(100, (b.charged / b.estimate) * 100) : 0;
-  const cls = b.state === 'OVER_AUTHORIZED' ? 'over-auth' : b.state === 'OVER_ESTIMATE' ? 'over' : '';
-  const label = `Charged ${money(b.charged)} of the ${money(b.estimate)} estimate${b.authorized != null ? `; ${money(b.authorized)} authorized by NAS` : '; no NAS request linked'}`;
+  const cls = b.state === 'OVER_ESTIMATE' || (b.estimate && b.charged > b.estimate) ? 'over' : '';
+  const pending = Math.round((b.charged - b.released) * 100) / 100;
+  const label = `Charged ${money(b.charged)} of the ${money(b.estimate)} estimate: ${money(b.released)} released, ${money(pending)} not released yet`;
   return `<div class="bill ${cls}" title="${esc(label)}">
     <div class="bill-amt"><b>${money(b.charged)}</b> <span class="muted">of ${money(b.estimate)}</span></div>
     <div class="bill-bar" role="img" aria-label="${esc(label)}"><span style="width:${pct}%"></span></div>
-    <div class="small muted">${b.state === 'OVER_AUTHORIZED' ? '<b class="hi">Over the NAS authorization</b>' : b.state === 'OVER_ESTIMATE' ? `<b class="warn-text">${Math.round(b.pctOfEstimate)}%: over the estimate</b>` : b.estimate ? `${Math.round(b.pctOfEstimate)}% of estimate` : 'No estimate'}<br>${b.authorized != null ? `${money(b.authorized)} authorized` : 'NAS not linked'}</div>
+    <div class="small muted">${money(b.released)} released · ${money(pending)} pending${b.estimate ? `<br>${cls ? `<b class="warn-text">${Math.round(b.pctOfEstimate)}%: over the estimate</b>` : `${Math.round(b.pctOfEstimate)}% of estimate`}` : '<br>No estimate'}</div>
   </div>`;
 }
+function authorizationCell(b) {
+  if (!b) return '';
+  if (b.authorized == null) return '<span class="small muted">No NAS request linked</span>';
+  const pct = b.authorized ? Math.min(100, (b.nasSpent / b.authorized) * 100) : 100;
+  const cls = b.state === 'OVER_AUTHORIZED' ? 'over-auth' : '';
+  const label = `NAS# ${b.nasNumber}: ${money(b.nasSpent)} spent of ${money(b.authorized)} authorized${b.nasRequests > 1 ? `, over its ${b.nasRequests} requests` : ''}`;
+  return `<div class="bill ${cls}" title="${esc(label)}">
+    <div class="bill-amt"><b>${money(b.nasSpent)}</b> <span class="muted">of ${money(b.authorized)}</span></div>
+    <div class="bill-bar" role="img" aria-label="${esc(label)}"><span style="width:${pct}%"></span></div>
+    <div class="small muted">${cls ? '<b class="hi">Over the NAS authorization</b>' : `NAS# ${esc(b.nasNumber)}`}${b.nasRequests > 1 ? `<br>${b.nasRequests} requests share it` : ''}</div>
+  </div>`;
+}
+const billingCell = (b) => (b ? `${estimateCell(b)}${b.authorized != null ? `<div style="margin-top:4px">${authorizationCell(b)}</div>` : ''}` : '');
 
 export async function renderLookup(app, q) {
   const [meta, open] = await Promise.all([getMeta(), api('GET', '/api/requests?status=Open')]);
@@ -38,9 +54,9 @@ export async function renderLookup(app, q) {
     <div id="results" aria-live="polite"></div>
     <section class="section" id="open">
       <h2>Open requests</h2>
-      ${open.requests.length ? `<p class="small muted">Charged so far counts every charge that is not void, released for billing or not. The estimate is the one sent back to NAS when the request was created.</p>
+      ${open.requests.length ? `<p class="small muted">Charged so far counts every charge that is not void; released charges have gone to finance, pending ones not yet. The estimate is the one sent back to NAS when the request was created. NAS authorization compares everything charged to the NAS request (all the requests it funds, or what NAS has billed, if more) with what NAS authorized.</p>
       <div class="scroll-x"><table class="t">
-        <thead><tr><th>Request</th><th>Investigator</th><th>Type</th><th>Due</th><th>Where the MHL numbers are</th><th>Charged so far vs NAS estimate</th><th class="n">Charges to review</th></tr></thead>
+        <thead><tr><th>Request</th><th>Investigator</th><th>Type</th><th>Due</th><th>Where the MHL numbers are</th><th>Charged vs estimate</th><th>NAS authorization</th><th class="n">Charges to review</th></tr></thead>
         <tbody>${open.requests.map((r) => `
           <tr class="click" data-href="#/request/${r.id}">
             <td><a class="idtxt" href="#/request/${r.id}">${esc(r.number)}</a>${r.restricted ? ' <span class="restricted">Restricted</span>' : ''}</td>
@@ -48,7 +64,7 @@ export async function renderLookup(app, q) {
             <td>${esc(r.type)}${r.zap ? `<br><span class="muted small">${esc(r.zap)}</span>` : ''}</td>
             <td>${r.due < meta.today ? `<span class="overdue" title="Past the due date">${fmtDate(r.due)}</span>` : fmtDate(r.due)}</td>
             <td><div class="areas-mini">${Object.entries(r.areas).map(([a, n]) => `<span>${esc(areaName(meta, a))} ${n}</span>`).join('')}</div></td>
-            <td>${billingCell(r.billing)}</td>
+            <td>${estimateCell(r.billing)}</td><td>${authorizationCell(r.billing)}</td>
             <td class="n">${r.pending ? `<span class="badge warn">${r.pending}</span>` : ''}</td>
           </tr>`).join('')}</tbody></table></div>`
       : '<p class="empty">No open requests. Start one from an approved NAS request under New request.</p>'}
