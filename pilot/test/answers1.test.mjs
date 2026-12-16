@@ -137,9 +137,9 @@ test('protocols say "Plasma chemistry"; hand-entered pathologist labor needs a n
   assert.equal(PROT.collectionsText(PROT.collectionsOf({ chemistry: true })), 'Plasma chemistry: Heparin (green top)');
   const t = fresh();
   const had = t.state.requests.find((r) => r.type === 'PATH-ONLY');
-  assert.match(t.fails('POST', `/api/requests/${had.id}/charges`, { section: 'PATH', code: 'PA001004', units: 2 }), /consult, image analysis or special scoring/);
+  assert.match(t.fails('POST', `/api/requests/${had.id}/charges`, { section: 'PATH', code: 'PA001004', units: 2 }), /Say what the pathologist time was for/);
   const c = t.call('POST', `/api/requests/${had.id}/charges`, { section: 'PATH', code: 'PA001004', units: 2, note: 'Image analysis of Ki-67' }).charge;
-  assert.match(t.fails('PATCH', `/api/charges/${c.id}`, { note: '' }), /consult, image analysis or special scoring/);
+  assert.match(t.fails('PATCH', `/api/charges/${c.id}`, { note: '' }), /Say what the pathologist time was for/);
   const views = readFileSync(path.join(here, '..', 'web', 'views', 'intake.js'), 'utf8');
   assert.ok(views.includes('only to carry over a request ID from PHL.exe'));
 });

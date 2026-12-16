@@ -162,16 +162,21 @@ ON t.RoleCode = s.RoleCode
 WHEN MATCHED THEN UPDATE SET Name = s.Name, Description = s.Description
 WHEN NOT MATCHED THEN INSERT (RoleCode, Name, Description) VALUES (s.RoleCode, s.Name, s.Description);
 
--- Charge rules: seeded DISABLED. See docs/price-list-review-CY2027.md, findings 6 and 7.
+-- Charge rules. See docs/price-list-review-CY2027.md, findings 6 and 7, and docs/open-questions.md 4, 5 and 32.
+-- STAT: no surcharge (the lab, December 2026); STAT changes the priority and brings the due date forward. Kept disabled.
 IF NOT EXISTS (SELECT 1 FROM billing.ChargeRule WHERE RuleCode = N'STAT_SURCHARGE')
     INSERT INTO billing.ChargeRule (RuleCode, RuleType, IsEnabled, ChargeCode, ParametersJson, Notes)
     VALUES (N'STAT_SURCHARGE', N'STAT_SURCHARGE', 0, NULL, N'{"perSubject": true, "units": 1}',
-            N'Legacy PHL added <lab>009050 per STAT PHL#. No surcharge code in the CY2027 list; confirm before enabling.');
+            N'Not used: the lab charges no STAT surcharge (December 2026). Legacy PHL added <lab>009050 per STAT PHL#.');
+-- Image analysis by a pathologist: PA001004, one unit per 6 slides by default (the lab, December 2026). Cytology review
+-- uses the same code and rate, one unit per 6 cytology slides signed out on a request. In the pilot the pathologist
+-- enters it (with the units, which they may change); the rule stays disabled until the C# port has that step, and
+-- ImageAnalysisLaborRule must then count slides, not multiplex targets.
 IF NOT EXISTS (SELECT 1 FROM billing.ChargeRule WHERE RuleCode = N'WSI_ANALYSIS_LABOR')
     INSERT INTO billing.ChargeRule (RuleCode, RuleType, IsEnabled, ChargeCode, ParametersJson, Notes)
     VALUES (N'WSI_ANALYSIS_LABOR', N'IMAGE_ANALYSIS_LABOR', 0, NULL,
-            N'{"laborUnitsPerBlock": 4, "imagesPerBlock": 6, "rounding": "ProportionalRoundUp"}',
-            N'Worksheet note: 4 labor units per 6 slide images; each multiplex target is an image. Confirm labor code and rounding.');
+            N'{"laborUnitsPerBlock": 1, "imagesPerBlock": 6, "rounding": "WholeBlocksRoundUp"}',
+            N'Image analysis by a pathologist: PA001004, one per 6 slides (7 slides is 2), slides not targets (the lab, December 2026).');
 
 COMMIT TRANSACTION;
 PRINT N'Reference data seeded.';

@@ -164,6 +164,17 @@ const samePerson = (a, b) => {
   return n(a?.last) === n(b?.last) && (!first(a?.first) || !first(b?.first) || first(a.first) === first(b.first));
 };
 
+// The due date a new request gets: STAT halves the turnaround (there is no STAT surcharge: open question 4).
+function dueText(meta, def, priority) {
+  const days = priority === 'S' ? Math.max(1, Math.ceil(def.days / 2)) : def.days;
+  return `${fmtDate(addDays(meta.today, days))} <span class="muted" style="font-weight:400">(${days}-day turnaround${priority === 'S' ? ', STAT' : ''})</span>`;
+}
+// Keeps the due date shown in step with the priority chosen.
+function wireDuePreview(meta, def) {
+  const p = $('#priority'); const out = $('#duepreview');
+  if (p && out) p.addEventListener('change', () => { out.innerHTML = dueText(meta, def, p.value); });
+}
+
 // Starting from a NAS request whose estimate NAS has not authorized, or whose approval has expired, is allowed (work
 // sometimes starts while a revised estimate is reviewed) but asked about first.
 function okToStart(n, meta) {
@@ -286,7 +297,7 @@ async function stepDetails(app, box, meta) {
       <div class="field"><label for="priority">Priority</label><select id="priority">${options([['R', 'Routine'], ['P', 'Priority'], ['S', 'STAT']], wiz.priority)}</select></div>
       <div class="field"><label for="fixative">Fixative</label><select id="fixative">${options(meta.requestFixatives.map(([c, n]) => [c, n]), wiz.fixative)}</select></div>
       <div class="field"><label for="tdisp">Tissue disposition (for the tracking sheet)</label><select id="tdisp">${options(dispOptions(meta), wiz.tissueDisp || '')}</select></div>
-      <div class="field"><span class="lbl">Due date</span><div class="ro">${fmtDate(addDays(meta.today, def.days))} <span class="muted" style="font-weight:400">(${def.days}-day turnaround)</span></div></div>
+      <div class="field"><span class="lbl">Due date</span><div class="ro" id="duepreview">${dueText(meta, def, wiz.priority)}</div></div>
       <div class="field full"><span class="lbl">Work areas</span>
         <div class="checks" id="areas">${allAreas.map((a) => `<label><input type="checkbox" value="${a.code}" ${wiz.areas.includes(a.code) ? 'checked' : ''}> ${esc(a.name)}</label>`).join('')}</div></div>
       <div class="field full"><span class="lbl">Study (needed for necropsy data)</span>
@@ -311,6 +322,7 @@ async function stepDetails(app, box, meta) {
       <div id="alpreview"></div>
     </section>
     <div class="actions"><button class="btn quiet" type="button" id="back">Back</button><button class="btn" type="button" id="next">Continue to stains</button></div>`;
+  wireDuePreview(meta, def);
   const showStudy = () => {
     const mode = $('input[name="smode"]:checked', box)?.value || 'none';
     $$('[data-smode]', box).forEach((el) => { el.hidden = el.dataset.smode !== mode; });
@@ -365,7 +377,7 @@ async function stepFollowOn(app, box, meta) {
       <div class="field"><span class="lbl">Species or material</span><div class="ro">${esc(meta.species[wiz.species]?.name || wiz.species)}<span class="src">from ${esc(fo.base.number)}</span></div></div>
       <div class="field"><span class="lbl">Study</span><div class="ro">${fo.base.study ? `<a href="#/study/${fo.base.study.id}">${esc(fo.base.study.zap)}</a> ${esc(fo.base.study.title)}` : 'None'}<span class="src">from ${esc(fo.base.number)}</span></div></div>
       <div class="field"><label for="tdisp">Tissue disposition (for the tracking sheet)</label><select id="tdisp">${options(dispOptions(meta), wiz.tissueDisp || '')}</select></div>
-      <div class="field"><span class="lbl">Due date</span><div class="ro">${fmtDate(addDays(meta.today, def.days))} <span class="muted" style="font-weight:400">(${def.days}-day turnaround)</span></div></div>
+      <div class="field"><span class="lbl">Due date</span><div class="ro" id="duepreview">${dueText(meta, def, wiz.priority)}</div></div>
       <div class="field full"><span class="lbl">Work areas</span>
         <div class="checks" id="areas">${allAreas.map((a) => `<label><input type="checkbox" value="${a.code}" ${wiz.areas.includes(a.code) ? 'checked' : ''}> ${esc(a.name)}</label>`).join('')}</div>
         <span class="small muted">The material is already at MHL: untick Necropsy, Trimming and Embedding unless this request does them (say, blocks from tissue kept in formalin).</span></div>
@@ -380,6 +392,7 @@ async function stepFollowOn(app, box, meta) {
           <td class="small">${x.necropsy === 'APPROVED' ? 'Approved' : x.necropsy === 'DRAFT' ? 'Draft' : ''}</td><td class="small">${esc(meta.areas.find((a) => a.code === x.area)?.name || x.area || '')}</td></tr>`).join('')}</tbody></table></div>
     </section>
     <div class="actions"><button class="btn quiet" type="button" id="back">Back</button><button class="btn" type="button" id="next">Continue to stains</button></div>`;
+  wireDuePreview(meta, def);
   const count = () => { const k = $$('.fopick:checked', box).length; $('#fopicked').textContent = `${k} of ${fo.subjects.length} chosen`; };
   $$('.fopick', box).forEach((c) => c.addEventListener('change', count));
   $('#foall').addEventListener('click', () => { $$('.fopick', box).forEach((c) => { c.checked = true; }); count(); });

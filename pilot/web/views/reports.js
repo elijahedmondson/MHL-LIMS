@@ -58,6 +58,7 @@ function pathologySection(r) {
       <table class="t rep-t"><thead><tr><th>Organ</th><th>Gross finding</th><th>Microscopic correlate</th></tr></thead><tbody>
         ${p.correlation.map((c) => `<tr><td>${esc(c.organ)}</td><td>${esc(c.gross)}</td><td>${esc(c.micro)}</td></tr>`).join('')}</tbody></table>` : ''}
     <h2 class="rep-h">Cause of death</h2><p>${esc(p.causeOfDeath || 'Not recorded')}${p.causeOfDeathComment ? `. ${esc(p.causeOfDeathComment)}` : ''}</p>
+    ${p.stainScores?.length ? `<h2 class="rep-h">IHC scores</h2><table class="t rep-t"><thead><tr><th>Stain</th><th>Tissue</th><th>Score</th><th>Comment</th></tr></thead><tbody>${p.stainScores.map((x) => `<tr><td>${esc(x.stain)}</td><td>${esc(x.tissue || 'All tissues')}</td><td>${esc(x.text)}</td><td>${esc(x.comment || '')}</td></tr>`).join('')}</tbody></table>` : ''}
     ${p.comment ? `<h2 class="rep-h">Pathologist's comment</h2><p class="rep-comment">${esc(p.comment)}</p>` : ''}
     <div class="rep-sign">
       ${p.status === 'SIGNED' ? `Electronically signed by <strong>${esc(p.signedBy)}</strong> on ${fmtDateTime(p.signedAt)}.` : `Draft by ${esc(p.pathologist)}. Not signed out.`}

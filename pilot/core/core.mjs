@@ -26,7 +26,7 @@ import * as NASX from './nasimport.mjs';
 import * as WC from './workcharges.mjs';
 import * as LR from './labreports.mjs';
 import { DEFAULT_PER_SLIDE_UL } from './dilution.mjs';
-import { describe, sig, fisherExact } from './stats.mjs';
+import { describe, sig, fisherExact, dunnett } from './stats.mjs';
 import { AREAS, AREA_ORDER, TERMINAL_AREAS, REQUEST_TYPES, DEFAULT_TYPE, OLD_TYPE_CODES, REQUEST_FIXATIVES, TISSUE_DISPOSITIONS, ihcFixativeOf, SPECIES, DICTIONARIES, NECROPSY_EXTRAS, PERFUSION_CODES, PATHOLOGISTS } from './defs.mjs';
 
 export class HttpError extends Error {
@@ -345,6 +345,8 @@ export function upgradeToV4(state) {
   state.sendCt ??= null;
   state.protocols ||= PROT.starterProtocols();
   state.bloodwork ||= { runs: [], results: [], cytology: [], ranges: {} };
+  // Cytology signed before cytology review was charged (December 2026) counts as charged, so it is not charged later.
+  for (const c of state.bloodwork.cytology || []) if (c.countedSlides == null && (c.status === 'SIGNED' || c.versions?.length)) c.countedSlides = c.slides || 1;
   state.settings.instrumentFolders ||= { chemistry: '', hematology: '' };
   for (const st of state.studies) {
     if (st.necropsyProtocolId == null) st.necropsyProtocolId = st.protocolId ?? 1;
@@ -861,7 +863,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
         pathologist: pathologists.join(', ') || (order?.pathologist && order.pathologist !== PATHOLOGISTS[0] ? order.pathologist : ''),
         zap: study?.zap || '', studyTitle: study?.title || '', acuc: study?.acuc || '', description: r.description || '',
         nasNumber: nas?.number || '', approvedBudget: nas?.authorized ?? null, estimatedCost: r.estimateTotal, received: r.received, due: r.due,
-        chargeType: r.chargeType, estTurnaroundDays: REQUEST_TYPES[r.type].days, ihcNumber: order?.number || '', printedOn: clock.today(),
+        chargeType: r.chargeType, estTurnaroundDays: r.priority === 'S' ? statDays(REQUEST_TYPES[r.type].days) : REQUEST_TYPES[r.type].days, ihcNumber: order?.number || '', printedOn: clock.today(),
       },
       columns, groups, count: subjects.length,
     };
@@ -1371,7 +1373,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (manual) { const problem = requestNumberProblem(lab, manual); if (problem) fail(problem); }
     const number = follow ? nextFollowOnNumber(follow.root, lab) : manual || nextRequestNumber(lab, today, { take: true });
     const request = {
-      id: nextId(), number, lab, type, status: 'Open', received: today, due: addDays(today, def.days), completed: null,
+      // STAT brings the due date forward (half the type's turnaround) instead of adding a surcharge (open question 4).
+      id: nextId(), number, lab, type, status: 'Open', received: today, due: addDays(today, prio === 'S' ? statDays(def.days) : def.days), completed: null,
       pi: { ...pi }, nasId: nas?.id ?? null, project: text(project, 40), studyId, priority: prio, species, fixative: fix,
       areas: workAreas, description: text(description, 1000), chargeType: 'C', estimateLines, estimateTotal: R.sumMoney(estimateLines.map((l) => l.amount)),
       webRequestId, createdBy: by(), createdAt: clock.now(), numberEnteredByHand: !!manual, tissueDisp: disp,
@@ -1475,7 +1478,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
 
   // Pathologist labor (PA001004) is only for time beyond reading the slides (consults, image analysis, special scoring),
   // so a hand-entered one says what it was for (the lab, December 2026: open question 22).
-  const NOTE_NEEDED = { PA001004: 'Say what the extra pathologist time was for (a consult, image analysis or special scoring).' };
+  const NOTE_NEEDED = { PA001004: 'Say what the pathologist time was for (a consult, special scoring, image analysis or cytology review).' };
   function addCharge({ params, body }) {
     const r = getRequest(params[0]);
     const want = NOTE_NEEDED[text(body.code, 10).toUpperCase()];
@@ -1739,9 +1742,31 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const inUse = state.subjects.filter((x) => x.studyId === s.id && removed.includes(x.groupCode));
     if (inUse.length) fail(`Group ${inUse[0].groupCode} still has animals assigned. Move them first.`);
     s.groups = groups;
+    if (s.controlGroup && !groups.some((g) => g.code === s.controlGroup)) delete s.controlGroup;
     audit('GROUPS_SET', 'study', s.id, groups.map((g) => g.code).join(', '));
     commit();
     return { groups };
+  }
+
+  // The control group the study reports compare with (open question 55): chosen on the study, the first group if not.
+  const controlOf = (s, keys = s.groups.map((g) => g.code)) => (s.controlGroup && keys.includes(s.controlGroup) ? s.controlGroup : keys.find((k) => k !== '(none)') || null);
+  function setControlGroup({ params, body }) {
+    const s = getStudy(params[0]);
+    const code = text(body.group, 20);
+    if (code && !s.groups.some((g) => g.code === code)) fail(`Group ${code} is not one of the study's groups.`);
+    if (code && !studyAnimals(s).some((a) => a.groupCode === code)) fail(`Group ${code} has no animals, so it cannot be the control group.`);
+    if (code) s.controlGroup = code; else delete s.controlGroup;
+    audit('STUDY_CONTROL_GROUP', 'study', s.id, `${s.zap}: control group ${code || `(the first group, ${s.groups[0]?.code || 'none'})`}`);
+    commit();
+    return { ok: true, controlGroup: controlOf(s) };
+  }
+  // Dunnett's test of each group's values against the control group's, as p values by group code ('(none)' is not tested).
+  function dunnettByGroup(keys, valuesOf, control) {
+    const tested = keys.filter((k) => k !== '(none)');
+    const ci = tested.indexOf(control);
+    if (ci < 0) return {};
+    const res = dunnett(tested.map(valuesOf), ci);
+    return Object.fromEntries(tested.map((k, i) => [k, res[i] ? res[i].p : null]));
   }
 
   function editSubject({ params, body }) {
@@ -1862,13 +1887,16 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const groupKeys = [...s.groups.map((g) => g.code), ...(animals.some((a) => !a.groupCode) ? ['(none)'] : [])];
     const keyOf = (a) => a.groupCode || '(none)';
 
+    const control = controlOf(s, groupKeys.filter((k) => animals.some((a) => keyOf(a) === k)));
     const series = (label, unit, pick) => {
       const points = approved.map(({ a, n }) => ({ phl: a.phl, label: a.label, group: keyOf(a), sex: a.sex || 'U', value: pick(n) }))
         .filter((p) => typeof p.value === 'number' && Number.isFinite(p.value));
       if (!points.length) return null;
+      const valuesOf = (code) => points.filter((p) => p.group === code).map((p) => p.value);
+      const ps = dunnettByGroup(groupKeys, valuesOf, control);
       const groups = groupKeys.map((code) => {
-        const d = describe(points.filter((p) => p.group === code).map((p) => p.value));
-        return { code, name: groupName(code), n: d.n, mean: sig(d.mean), sd: sig(d.sd), ciLow: sig(d.ciLow), ciHigh: sig(d.ciHigh) };
+        const d = describe(valuesOf(code));
+        return { code, name: groupName(code), n: d.n, mean: sig(d.mean), sd: sig(d.sd), ciLow: sig(d.ciLow), ciHigh: sig(d.ciHigh), p: ps[code] ?? null };
       }).filter((g) => g.n > 0);
       return { label, unit, groups, points };
     };
@@ -1898,7 +1926,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const reqIds = new Set(animals.map((a) => a.requestId));
     const requests = state.requests.filter((r) => reqIds.has(r.id) || (r.followOf && reqIds.has(r.followOf))).sort((x, y) => x.id - y.id).map((r) => ({ id: r.id, number: r.number }));
     return {
-      study: { ...s, piName: piName(s.pi), protocolName: protocol.name, trimProtocolName: protocol.trimName }, protocol, requests, groupKeys, examined,
+      study: { ...s, piName: piName(s.pi), protocolName: protocol.name, trimProtocolName: protocol.trimName }, protocol, requests, groupKeys, examined, control,
       animals: nx.map(({ a, n }) => ({ id: a.id, phl: a.phl, label: a.label, groupCode: a.groupCode, sex: a.sex, priority: a.priority, area: a.area,
         requestId: a.requestId, necropsy: n?.status || null, necropsyDate: n?.date || null, bodyWeight: n?.bodyWeight ?? null })),
       absolute, relative, incidence: incidenceRows,
@@ -2125,7 +2153,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       tissues: fromNecropsy ? n.organs.map((o, i) => ({ id: `n${i + 1}`, organ: o.organ, block: o.block == null ? null : String(o.block), fromNecropsy: true,
         result: o.notCollected ? 'NOT_PRESENT' : 'PENDING', diagnoses: [], comment: '', recut: false, recutNote: '' })) : [],
       grossNoCorrelate: {}, causeOfDeath: { kind: fromNecropsy && n.fate === 'Scheduled euthanasia' ? 'NA' : '', dxId: null, comment: '' },
-      comment: '', extraQuarterHours: 0, extraTimeNote: '', startedAt: null, updatedAt: null, signedBy: null, signedAt: null,
+      comment: '', stainScores: [], extraQuarterHours: 0, extraTimeNote: '', startedAt: null, updatedAt: null, signedBy: null, signedAt: null,
       chargeIds: [], history: [], versions: [], amendments: [],
     };
   }
@@ -2157,11 +2185,20 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const qh = parseInt(input.extraQuarterHours ?? base.extraQuarterHours, 10) || 0;
     if (qh < 0 || qh > 40) fail('Additional pathologist time must be between 0 and 40 quarter hours.');
     const ini = text(input.pathologist ?? base.pathologist, 4).toUpperCase();
+    // IHC scores (open question 26): stain, tissue (optional), method and score; a score that does not fit its method is refused.
+    const stainScores = (Array.isArray(input.stainScores) ? input.stainScores : base.stainScores || []).slice(0, 60).map((x) => {
+      const method = PATH.SCORE_METHODS.some(([k]) => k === x?.method) ? x.method : 'H_SCORE';
+      const stain = text(x?.stain, 80);
+      const read = PATH.readScore(method, x?.score);
+      if (read.problem) fail(`${stain || 'IHC score'}: ${read.problem}.`);
+      return { id: text(x?.id, 20) || `s${nextId()}`, stain, tissue: text(x?.tissue, 60), method, score: read.score, comment: text(x?.comment, 300) };
+    }).filter((x) => x.stain || x.score);
+    if (stainScores.some((x) => !x.stain)) fail('Each IHC score needs the stain it is for.');
     return {
       ...base, tissues, pathologist: /^[A-Z]{2,4}$/.test(ini) ? ini : by(),
       grossNoCorrelate: Object.fromEntries(Object.entries(input.grossNoCorrelate || base.grossNoCorrelate || {}).filter(([id, v]) => v === true && gross.has(Number(id)))),
       causeOfDeath: { kind: ['', 'NA', 'UNDETERMINED', 'DIAGNOSIS'].includes(cod.kind) ? cod.kind : '', dxId: dxIds.has(cod.dxId) ? cod.dxId : null, comment: text(cod.comment, 300) },
-      comment: input.comment === undefined ? base.comment : text(input.comment, 4000),
+      comment: input.comment === undefined ? base.comment : text(input.comment, 4000), stainScores,
       extraQuarterHours: qh, extraTimeNote: text(input.extraTimeNote ?? base.extraTimeNote, 200),
     };
   }
@@ -2203,6 +2240,18 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return { requests: rows, recuts, me: by() };
   }
 
+  // The stains ordered for the animal on any of its requests (the first and its follow-ons), offered when scoring.
+  function stainChoicesOf(subject) {
+    const reqs = new Set(animalRows(subject).map((x) => x.requestId));
+    const names = new Set();
+    for (const r of state.requests) {
+      if (!reqs.has(r.id) || !r.webRequestId) continue;
+      const w = state.ihcRequests.find((x) => x.id === r.webRequestId);
+      for (const st of w?.stains || []) { const n = st.snapshot?.name || st.newAntibody?.name; if (n) names.add(n); }
+    }
+    return [...names].sort();
+  }
+
   function getCase({ params }) {
     const subject = getSubject(params[0]);
     const request = requestOf(subject);
@@ -2222,6 +2271,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       grossFindings: gross, needCauseOfDeath: needCauseOfDeath(subject),
       problems: PATH.signOutProblems(c, { grossFindings: gross, needCauseOfDeath: needCauseOfDeath(subject) }),
       slides: PATH.slidesRead(c), prevId: siblings[i - 1]?.id || null, nextId: siblings[i + 1]?.id || null,
+      stainChoices: stainChoicesOf(subject), scoreMethods: PATH.SCORE_METHODS, intensities: PATH.INTENSITIES,
       charges: c.chargeIds.map((id) => state.charges.find((x) => x.id === id)).filter(Boolean).map(chargeView),
     };
   }
@@ -2264,7 +2314,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const now = clock.now();
     c.status = 'SIGNED'; c.signedBy = by(); c.signedAt = now; c.updatedAt = now;
     c.chargeIds = [...kept.map((x) => x.id), ...created.map((x) => x.id)];
-    c.versions = [...(c.versions || []), { version: c.version, signedBy: c.signedBy, signedAt: now, tissues: structuredClone(c.tissues), causeOfDeath: { ...c.causeOfDeath }, comment: c.comment }];
+    c.versions = [...(c.versions || []), { version: c.version, signedBy: c.signedBy, signedAt: now, tissues: structuredClone(c.tissues), causeOfDeath: { ...c.causeOfDeath }, comment: c.comment, stainScores: structuredClone(c.stainScores || []) }];
     c.history = [...(c.history || []), { at: now, by: by(), action: `Signed out${c.version > 1 ? ` (version ${c.version})` : ''}; ${slides} slide${slides === 1 ? '' : 's'}; ${created.length} charge${created.length === 1 ? '' : 's'} created` }];
     state.pathology[mat(subject)] = c;
     if (!TERMINAL_AREAS.includes(subject.area)) move(subject, nextAreaAfter(request, 'PATHO'), 'Pathology signed out', { via: 'signout', through: slides > 0 });
@@ -2293,6 +2343,45 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return getCase({ params });
   }
 
+  // Image analysis by a pathologist on a request's slides (open question 5): PA001004, one per 6 slides by default; the
+  // pathologist can charge a different number of units for the work actually done, with a note.
+  function imageAnalysisCharge({ params, body }) {
+    const r = getRequest(params[0]);
+    if (r.status === 'Cancelled') fail(`Request ${r.number} is cancelled.`);
+    if (r.chargeType !== 'C') fail(`Request ${r.number} is not charged (charge type ${r.chargeType}).`);
+    const pathologist = String(body.pathologist ?? '').trim().toUpperCase() || by();
+    if (!/^[A-Z]{2,4}$/.test(pathologist)) fail('The pathologist who did the analysis: initials, two to four letters.');
+    const slides = Number(body.slides);
+    if (!Number.isInteger(slides) || slides < 1 || slides > 2000) fail('Enter the number of slides analyzed (a whole number).');
+    const units = body.units === undefined || body.units === '' || body.units === null ? PATH.reviewUnits(slides) : Number(body.units);
+    if (!Number.isInteger(units) || units < 1 || units > 400) fail('Units are a whole number from 1 to 400.');
+    const note = text(body.note, 200);
+    const c = newCharge(r, { section: 'PATH', code: PATH.REVIEW_CODE, units, date: clock.today(),
+      note: `Image analysis, ${slides} slide${slides === 1 ? '' : 's'}${units !== PATH.reviewUnits(slides) ? ` (${units} unit${units === 1 ? '' : 's'} charged, not the usual ${PATH.reviewUnits(slides)})` : ''}${note ? `: ${note}` : ''}` },
+      'EVENT', { review: 'IMAGE_ANALYSIS', reviewSlides: slides, doneBy: pathologist });
+    audit('IMAGE_ANALYSIS_CHARGED', 'request', r.id, `${r.number}: ${slides} slides by ${pathologist}, ${c.code} x ${c.units}${note ? `. ${note}` : ''}`);
+    commit();
+    return { charge: chargeView(c) };
+  }
+
+  // Cytology review (open question 32): PA001004, one per 6 cytology slides signed out on the request. The request
+  // counts the cytology slides it has charged for (cytologySlides), and each sign-out charges the units its new slides
+  // bring (six one-slide reports make one unit); a report amended to more slides adds the difference. Charges voided or
+  // adjusted by billing stay that way, and reports signed before this rule are not charged after the fact.
+  function chargeCytologyReview(request, c) {
+    const add = Math.max(0, (c.slides || 1) - (c.countedSlides || 0));
+    if (!add) return { charge: null, why: '' };
+    if (request.chargeType !== 'C') return { charge: null, why: `not charged: request ${request.number} is not charged (charge type ${request.chargeType})` };
+    if (request.status === 'Cancelled') return { charge: null, why: `not charged: request ${request.number} is cancelled` };
+    const before = request.cytologySlides || 0;
+    const units = PATH.reviewUnits(before + add) - PATH.reviewUnits(before);
+    request.cytologySlides = before + add;
+    c.countedSlides = (c.countedSlides || 0) + add;
+    if (!units) return { charge: null, why: `${request.cytologySlides} cytology slide${request.cytologySlides === 1 ? '' : 's'} on the request: within the unit already charged` };
+    return { charge: newCharge(request, { section: 'PATH', code: PATH.REVIEW_CODE, units, date: clock.today(), subjectId: c.subjectId,
+      note: `Cytology review: ${request.cytologySlides} cytology slide${request.cytologySlides === 1 ? '' : 's'} on the request (one unit per ${PATH.SLIDES_PER_REVIEW_UNIT})` }, 'EVENT', { review: 'CYTOLOGY' }), why: '' };
+  }
+
   function assignPathologist({ body }) {
     const ini = text(body.pathologist, 4).toUpperCase();
     if (ini && !/^[A-Z]{2,4}$/.test(ini)) fail('Pathologist initials are two to four letters.');
@@ -2306,6 +2395,21 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     for (const rid of new Set(subjects.map((s) => s.requestId))) audit('PATHOLOGIST_ASSIGNED', 'request', rid, `${subjects.filter((s) => s.requestId === rid).length} cases to ${ini || 'nobody'}`);
     commit();
     return { assigned: subjects.length };
+  }
+
+  const statDays = (days) => Math.max(1, Math.ceil(days / 2));
+  // A request's due date, changed by hand (a STAT agreed with the investigator, say), with the reason kept.
+  function setDue({ params, body }) {
+    const r = getRequest(params[0]);
+    if (r.status !== 'Open') fail(`Request ${r.number} is ${r.status.toLowerCase()}.`);
+    if (!isDate(body.due)) fail('Enter the due date.');
+    if (body.due < r.received) fail('The due date cannot be before the request was received.');
+    if (body.due === r.due) return { ok: true, changed: 0 };
+    const reason = text(body.reason, 200);
+    audit('REQUEST_DUE_CHANGED', 'request', r.id, `${r.number}: due ${r.due} → ${body.due}${reason ? `. ${reason}` : ''}`);
+    r.due = body.due;
+    commit();
+    return { ok: true, changed: 1 };
   }
 
   // The team member assigned to a request: the contact printed on its tracking sheet (open question 43).
@@ -2376,6 +2480,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
         }),
         causeOfDeath: cod.kind === 'NA' ? 'Not applicable (scheduled euthanasia)' : cod.kind === 'UNDETERMINED' ? 'Undetermined' : cod.kind === 'DIAGNOSIS' && dxById.get(cod.dxId) ? `${dxById.get(cod.dxId).organ}: ${PATH.dxText(dxById.get(cod.dxId))}` : '',
         causeOfDeathComment: cod.comment, comment: c.comment, slides: PATH.slidesRead(c),
+        stainScores: (c.stainScores || []).filter((x) => x.score).map((x) => ({ stain: x.stain, tissue: x.tissue, method: x.method, score: x.score, text: PATH.scoreText(x), comment: x.comment })),
       };
     }
     return {
@@ -4177,7 +4282,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const subject = body.subjectId ? getSubject(body.subjectId) : subjectByPhl(body.phl, { area: 'BLOOD' });
     if (!subject) fail(`${text(body.phl, 20) || 'That'} is not an MHL number in the LIMS.`);
     if (!BW.CYTOLOGY_SPECIMENS.includes(body.specimen)) fail('Choose the specimen.');
-    const c = { id: nextId(), subjectId: subject.id, specimen: body.specimen, stain: BW.CYTOLOGY_STAINS[0], collectedOn: clock.today(), counts: {}, rbc: {}, nrbc: null, platelets: '',
+    const c = { id: nextId(), subjectId: subject.id, specimen: body.specimen, stain: BW.CYTOLOGY_STAINS[0], collectedOn: clock.today(), slides: 1, counts: {}, rbc: {}, nrbc: null, platelets: '',
       description: '', interpretation: '', status: 'DRAFT', version: 1, pathologist: by(), signedBy: null, signedAt: null, versions: [], amendments: [],
       history: [{ at: clock.now(), by: by(), action: 'Started' }] };
     BWS().cytology.push(c);
@@ -4203,6 +4308,11 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (body.specimen != null && BW.CYTOLOGY_SPECIMENS.includes(body.specimen)) c.specimen = body.specimen;
     if (body.stain != null && BW.CYTOLOGY_STAINS.includes(body.stain)) c.stain = body.stain;
     if (body.collectedOn != null && isDate(body.collectedOn)) c.collectedOn = body.collectedOn;
+    if (body.slides != null && body.slides !== '') {
+      const n = Number(body.slides);
+      if (!Number.isInteger(n) || n < 1 || n > 50) fail('Slides reviewed: a whole number from 1 to 50.');
+      c.slides = n;
+    }
     const cells = BW.DIFFERENTIALS[BW.differentialKind(c.specimen)];
     if (body.counts) {
       c.counts = Object.fromEntries(cells.map((k) => {
@@ -4230,11 +4340,13 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (c.status === 'SIGNED') fail('This cytology report is already signed.');
     if (!c.interpretation) fail('Before signing: write the interpretation.');
     Object.assign(c, { status: 'SIGNED', signedBy: by(), signedAt: clock.now(), pathologist: by() });
-    c.versions.push({ version: c.version, signedBy: c.signedBy, signedAt: c.signedAt, snapshot: { specimen: c.specimen, stain: c.stain, counts: c.counts, rbc: c.rbc, nrbc: c.nrbc,
+    c.versions.push({ version: c.version, signedBy: c.signedBy, signedAt: c.signedAt, snapshot: { specimen: c.specimen, stain: c.stain, slides: c.slides || 1, counts: c.counts, rbc: c.rbc, nrbc: c.nrbc,
       platelets: c.platelets, description: c.description, interpretation: c.interpretation } });
     c.history.push({ at: clock.now(), by: by(), action: `Signed out (version ${c.version})` });
     const subject = getSubject(c.subjectId);
-    audit('CYTOLOGY_SIGNED', 'request', subject.requestId, `${subject.phl}: ${c.specimen}, version ${c.version}`);
+    const { charge, why } = chargeCytologyReview(requestOf(subject), c);
+    if (charge) c.chargeIds = [...(c.chargeIds || []), charge.id];
+    audit('CYTOLOGY_SIGNED', 'request', subject.requestId, `${subject.phl}: ${c.specimen}, version ${c.version}${charge ? `; ${charge.code} x ${charge.units}` : why ? `; ${why}` : ''}`);
     commit();
     return cytologyDetail({ params });
   }
@@ -4273,6 +4385,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const groupKeys = [...s.groups.map((g) => g.code), ...(animals.some((a) => !a.groupCode) ? ['(none)'] : [])];
     const latest = (a, kind) => BWS().results.filter((r) => matOfId(r.subjectId) === a.id && r.kind === kind && r.status === 'RELEASED')
       .sort((x, y) => `${y.testedOn}${y.testedAt}`.localeCompare(`${x.testedOn}${x.testedAt}`))[0];
+    const control = controlOf(s, groupKeys.filter((k) => animals.some((a) => (a.groupCode || '(none)') === k)));
     const tables = ['HEMATOLOGY', 'CHEMISTRY'].map((kind) => {
       const rows = animals.map((a) => ({ a, r: latest(a, kind) })).filter((x) => x.r);
       const order = (kind === 'HEMATOLOGY' ? BW.HEMATOLOGY : BW.CHEMISTRY).map((x) => x.code);
@@ -4286,13 +4399,15 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
         for (const p of points) if (p.range && (Number.isFinite(p.range.low) || Number.isFinite(p.range.high))) { const k = JSON.stringify([p.range.low ?? null, p.range.high ?? null]); rangeCount.set(k, (rangeCount.get(k) || 0) + 1); }
         const common = [...rangeCount].sort((x, y) => y[1] - x[1])[0];
         const range = common ? { low: JSON.parse(common[0])[0], high: JSON.parse(common[0])[1] } : null;
+        const valuesOf = (g) => rows.filter(({ a }) => (a.groupCode || '(none)') === g).map(({ r }) => r.analytes.find((x) => x.code === code)?.value).filter((v) => v != null);
+        const ps = dunnettByGroup(groupKeys, valuesOf, control);
         return { code, name: info?.name || code, unit: info?.unit || '', range, points: points.map(({ range: _r, ...p }) => p), groups: groupKeys.map((g) => {
-          const d = describe(rows.filter(({ a }) => (a.groupCode || '(none)') === g).map(({ r }) => r.analytes.find((x) => x.code === code)?.value).filter((v) => v != null));
-          return { code: g, n: d.n, mean: sig(d.mean), sd: sig(d.sd), ciLow: sig(d.ciLow), ciHigh: sig(d.ciHigh) };
+          const d = describe(valuesOf(g));
+          return { code: g, n: d.n, mean: sig(d.mean), sd: sig(d.sd), ciLow: sig(d.ciLow), ciHigh: sig(d.ciHigh), p: ps[g] ?? null };
         }) };
       }) };
     });
-    return { study: { id: s.id, zap: s.zap, title: s.title }, groupKeys, groups: s.groups, tables,
+    return { study: { id: s.id, zap: s.zap, title: s.title }, groupKeys, groups: s.groups, control, tables,
       cytology: BWS().cytology.filter((c) => animals.some((a) => a.id === matOfId(c.subjectId))).map(cytologySummary) };
   }
 
@@ -4327,13 +4442,18 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const requests = [...new Set(animals.map((a) => a.requestId))].map((id) => state.requests.find((r) => r.id === id)).filter(Boolean);
     return {
       study: { id: s.id, zap: s.zap, title: s.title, piName: piName(s.pi), inst: s.pi?.inst || '', acuc: s.acuc, protocolName: protocol.name, trimProtocolName: protocol.trimName || '' },
-      groups, keys: groups.map((g) => g.code), reference: groups[0]?.code || null, animals, keyOf,
+      groups, keys: groups.map((g) => g.code), reference: controlOf(s, groups.map((g) => g.code)), animals, keyOf,
       requests: requests.map((r) => ({ id: r.id, number: r.number, type: REQUEST_TYPES[r.type].name, received: r.received })),
       notes: s.reportNotes || { necropsy: '', pathology: '' }, printedAt: clock.now(), printedBy: by(),
     };
   }
-  // p value of each group's incidence against the reference group's; null for the reference group itself.
-  const pVersusReference = (cells) => cells.map((c, i) => (i === 0 || c.group === '(none)' ? null : fisherExact(c.affected, c.examined - c.affected, cells[0].affected, cells[0].examined - cells[0].affected)));
+  // p value of each group's incidence against the control group's (the reference); null for the control itself.
+  const pVersusReference = (cells, reference) => {
+    const ri = reference == null ? 0 : cells.findIndex((c) => c.group === reference);
+    if (ri < 0) return cells.map(() => null);
+    const ref = cells[ri];
+    return cells.map((c, i) => (i === ri || c.group === '(none)' ? null : fisherExact(c.affected, c.examined - c.affected, ref.affected, ref.examined - ref.affected)));
+  };
 
   function studyNecropsyReport({ params }) {
     const s = getStudy(params[0]);
@@ -4350,7 +4470,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     });
     const incidence = det.incidence.map((r) => {
       const cells = base.keys.map((g) => ({ group: g, affected: r.byGroup[g] || 0, examined: det.examined[g] || 0 }));
-      return { organ: r.organ, finding: r.morphology, cells, p: pVersusReference(cells) };
+      return { organ: r.organ, finding: r.morphology, cells, p: pVersusReference(cells, base.reference) };
     });
     return { ...rest, animals, approved: animals.filter((a) => a.necropsy === 'APPROVED').length, examined: det.examined, incidence,
       absolute: det.absolute, relative: det.relative, bloodwork: studyBloodwork({ params }) };
@@ -4364,7 +4484,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const keys = base.keys.filter((k) => sum.groupKeys.includes(k));
     const incidence = sum.incidence.map((r) => {
       const cells = keys.map((g) => ({ group: g, ...r.byGroup[g] }));
-      return { organ: r.organ, term: r.term, neoplasm: r.neoplasm, cells, p: pVersusReference(cells) };
+      return { organ: r.organ, term: r.term, neoplasm: r.neoplasm, cells, p: pVersusReference(cells, base.reference) };
     });
     const signed = base.animals.filter((a) => state.pathology[mat(a)]?.status === 'SIGNED');
     // Neoplasms by organ: animals with each neoplasm, benign or malignant primary, or metastatic.
@@ -4380,7 +4500,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const examinedIn = (organ, g) => sum.examined?.[organ]?.[g] || 0;
     const neoplasms = [...neo.values()].map((r) => {
       const cells = keys.map((g) => ({ group: g, affected: r.animals[g]?.size || 0, examined: examinedIn(r.organ, g) }));
-      return { organ: r.organ, term: r.term, kind: r.kind, cells, p: pVersusReference(cells) };
+      return { organ: r.organ, term: r.term, kind: r.kind, cells, p: pVersusReference(cells, base.reference) };
     }).sort((x, y) => x.organ.localeCompare(y.organ) || x.kind.localeCompare(y.kind) || x.term.localeCompare(y.term));
     const animals = base.animals.map((a) => {
       const c = state.pathology[mat(a)];
@@ -5328,10 +5448,39 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const ids = new Set(subjects.map((s) => s.id));
     const imgs = WSI().images.filter((x) => x.status === 'MATCHED' && ids.has(x.subjectId));
     const charged = chargesOf(r).filter((c) => c.status !== 'VOID' && SCAN_CODES.includes(c.code));
-    return SCAN_CODES.map((code) => ({ code, description: codeInfo(code)?.description || '',
-      images: imgs.filter((x) => WSIX.scanCharge(x.scannerId, x).code === code).length,
-      charged: charged.filter((c) => c.code === code).reduce((n, c) => n + Number(c.units || 0), 0) }))
-      .filter((x) => x.images || x.charged);
+    // Slides imaged: an MHL number's block and slide once per scan code, so a rescan of the same slide is not counted
+    // again (an image with no block or slide counts on its own).
+    // A slide is its MHL number, block and slide number; with no slide number, the stain on the label tells slides of one
+    // block apart (B2 H&E, B2 CD8); with neither, the image counts on its own.
+    const slideKey = (x) => (x.slide ? `${x.subjectId}|${String(x.block || '').toUpperCase()}|${String(x.slide).replace(/^0+/, '')}`
+      : x.block && x.stain ? `${x.subjectId}|${String(x.block).toUpperCase()}|stain:${String(x.stain).toUpperCase()}` : `img${x.id}`);
+    return SCAN_CODES.map((code) => {
+      const mine = imgs.filter((x) => WSIX.scanCharge(x.scannerId, x).code === code);
+      const slides = new Set(mine.map(slideKey)).size;
+      const done = charged.filter((c) => c.code === code).reduce((n, c) => n + Number(c.units || 0), 0);
+      return { code, description: codeInfo(code)?.description || '', images: mine.length, slides, charged: done, proposed: Math.max(0, slides - done) };
+    }).filter((x) => x.images || x.charged);
+  }
+
+  // Scan charges proposed from the slide images (open question 78): one per slide imaged with each scan code, less what
+  // the request has been charged for that code; staff approve them here. The charge is for the whole request, as PHL.exe
+  // staff entered scan charges.
+  function addProposedScanCharges({ params, body }) {
+    const r = getRequest(params[0]);
+    if (r.status === 'Cancelled') fail(`Request ${r.number} is cancelled.`);
+    if (r.chargeType !== 'C') fail(`Request ${r.number} is not charged (charge type ${r.chargeType}).`);
+    // codes: the codes ticked, each with the units shown ({ code, units }, or just the code); never more than is proposed
+    // now, so images imported after the page was shown are not charged unseen.
+    const picked = (Array.isArray(body.codes) ? body.codes : []).map((x) => (typeof x === 'object' && x ? { code: String(x.code), units: Number(x.units) } : { code: String(x), units: null }));
+    if (!picked.length) fail('Tick the scan charges to add.');
+    const all = scanSummary(r, subjectsOf(r));
+    const sum = picked.map((p) => { const x = all.find((y) => y.code === p.code); return x && x.proposed > 0 ? { ...x, units: p.units > 0 ? Math.min(p.units, x.proposed) : x.proposed } : null; }).filter(Boolean);
+    if (!sum.length) fail('No scan charges are proposed for those codes: every slide imaged is charged already.');
+    const made = sum.map((x) => newCharge(r, { section: 'IMAGE', code: x.code, units: x.units, date: clock.today(),
+      note: `Slide scanning: ${x.slides} slide${x.slides === 1 ? '' : 's'} imaged; ${x.units} added from the slides imaged` }, 'MANUAL', { scanProposal: true }));
+    audit('SCAN_CHARGES_ADDED', 'request', r.id, `${r.number}: ${made.map((c) => `${c.code} x ${c.units}`).join(', ')}, proposed from the slide images`);
+    commit();
+    return { charges: made.map(chargeView) };
   }
 
   function editScanner({ params, body }) {
@@ -5680,6 +5829,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['GET', /^\/api\/studies\/(\d+)$/, studyDetail],
     ['PATCH', /^\/api\/studies\/(\d+)$/, editStudy],
     ['PUT', /^\/api\/studies\/(\d+)\/groups$/, setGroups],
+    ['PUT', /^\/api\/studies\/(\d+)\/control$/, setControlGroup],
     ['GET', /^\/api\/studies\/(\d+)\/export\.csv$/, studyCsv],
     ['PATCH', /^\/api\/subjects\/(\d+)$/, editSubject],
     ['GET', /^\/api\/requests\/(\d+)\/groups$/, requestGroups],
@@ -5717,7 +5867,10 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['GET', /^\/api\/requests\/(\d+)\/pathology$/, requestPathology],
     ['GET', /^\/api\/requests\/(\d+)\/pathology\.csv$/, ({ params }) => { const r = getRequest(params[0]); return pathologyCsv(subjectsOf(r), `${r.number}-pathology.csv`); }],
     ['POST', /^\/api\/requests\/(\d+)\/add-pathology$/, addPathologyArea],
+    ['POST', /^\/api\/requests\/(\d+)\/image-analysis$/, imageAnalysisCharge],
+    ['POST', /^\/api\/requests\/(\d+)\/scan-charges$/, addProposedScanCharges],
     ['PUT', /^\/api\/requests\/(\d+)\/assign$/, assignRequest],
+    ['PUT', /^\/api\/requests\/(\d+)\/due$/, setDue],
     ['PUT', /^\/api\/requests\/(\d+)\/animal-list$/, updateAnimalList],
     ['GET', /^\/api\/ihc\/assays$/, listAssays],
     ['GET', /^\/api\/ihc\/choices$/, assayChoices],

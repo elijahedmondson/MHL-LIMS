@@ -29,6 +29,8 @@ export async function renderStudy(app, id, view) {
           ${s.groups.map((g, i) => groupRow(g, i)).join('')}
         </tbody></table>
         <div class="actions" style="margin-top:10px"><button class="btn small quiet" type="button" id="addg">Add group</button><button class="btn small" type="button" id="saveg">Save groups</button></div>
+        ${s.groups.length > 1 ? `<div class="row small" style="margin-top:8px"><label for="ctrl">Control group</label><select id="ctrl" class="inp" style="width:auto">${options(s.groups.map((g) => [g.code, `${g.code}${g.name ? `, ${g.name}` : ''}`]), d.control || '')}</select>
+          <span class="muted">the group the study reports compare with (Fisher's exact test for incidence, Dunnett's test for weights and bloodwork)</span></div>` : ''}
 
         <h2 class="section">Study details</h2>
         <form class="form" id="details" style="grid-template-columns:1fr 1fr">
@@ -68,7 +70,7 @@ export async function renderStudy(app, id, view) {
         <p class="small muted">Approved necropsies only. Points are animals; the gray point and bars are the group mean and 95% confidence interval.</p>
         <div class="legend">${d.groupKeys.filter((g) => series.some((x) => x.groups.some((y) => y.code === g))).map((g) => `<span><svg width="12" height="12"><circle cx="6" cy="6" r="5" fill="${colors[g]}"/></svg>${esc(g)}${s.groups.find((x) => x.code === g)?.name ? ` ${esc(s.groups.find((x) => x.code === g).name)}` : ''}</span>`).join('')}
           <span><svg width="12" height="12"><circle cx="6" cy="6" r="4.5" fill="#777"/></svg>Female</span><span><svg width="12" height="12"><path d="M6 1 L11 11 L1 11 Z" fill="#777"/></svg>Male</span></div>
-        ${summaryTable(series)}
+        ${summaryTable(series)}${s.groups.length > 1 && d.control ? `<p class="small muted">* p &lt; 0.05, ** p &lt; 0.01 compared with the control group, ${esc(d.control)}, Dunnett's test (two-sided, adjusted for the comparisons with the control).</p>` : ''}
         <div class="charts">${series.map((x) => dotPlot(x, colors)).join('')}</div>`
       : '<p class="empty">No approved necropsies with weights yet.</p>'}
     </section>
@@ -95,6 +97,7 @@ export async function renderStudy(app, id, view) {
   $$('[data-view]', app).forEach((b) => b.addEventListener('click', () => { location.hash = `#/study/${id}?view=${b.dataset.view}`; }));
   $('#csv').addEventListener('click', (e) => act(e.currentTarget, () => download(`/api/studies/${id}/export.csv`), (f) => `Downloaded ${f.name}`));
   $('#protopdf').addEventListener('click', (e) => act(e.currentTarget, () => download(`/api/studies/${id}/protocol.pdf`), (f) => `Downloaded ${f.name}`));
+  $('#ctrl')?.addEventListener('change', (e) => act(e.target, async () => { await api('PUT', `/api/studies/${id}/control`, { group: e.target.value }); await reload(); }, 'Control group saved'));
   $('#addg').addEventListener('click', () => { $('#groups tbody').insertAdjacentHTML('beforeend', groupRow({ code: '', name: '', sex: '', treatment: '' }, $$('#groups tbody tr').length)); });
   $('#groups').addEventListener('click', (e) => { const b = e.target.closest('[data-rmg]'); if (b) b.closest('tr').remove(); });
   $('#saveg').addEventListener('click', (e) => act(e.currentTarget, async () => {
@@ -127,7 +130,7 @@ function summaryTable(series) {
   return `<table class="t" style="margin-top:8px"><thead><tr><th>Measure</th>${groups.map((g) => `<th class="n">${esc(g)}<br><span class="small muted" style="font-weight:400">mean ± SD (n)</span></th>`).join('')}</tr></thead><tbody>
     ${series.map((x) => `<tr><td>${esc(x.label)} <span class="small muted">${esc(x.unit)}</span></td>${groups.map((g) => {
       const s = x.groups.find((y) => y.code === g);
-      return `<td class="n">${s ? `${fmt(s.mean)}${s.sd != null ? ` ± ${fmt(s.sd)}` : ''} <span class="muted">(${s.n})</span>` : ''}</td>`;
+      return `<td class="n">${s ? `${fmt(s.mean)}${s.sd != null ? ` ± ${fmt(s.sd)}` : ''} <span class="muted">(${s.n})</span>${s.p == null ? '' : s.p < 0.01 ? '<sup class="sig">**</sup>' : s.p < 0.05 ? '<sup class="sig">*</sup>' : ''}` : ''}</td>`;
     }).join('')}</tr>`).join('')}
   </tbody></table>`;
 }

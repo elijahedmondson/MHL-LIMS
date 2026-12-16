@@ -542,3 +542,4 @@ details.person[open] summary { margin-bottom: 8px; }
   .kpis b { font-size: 18px; }
 }
 tr.leftout td { color: var(--muted, #777); background: #f4f4f4; }
+sup.sig { color: var(--bad); font-weight: 700; margin-left: 2px; }

@@ -549,6 +549,7 @@ details.person[open] summary { margin-bottom: 8px; }
   .kpis b { font-size: 18px; }
 }
 tr.leftout td { color: var(--muted, #777); background: #f4f4f4; }
+sup.sig { color: var(--bad); font-weight: 700; margin-left: 2px; }
 
 </style>
 </head>
@@ -883,7 +884,82 @@ function fisherExact(a, b, c, d) {
   return Math.min(1, Math.round(p * 1e12) / 1e12);   // rounding noise from adding the terms
 }
 
-return { tCritical95, describe, sig, fisherExact };
+// ---------- Dunnett's test (open question 55) ----------
+// Standard normal distribution function, from the complementary error function (W. J. Cody's rational
+// approximations as in Numerical Recipes erfcc; relative error under 1.2e-7).
+function erfc(x) {
+  const z = Math.abs(x);
+  const t = 1 / (1 + 0.5 * z);
+  const r = t * Math.exp(-z * z - 1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 + t * (-0.18628806 + t * (0.27886807
+    + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277)))))))));
+  return x >= 0 ? r : 2 - r;
+}
+const normalCdf = (x) => 0.5 * erfc(-x / Math.SQRT2);
+function logGamma(x) {
+  const c = [76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5];
+  let y = x; const tmp = x + 5.5 - (x + 0.5) * Math.log(x + 5.5);
+  let ser = 1.000000000190015;
+  for (const k of c) ser += k / ++y;
+  return -tmp + Math.log((2.5066282746310005 * ser) / x);
+}
+// Simpson's rule on [a, b] with n (even) intervals.
+function simpson(f, a, b, n) {
+  const h = (b - a) / n;
+  let s = f(a) + f(b);
+  for (let i = 1; i < n; i++) s += (i % 2 ? 4 : 2) * f(a + i * h);
+  return (s * h) / 3;
+}
+// P(max |T_i| < c) for Dunnett's statistics T_i = (mean_i - mean_control) / (s * sqrt(1/n_i + 1/n_control)), whose
+// correlations are lambda_i * lambda_j with lambda_i = sqrt(n_i / (n_i + n_control)), and df degrees of freedom for s.
+function dunnettProbability(c, lambdas, df) {
+  const inner = (cs) => simpson((z) => {
+    let p = Math.exp(-z * z / 2) / Math.sqrt(2 * Math.PI);
+    for (const l of lambdas) {
+      const r = Math.sqrt(1 - l * l);
+      p *= normalCdf((cs - l * z) / r) - normalCdf((-cs - l * z) / r);
+      if (p < 1e-300) return 0;
+    }
+    return p;
+  }, -7, 7, 112);
+  if (!Number.isFinite(df) || df > 2000) return inner(c);
+  // s = sqrt(chi-square(df) / df): density df^(df/2) s^(df-1) e^(-df s^2 / 2) / (Gamma(df/2) 2^(df/2 - 1)).
+  const logK = (df / 2) * Math.log(df) - logGamma(df / 2) - (df / 2 - 1) * Math.LN2;
+  const dens = (s) => (s <= 0 ? 0 : Math.exp(logK + (df - 1) * Math.log(s) - (df * s * s) / 2));
+  const lo = Math.max(0, 1 - 9 / Math.sqrt(df)); const hi = 1 + 9 / Math.sqrt(df) + (df < 4 ? 4 : 0);
+  const f = (s) => { const d = dens(s); return d ? d * inner(c * s) : 0; };
+  // Few degrees of freedom: most of the change is at small s (c is large), so that part gets a finer grid.
+  if (df < 4) { const cut = Math.min(hi, 6 / c); return Math.min(1, simpson(f, 0, cut, 160) + simpson(f, cut, hi, 120)); }
+  return Math.min(1, simpson(f, lo, hi, 80));
+}
+// Dunnett's test of each group against the control: groups = [[values], ...], control = its index. Returns, for each
+// group, { diff, t, p } (p two-sided, adjusted for the comparisons with the control), or null for the control and for
+// groups with no values. Uses the pooled variance of all the groups (one-way ANOVA), as Dunnett's test does.
+function dunnett(groups, control) {
+  const xs = groups.map((g) => (g || []).filter((v) => typeof v === 'number' && Number.isFinite(v)));
+  const used = xs.map((g, i) => ({ g, i })).filter(({ g }) => g.length > 0);
+  const out = xs.map(() => null);
+  if (!xs[control]?.length || used.length < 2) return out;
+  const n = used.reduce((a, { g }) => a + g.length, 0);
+  const df = n - used.length;
+  if (df < 1) return out;
+  const mean = (g) => g.reduce((a, b) => a + b, 0) / g.length;
+  const sse = used.reduce((a, { g }) => { const m = mean(g); return a + g.reduce((b, v) => b + (v - m) ** 2, 0); }, 0);
+  const s = Math.sqrt(sse / df);
+  if (!(s > 0)) return out;   // no variation within any group: no test
+  const n0 = xs[control].length; const m0 = mean(xs[control]);
+  const others = used.filter(({ i }) => i !== control);
+  const lambdas = others.map(({ g }) => Math.sqrt(g.length / (g.length + n0)));
+  for (const { g, i } of others) {
+    const diff = mean(g) - m0;
+    const se = s * Math.sqrt(1 / g.length + 1 / n0);
+    const t = diff / se;
+    const p = Math.max(0, Math.min(1, 1 - dunnettProbability(Math.abs(t), lambdas, df)));
+    out[i] = { diff, t, p: Math.round(p * 1e6) / 1e6 };
+  }
+  return out;
+}
+
+return { tCritical95, describe, sig, fisherExact, normalCdf, dunnettProbability, dunnett };
 });
 
 __define('defs', function () {
@@ -1374,7 +1450,7 @@ function estimateIhc(draft, assayById, { addOn = false } = {}) {
     else if (a && a.kind === 'IF') assumptions.add(`${a.name}: non-Opal immunofluorescence has no code of its own, so it is estimated as HP006004 per slide.`);
   }
   if (scanning && stains.some(({ a }) => a && isFluorescent(a))) assumptions.add('Fluorescent slides are scanned on the Akoya system (HP001009) instead of the Aperio.');
-  if (draft.importance === 'STAT') assumptions.add('STAT: the CY2027 list has no STAT surcharge code, so none is estimated.');
+  if (draft.importance === 'STAT') assumptions.add('STAT: there is no STAT surcharge; STAT moves the work up and brings its due date forward.');
   if (addOn && stains.length) assumptions.add('The stained slides are cut from blocks this request already makes, so each is estimated as an additional section (HP004002).');
   const lines = [...units].map(([k, u]) => { const [section, code] = k.split('|'); return { section, code, units: u }; });
   const order = ['TRIM_EMBED', 'MICROTOMY', 'STAIN', 'IMAGE'];
@@ -1558,6 +1634,20 @@ const DISTRIBUTION = ['Focal', 'Multifocal', 'Focally extensive', 'Diffuse'];
 const LATERALITY = ['Left', 'Right', 'Bilateral', 'Unilateral'];
 const BEHAVIOR = ['Benign', 'Malignant', 'Uncertain'];
 const ORIGIN = ['Primary', 'Metastatic'];
+// IHC scoring beside the descriptive diagnoses (open question 26): an H-score, a percent of cells positive, or the
+// intensity, per stain (and tissue, if more than one was scored).
+const SCORE_METHODS = [['H_SCORE', 'H-score (0 to 300)'], ['PERCENT', 'Percent positive'], ['INTENSITY', 'Intensity (0 to 3+)']];
+const INTENSITIES = ['0', '1+', '2+', '3+'];
+// A score as typed, checked: { score } or { problem }. value '' means not scored yet.
+function readScore(method, value) {
+  const v = String(value ?? '').trim().replace(/%$/, '');
+  if (!v) return { score: '' };
+  if (method === 'H_SCORE') { const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= 300 ? { score: String(n) } : { problem: 'an H-score is a whole number from 0 to 300' }; }
+  if (method === 'PERCENT') { const n = Number(v); return Number.isFinite(n) && n >= 0 && n <= 100 ? { score: String(Math.round(n * 10) / 10) } : { problem: 'a percent positive is from 0 to 100' }; }
+  if (method === 'INTENSITY') { const k = v.replace(/\s+/g, ''); const m = INTENSITIES.find((x) => x === k || x === `${k}+`); return m ? { score: m } : { problem: 'an intensity is 0, 1+, 2+ or 3+' }; }
+  return { problem: 'choose how it is scored' };
+}
+const scoreText = (x) => `${x.score}${x.method === 'PERCENT' ? '%' : ''} (${(SCORE_METHODS.find(([k]) => k === x.method)?.[1] || '').replace(/ \(.*\)$/, '').replace('Percent positive', 'positive')})`;
 
 const ORGANS = [
   'Brain', 'Spinal cord', 'Pituitary gland', 'Eyes', 'Harderian glands', 'Nasal cavity', 'Salivary glands', 'Thyroid glands', 'Parathyroid glands',
@@ -1672,8 +1762,15 @@ function signOutProblems(c, { grossFindings = [], needCauseOfDeath = false } = {
   if (needCauseOfDeath && !c.causeOfDeath?.kind) p.push('record the cause of death (the animal was found dead or euthanized moribund)');
   if (c.causeOfDeath?.kind === 'DIAGNOSIS' && !c.causeOfDeath.dxId) p.push('choose the diagnosis that caused death');
   if (c.extraQuarterHours > 0 && !String(c.extraTimeNote || '').trim()) p.push('describe the additional pathologist time');
+  for (const x of c.stainScores || []) if (!x.score) p.push(`give the ${x.method === 'H_SCORE' ? 'H-score' : x.method === 'PERCENT' ? 'percent positive' : 'intensity'} for ${x.stain || 'the stain'}${x.tissue ? ` in ${x.tissue}` : ''}, or remove the row`);
   return p;
 }
+
+// Pathologist review by the slide (the lab, December 2026: open questions 5 and 32): image analysis and cytology review
+// are charged as pathologist labor (PA001004), one unit per 6 slides by default (7 slides is 2).
+const REVIEW_CODE = 'PA001004';
+const SLIDES_PER_REVIEW_UNIT = 6;
+const reviewUnits = (slides) => (slides > 0 ? Math.ceil(slides / SLIDES_PER_REVIEW_UNIT) : 0);
 
 // Charges a sign-out creates: PA001002 per glass slide read and PA001004 per quarter hour of extra pathologist time.
 // After an amendment only what goes beyond what was already billed (released, plus adjustments) is charged.
@@ -1749,7 +1846,7 @@ function summarizePathology(cases, groupKeys) {
   return { examined, incidence, neoplasms: neo, animals, tabulated: shown, notRead };
 }
 
-return { RESULTS, SEVERITY, DISTRIBUTION, LATERALITY, BEHAVIOR, ORIGIN, ORGANS, PAIRED, DIAGNOSES, findDiagnosis, diagnosesFor, gradeWord, dxText, dxMark, isRead, slidesRead, signOutProblems, signOutCharges, summarizePathology };
+return { RESULTS, SEVERITY, DISTRIBUTION, LATERALITY, BEHAVIOR, ORIGIN, SCORE_METHODS, INTENSITIES, readScore, scoreText, ORGANS, PAIRED, DIAGNOSES, findDiagnosis, diagnosesFor, gradeWord, dxText, dxMark, isRead, slidesRead, signOutProblems, REVIEW_CODE, SLIDES_PER_REVIEW_UNIT, reviewUnits, signOutCharges, summarizePathology };
 });
 
 __define('necrules', function () {
@@ -7127,7 +7224,7 @@ const NASX = __require('nasimport');
 const WC = __require('workcharges');
 const LR = __require('labreports');
 const { DEFAULT_PER_SLIDE_UL } = __require('dilution');
-const { describe, sig, fisherExact } = __require('stats');
+const { describe, sig, fisherExact, dunnett } = __require('stats');
 const { AREAS, AREA_ORDER, TERMINAL_AREAS, REQUEST_TYPES, DEFAULT_TYPE, OLD_TYPE_CODES, REQUEST_FIXATIVES, TISSUE_DISPOSITIONS, ihcFixativeOf, SPECIES, DICTIONARIES, NECROPSY_EXTRAS, PERFUSION_CODES, PATHOLOGISTS } = __require('defs');
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -7445,6 +7542,8 @@ function upgradeToV4(state) {
   state.sendCt ??= null;
   state.protocols ||= PROT.starterProtocols();
   state.bloodwork ||= { runs: [], results: [], cytology: [], ranges: {} };
+  // Cytology signed before cytology review was charged (December 2026) counts as charged, so it is not charged later.
+  for (const c of state.bloodwork.cytology || []) if (c.countedSlides == null && (c.status === 'SIGNED' || c.versions?.length)) c.countedSlides = c.slides || 1;
   state.settings.instrumentFolders ||= { chemistry: '', hematology: '' };
   for (const st of state.studies) {
     if (st.necropsyProtocolId == null) st.necropsyProtocolId = st.protocolId ?? 1;
@@ -7961,7 +8060,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
         pathologist: pathologists.join(', ') || (order?.pathologist && order.pathologist !== PATHOLOGISTS[0] ? order.pathologist : ''),
         zap: study?.zap || '', studyTitle: study?.title || '', acuc: study?.acuc || '', description: r.description || '',
         nasNumber: nas?.number || '', approvedBudget: nas?.authorized ?? null, estimatedCost: r.estimateTotal, received: r.received, due: r.due,
-        chargeType: r.chargeType, estTurnaroundDays: REQUEST_TYPES[r.type].days, ihcNumber: order?.number || '', printedOn: clock.today(),
+        chargeType: r.chargeType, estTurnaroundDays: r.priority === 'S' ? statDays(REQUEST_TYPES[r.type].days) : REQUEST_TYPES[r.type].days, ihcNumber: order?.number || '', printedOn: clock.today(),
       },
       columns, groups, count: subjects.length,
     };
@@ -8471,7 +8570,8 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     if (manual) { const problem = requestNumberProblem(lab, manual); if (problem) fail(problem); }
     const number = follow ? nextFollowOnNumber(follow.root, lab) : manual || nextRequestNumber(lab, today, { take: true });
     const request = {
-      id: nextId(), number, lab, type, status: 'Open', received: today, due: addDays(today, def.days), completed: null,
+      // STAT brings the due date forward (half the type's turnaround) instead of adding a surcharge (open question 4).
+      id: nextId(), number, lab, type, status: 'Open', received: today, due: addDays(today, prio === 'S' ? statDays(def.days) : def.days), completed: null,
       pi: { ...pi }, nasId: nas?.id ?? null, project: text(project, 40), studyId, priority: prio, species, fixative: fix,
       areas: workAreas, description: text(description, 1000), chargeType: 'C', estimateLines, estimateTotal: R.sumMoney(estimateLines.map((l) => l.amount)),
       webRequestId, createdBy: by(), createdAt: clock.now(), numberEnteredByHand: !!manual, tissueDisp: disp,
@@ -8575,7 +8675,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
 
   // Pathologist labor (PA001004) is only for time beyond reading the slides (consults, image analysis, special scoring),
   // so a hand-entered one says what it was for (the lab, December 2026: open question 22).
-  const NOTE_NEEDED = { PA001004: 'Say what the extra pathologist time was for (a consult, image analysis or special scoring).' };
+  const NOTE_NEEDED = { PA001004: 'Say what the pathologist time was for (a consult, special scoring, image analysis or cytology review).' };
   function addCharge({ params, body }) {
     const r = getRequest(params[0]);
     const want = NOTE_NEEDED[text(body.code, 10).toUpperCase()];
@@ -8839,9 +8939,31 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const inUse = state.subjects.filter((x) => x.studyId === s.id && removed.includes(x.groupCode));
     if (inUse.length) fail(`Group ${inUse[0].groupCode} still has animals assigned. Move them first.`);
     s.groups = groups;
+    if (s.controlGroup && !groups.some((g) => g.code === s.controlGroup)) delete s.controlGroup;
     audit('GROUPS_SET', 'study', s.id, groups.map((g) => g.code).join(', '));
     commit();
     return { groups };
+  }
+
+  // The control group the study reports compare with (open question 55): chosen on the study, the first group if not.
+  const controlOf = (s, keys = s.groups.map((g) => g.code)) => (s.controlGroup && keys.includes(s.controlGroup) ? s.controlGroup : keys.find((k) => k !== '(none)') || null);
+  function setControlGroup({ params, body }) {
+    const s = getStudy(params[0]);
+    const code = text(body.group, 20);
+    if (code && !s.groups.some((g) => g.code === code)) fail(`Group ${code} is not one of the study's groups.`);
+    if (code && !studyAnimals(s).some((a) => a.groupCode === code)) fail(`Group ${code} has no animals, so it cannot be the control group.`);
+    if (code) s.controlGroup = code; else delete s.controlGroup;
+    audit('STUDY_CONTROL_GROUP', 'study', s.id, `${s.zap}: control group ${code || `(the first group, ${s.groups[0]?.code || 'none'})`}`);
+    commit();
+    return { ok: true, controlGroup: controlOf(s) };
+  }
+  // Dunnett's test of each group's values against the control group's, as p values by group code ('(none)' is not tested).
+  function dunnettByGroup(keys, valuesOf, control) {
+    const tested = keys.filter((k) => k !== '(none)');
+    const ci = tested.indexOf(control);
+    if (ci < 0) return {};
+    const res = dunnett(tested.map(valuesOf), ci);
+    return Object.fromEntries(tested.map((k, i) => [k, res[i] ? res[i].p : null]));
   }
 
   function editSubject({ params, body }) {
@@ -8962,13 +9084,16 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const groupKeys = [...s.groups.map((g) => g.code), ...(animals.some((a) => !a.groupCode) ? ['(none)'] : [])];
     const keyOf = (a) => a.groupCode || '(none)';
 
+    const control = controlOf(s, groupKeys.filter((k) => animals.some((a) => keyOf(a) === k)));
     const series = (label, unit, pick) => {
       const points = approved.map(({ a, n }) => ({ phl: a.phl, label: a.label, group: keyOf(a), sex: a.sex || 'U', value: pick(n) }))
         .filter((p) => typeof p.value === 'number' && Number.isFinite(p.value));
       if (!points.length) return null;
+      const valuesOf = (code) => points.filter((p) => p.group === code).map((p) => p.value);
+      const ps = dunnettByGroup(groupKeys, valuesOf, control);
       const groups = groupKeys.map((code) => {
-        const d = describe(points.filter((p) => p.group === code).map((p) => p.value));
-        return { code, name: groupName(code), n: d.n, mean: sig(d.mean), sd: sig(d.sd), ciLow: sig(d.ciLow), ciHigh: sig(d.ciHigh) };
+        const d = describe(valuesOf(code));
+        return { code, name: groupName(code), n: d.n, mean: sig(d.mean), sd: sig(d.sd), ciLow: sig(d.ciLow), ciHigh: sig(d.ciHigh), p: ps[code] ?? null };
       }).filter((g) => g.n > 0);
       return { label, unit, groups, points };
     };
@@ -8998,7 +9123,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const reqIds = new Set(animals.map((a) => a.requestId));
     const requests = state.requests.filter((r) => reqIds.has(r.id) || (r.followOf && reqIds.has(r.followOf))).sort((x, y) => x.id - y.id).map((r) => ({ id: r.id, number: r.number }));
     return {
-      study: { ...s, piName: piName(s.pi), protocolName: protocol.name, trimProtocolName: protocol.trimName }, protocol, requests, groupKeys, examined,
+      study: { ...s, piName: piName(s.pi), protocolName: protocol.name, trimProtocolName: protocol.trimName }, protocol, requests, groupKeys, examined, control,
       animals: nx.map(({ a, n }) => ({ id: a.id, phl: a.phl, label: a.label, groupCode: a.groupCode, sex: a.sex, priority: a.priority, area: a.area,
         requestId: a.requestId, necropsy: n?.status || null, necropsyDate: n?.date || null, bodyWeight: n?.bodyWeight ?? null })),
       absolute, relative, incidence: incidenceRows,
@@ -9225,7 +9350,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       tissues: fromNecropsy ? n.organs.map((o, i) => ({ id: `n${i + 1}`, organ: o.organ, block: o.block == null ? null : String(o.block), fromNecropsy: true,
         result: o.notCollected ? 'NOT_PRESENT' : 'PENDING', diagnoses: [], comment: '', recut: false, recutNote: '' })) : [],
       grossNoCorrelate: {}, causeOfDeath: { kind: fromNecropsy && n.fate === 'Scheduled euthanasia' ? 'NA' : '', dxId: null, comment: '' },
-      comment: '', extraQuarterHours: 0, extraTimeNote: '', startedAt: null, updatedAt: null, signedBy: null, signedAt: null,
+      comment: '', stainScores: [], extraQuarterHours: 0, extraTimeNote: '', startedAt: null, updatedAt: null, signedBy: null, signedAt: null,
       chargeIds: [], history: [], versions: [], amendments: [],
     };
   }
@@ -9257,11 +9382,20 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const qh = parseInt(input.extraQuarterHours ?? base.extraQuarterHours, 10) || 0;
     if (qh < 0 || qh > 40) fail('Additional pathologist time must be between 0 and 40 quarter hours.');
     const ini = text(input.pathologist ?? base.pathologist, 4).toUpperCase();
+    // IHC scores (open question 26): stain, tissue (optional), method and score; a score that does not fit its method is refused.
+    const stainScores = (Array.isArray(input.stainScores) ? input.stainScores : base.stainScores || []).slice(0, 60).map((x) => {
+      const method = PATH.SCORE_METHODS.some(([k]) => k === x?.method) ? x.method : 'H_SCORE';
+      const stain = text(x?.stain, 80);
+      const read = PATH.readScore(method, x?.score);
+      if (read.problem) fail(`${stain || 'IHC score'}: ${read.problem}.`);
+      return { id: text(x?.id, 20) || `s${nextId()}`, stain, tissue: text(x?.tissue, 60), method, score: read.score, comment: text(x?.comment, 300) };
+    }).filter((x) => x.stain || x.score);
+    if (stainScores.some((x) => !x.stain)) fail('Each IHC score needs the stain it is for.');
     return {
       ...base, tissues, pathologist: /^[A-Z]{2,4}$/.test(ini) ? ini : by(),
       grossNoCorrelate: Object.fromEntries(Object.entries(input.grossNoCorrelate || base.grossNoCorrelate || {}).filter(([id, v]) => v === true && gross.has(Number(id)))),
       causeOfDeath: { kind: ['', 'NA', 'UNDETERMINED', 'DIAGNOSIS'].includes(cod.kind) ? cod.kind : '', dxId: dxIds.has(cod.dxId) ? cod.dxId : null, comment: text(cod.comment, 300) },
-      comment: input.comment === undefined ? base.comment : text(input.comment, 4000),
+      comment: input.comment === undefined ? base.comment : text(input.comment, 4000), stainScores,
       extraQuarterHours: qh, extraTimeNote: text(input.extraTimeNote ?? base.extraTimeNote, 200),
     };
   }
@@ -9303,6 +9437,18 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     return { requests: rows, recuts, me: by() };
   }
 
+  // The stains ordered for the animal on any of its requests (the first and its follow-ons), offered when scoring.
+  function stainChoicesOf(subject) {
+    const reqs = new Set(animalRows(subject).map((x) => x.requestId));
+    const names = new Set();
+    for (const r of state.requests) {
+      if (!reqs.has(r.id) || !r.webRequestId) continue;
+      const w = state.ihcRequests.find((x) => x.id === r.webRequestId);
+      for (const st of w?.stains || []) { const n = st.snapshot?.name || st.newAntibody?.name; if (n) names.add(n); }
+    }
+    return [...names].sort();
+  }
+
   function getCase({ params }) {
     const subject = getSubject(params[0]);
     const request = requestOf(subject);
@@ -9322,6 +9468,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       grossFindings: gross, needCauseOfDeath: needCauseOfDeath(subject),
       problems: PATH.signOutProblems(c, { grossFindings: gross, needCauseOfDeath: needCauseOfDeath(subject) }),
       slides: PATH.slidesRead(c), prevId: siblings[i - 1]?.id || null, nextId: siblings[i + 1]?.id || null,
+      stainChoices: stainChoicesOf(subject), scoreMethods: PATH.SCORE_METHODS, intensities: PATH.INTENSITIES,
       charges: c.chargeIds.map((id) => state.charges.find((x) => x.id === id)).filter(Boolean).map(chargeView),
     };
   }
@@ -9364,7 +9511,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const now = clock.now();
     c.status = 'SIGNED'; c.signedBy = by(); c.signedAt = now; c.updatedAt = now;
     c.chargeIds = [...kept.map((x) => x.id), ...created.map((x) => x.id)];
-    c.versions = [...(c.versions || []), { version: c.version, signedBy: c.signedBy, signedAt: now, tissues: structuredClone(c.tissues), causeOfDeath: { ...c.causeOfDeath }, comment: c.comment }];
+    c.versions = [...(c.versions || []), { version: c.version, signedBy: c.signedBy, signedAt: now, tissues: structuredClone(c.tissues), causeOfDeath: { ...c.causeOfDeath }, comment: c.comment, stainScores: structuredClone(c.stainScores || []) }];
     c.history = [...(c.history || []), { at: now, by: by(), action: `Signed out${c.version > 1 ? ` (version ${c.version})` : ''}; ${slides} slide${slides === 1 ? '' : 's'}; ${created.length} charge${created.length === 1 ? '' : 's'} created` }];
     state.pathology[mat(subject)] = c;
     if (!TERMINAL_AREAS.includes(subject.area)) move(subject, nextAreaAfter(request, 'PATHO'), 'Pathology signed out', { via: 'signout', through: slides > 0 });
@@ -9393,6 +9540,45 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     return getCase({ params });
   }
 
+  // Image analysis by a pathologist on a request's slides (open question 5): PA001004, one per 6 slides by default; the
+  // pathologist can charge a different number of units for the work actually done, with a note.
+  function imageAnalysisCharge({ params, body }) {
+    const r = getRequest(params[0]);
+    if (r.status === 'Cancelled') fail(`Request ${r.number} is cancelled.`);
+    if (r.chargeType !== 'C') fail(`Request ${r.number} is not charged (charge type ${r.chargeType}).`);
+    const pathologist = String(body.pathologist ?? '').trim().toUpperCase() || by();
+    if (!/^[A-Z]{2,4}$/.test(pathologist)) fail('The pathologist who did the analysis: initials, two to four letters.');
+    const slides = Number(body.slides);
+    if (!Number.isInteger(slides) || slides < 1 || slides > 2000) fail('Enter the number of slides analyzed (a whole number).');
+    const units = body.units === undefined || body.units === '' || body.units === null ? PATH.reviewUnits(slides) : Number(body.units);
+    if (!Number.isInteger(units) || units < 1 || units > 400) fail('Units are a whole number from 1 to 400.');
+    const note = text(body.note, 200);
+    const c = newCharge(r, { section: 'PATH', code: PATH.REVIEW_CODE, units, date: clock.today(),
+      note: `Image analysis, ${slides} slide${slides === 1 ? '' : 's'}${units !== PATH.reviewUnits(slides) ? ` (${units} unit${units === 1 ? '' : 's'} charged, not the usual ${PATH.reviewUnits(slides)})` : ''}${note ? `: ${note}` : ''}` },
+      'EVENT', { review: 'IMAGE_ANALYSIS', reviewSlides: slides, doneBy: pathologist });
+    audit('IMAGE_ANALYSIS_CHARGED', 'request', r.id, `${r.number}: ${slides} slides by ${pathologist}, ${c.code} x ${c.units}${note ? `. ${note}` : ''}`);
+    commit();
+    return { charge: chargeView(c) };
+  }
+
+  // Cytology review (open question 32): PA001004, one per 6 cytology slides signed out on the request. The request
+  // counts the cytology slides it has charged for (cytologySlides), and each sign-out charges the units its new slides
+  // bring (six one-slide reports make one unit); a report amended to more slides adds the difference. Charges voided or
+  // adjusted by billing stay that way, and reports signed before this rule are not charged after the fact.
+  function chargeCytologyReview(request, c) {
+    const add = Math.max(0, (c.slides || 1) - (c.countedSlides || 0));
+    if (!add) return { charge: null, why: '' };
+    if (request.chargeType !== 'C') return { charge: null, why: `not charged: request ${request.number} is not charged (charge type ${request.chargeType})` };
+    if (request.status === 'Cancelled') return { charge: null, why: `not charged: request ${request.number} is cancelled` };
+    const before = request.cytologySlides || 0;
+    const units = PATH.reviewUnits(before + add) - PATH.reviewUnits(before);
+    request.cytologySlides = before + add;
+    c.countedSlides = (c.countedSlides || 0) + add;
+    if (!units) return { charge: null, why: `${request.cytologySlides} cytology slide${request.cytologySlides === 1 ? '' : 's'} on the request: within the unit already charged` };
+    return { charge: newCharge(request, { section: 'PATH', code: PATH.REVIEW_CODE, units, date: clock.today(), subjectId: c.subjectId,
+      note: `Cytology review: ${request.cytologySlides} cytology slide${request.cytologySlides === 1 ? '' : 's'} on the request (one unit per ${PATH.SLIDES_PER_REVIEW_UNIT})` }, 'EVENT', { review: 'CYTOLOGY' }), why: '' };
+  }
+
   function assignPathologist({ body }) {
     const ini = text(body.pathologist, 4).toUpperCase();
     if (ini && !/^[A-Z]{2,4}$/.test(ini)) fail('Pathologist initials are two to four letters.');
@@ -9406,6 +9592,21 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     for (const rid of new Set(subjects.map((s) => s.requestId))) audit('PATHOLOGIST_ASSIGNED', 'request', rid, `${subjects.filter((s) => s.requestId === rid).length} cases to ${ini || 'nobody'}`);
     commit();
     return { assigned: subjects.length };
+  }
+
+  const statDays = (days) => Math.max(1, Math.ceil(days / 2));
+  // A request's due date, changed by hand (a STAT agreed with the investigator, say), with the reason kept.
+  function setDue({ params, body }) {
+    const r = getRequest(params[0]);
+    if (r.status !== 'Open') fail(`Request ${r.number} is ${r.status.toLowerCase()}.`);
+    if (!isDate(body.due)) fail('Enter the due date.');
+    if (body.due < r.received) fail('The due date cannot be before the request was received.');
+    if (body.due === r.due) return { ok: true, changed: 0 };
+    const reason = text(body.reason, 200);
+    audit('REQUEST_DUE_CHANGED', 'request', r.id, `${r.number}: due ${r.due} → ${body.due}${reason ? `. ${reason}` : ''}`);
+    r.due = body.due;
+    commit();
+    return { ok: true, changed: 1 };
   }
 
   // The team member assigned to a request: the contact printed on its tracking sheet (open question 43).
@@ -9476,6 +9677,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
         }),
         causeOfDeath: cod.kind === 'NA' ? 'Not applicable (scheduled euthanasia)' : cod.kind === 'UNDETERMINED' ? 'Undetermined' : cod.kind === 'DIAGNOSIS' && dxById.get(cod.dxId) ? `${dxById.get(cod.dxId).organ}: ${PATH.dxText(dxById.get(cod.dxId))}` : '',
         causeOfDeathComment: cod.comment, comment: c.comment, slides: PATH.slidesRead(c),
+        stainScores: (c.stainScores || []).filter((x) => x.score).map((x) => ({ stain: x.stain, tissue: x.tissue, method: x.method, score: x.score, text: PATH.scoreText(x), comment: x.comment })),
       };
     }
     return {
@@ -11277,7 +11479,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const subject = body.subjectId ? getSubject(body.subjectId) : subjectByPhl(body.phl, { area: 'BLOOD' });
     if (!subject) fail(`${text(body.phl, 20) || 'That'} is not an MHL number in the LIMS.`);
     if (!BW.CYTOLOGY_SPECIMENS.includes(body.specimen)) fail('Choose the specimen.');
-    const c = { id: nextId(), subjectId: subject.id, specimen: body.specimen, stain: BW.CYTOLOGY_STAINS[0], collectedOn: clock.today(), counts: {}, rbc: {}, nrbc: null, platelets: '',
+    const c = { id: nextId(), subjectId: subject.id, specimen: body.specimen, stain: BW.CYTOLOGY_STAINS[0], collectedOn: clock.today(), slides: 1, counts: {}, rbc: {}, nrbc: null, platelets: '',
       description: '', interpretation: '', status: 'DRAFT', version: 1, pathologist: by(), signedBy: null, signedAt: null, versions: [], amendments: [],
       history: [{ at: clock.now(), by: by(), action: 'Started' }] };
     BWS().cytology.push(c);
@@ -11303,6 +11505,11 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     if (body.specimen != null && BW.CYTOLOGY_SPECIMENS.includes(body.specimen)) c.specimen = body.specimen;
     if (body.stain != null && BW.CYTOLOGY_STAINS.includes(body.stain)) c.stain = body.stain;
     if (body.collectedOn != null && isDate(body.collectedOn)) c.collectedOn = body.collectedOn;
+    if (body.slides != null && body.slides !== '') {
+      const n = Number(body.slides);
+      if (!Number.isInteger(n) || n < 1 || n > 50) fail('Slides reviewed: a whole number from 1 to 50.');
+      c.slides = n;
+    }
     const cells = BW.DIFFERENTIALS[BW.differentialKind(c.specimen)];
     if (body.counts) {
       c.counts = Object.fromEntries(cells.map((k) => {
@@ -11330,11 +11537,13 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     if (c.status === 'SIGNED') fail('This cytology report is already signed.');
     if (!c.interpretation) fail('Before signing: write the interpretation.');
     Object.assign(c, { status: 'SIGNED', signedBy: by(), signedAt: clock.now(), pathologist: by() });
-    c.versions.push({ version: c.version, signedBy: c.signedBy, signedAt: c.signedAt, snapshot: { specimen: c.specimen, stain: c.stain, counts: c.counts, rbc: c.rbc, nrbc: c.nrbc,
+    c.versions.push({ version: c.version, signedBy: c.signedBy, signedAt: c.signedAt, snapshot: { specimen: c.specimen, stain: c.stain, slides: c.slides || 1, counts: c.counts, rbc: c.rbc, nrbc: c.nrbc,
       platelets: c.platelets, description: c.description, interpretation: c.interpretation } });
     c.history.push({ at: clock.now(), by: by(), action: `Signed out (version ${c.version})` });
     const subject = getSubject(c.subjectId);
-    audit('CYTOLOGY_SIGNED', 'request', subject.requestId, `${subject.phl}: ${c.specimen}, version ${c.version}`);
+    const { charge, why } = chargeCytologyReview(requestOf(subject), c);
+    if (charge) c.chargeIds = [...(c.chargeIds || []), charge.id];
+    audit('CYTOLOGY_SIGNED', 'request', subject.requestId, `${subject.phl}: ${c.specimen}, version ${c.version}${charge ? `; ${charge.code} x ${charge.units}` : why ? `; ${why}` : ''}`);
     commit();
     return cytologyDetail({ params });
   }
@@ -11373,6 +11582,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const groupKeys = [...s.groups.map((g) => g.code), ...(animals.some((a) => !a.groupCode) ? ['(none)'] : [])];
     const latest = (a, kind) => BWS().results.filter((r) => matOfId(r.subjectId) === a.id && r.kind === kind && r.status === 'RELEASED')
       .sort((x, y) => `${y.testedOn}${y.testedAt}`.localeCompare(`${x.testedOn}${x.testedAt}`))[0];
+    const control = controlOf(s, groupKeys.filter((k) => animals.some((a) => (a.groupCode || '(none)') === k)));
     const tables = ['HEMATOLOGY', 'CHEMISTRY'].map((kind) => {
       const rows = animals.map((a) => ({ a, r: latest(a, kind) })).filter((x) => x.r);
       const order = (kind === 'HEMATOLOGY' ? BW.HEMATOLOGY : BW.CHEMISTRY).map((x) => x.code);
@@ -11386,13 +11596,15 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
         for (const p of points) if (p.range && (Number.isFinite(p.range.low) || Number.isFinite(p.range.high))) { const k = JSON.stringify([p.range.low ?? null, p.range.high ?? null]); rangeCount.set(k, (rangeCount.get(k) || 0) + 1); }
         const common = [...rangeCount].sort((x, y) => y[1] - x[1])[0];
         const range = common ? { low: JSON.parse(common[0])[0], high: JSON.parse(common[0])[1] } : null;
+        const valuesOf = (g) => rows.filter(({ a }) => (a.groupCode || '(none)') === g).map(({ r }) => r.analytes.find((x) => x.code === code)?.value).filter((v) => v != null);
+        const ps = dunnettByGroup(groupKeys, valuesOf, control);
         return { code, name: info?.name || code, unit: info?.unit || '', range, points: points.map(({ range: _r, ...p }) => p), groups: groupKeys.map((g) => {
-          const d = describe(rows.filter(({ a }) => (a.groupCode || '(none)') === g).map(({ r }) => r.analytes.find((x) => x.code === code)?.value).filter((v) => v != null));
-          return { code: g, n: d.n, mean: sig(d.mean), sd: sig(d.sd), ciLow: sig(d.ciLow), ciHigh: sig(d.ciHigh) };
+          const d = describe(valuesOf(g));
+          return { code: g, n: d.n, mean: sig(d.mean), sd: sig(d.sd), ciLow: sig(d.ciLow), ciHigh: sig(d.ciHigh), p: ps[g] ?? null };
         }) };
       }) };
     });
-    return { study: { id: s.id, zap: s.zap, title: s.title }, groupKeys, groups: s.groups, tables,
+    return { study: { id: s.id, zap: s.zap, title: s.title }, groupKeys, groups: s.groups, control, tables,
       cytology: BWS().cytology.filter((c) => animals.some((a) => a.id === matOfId(c.subjectId))).map(cytologySummary) };
   }
 
@@ -11427,13 +11639,18 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const requests = [...new Set(animals.map((a) => a.requestId))].map((id) => state.requests.find((r) => r.id === id)).filter(Boolean);
     return {
       study: { id: s.id, zap: s.zap, title: s.title, piName: piName(s.pi), inst: s.pi?.inst || '', acuc: s.acuc, protocolName: protocol.name, trimProtocolName: protocol.trimName || '' },
-      groups, keys: groups.map((g) => g.code), reference: groups[0]?.code || null, animals, keyOf,
+      groups, keys: groups.map((g) => g.code), reference: controlOf(s, groups.map((g) => g.code)), animals, keyOf,
       requests: requests.map((r) => ({ id: r.id, number: r.number, type: REQUEST_TYPES[r.type].name, received: r.received })),
       notes: s.reportNotes || { necropsy: '', pathology: '' }, printedAt: clock.now(), printedBy: by(),
     };
   }
-  // p value of each group's incidence against the reference group's; null for the reference group itself.
-  const pVersusReference = (cells) => cells.map((c, i) => (i === 0 || c.group === '(none)' ? null : fisherExact(c.affected, c.examined - c.affected, cells[0].affected, cells[0].examined - cells[0].affected)));
+  // p value of each group's incidence against the control group's (the reference); null for the control itself.
+  const pVersusReference = (cells, reference) => {
+    const ri = reference == null ? 0 : cells.findIndex((c) => c.group === reference);
+    if (ri < 0) return cells.map(() => null);
+    const ref = cells[ri];
+    return cells.map((c, i) => (i === ri || c.group === '(none)' ? null : fisherExact(c.affected, c.examined - c.affected, ref.affected, ref.examined - ref.affected)));
+  };
 
   function studyNecropsyReport({ params }) {
     const s = getStudy(params[0]);
@@ -11450,7 +11667,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     });
     const incidence = det.incidence.map((r) => {
       const cells = base.keys.map((g) => ({ group: g, affected: r.byGroup[g] || 0, examined: det.examined[g] || 0 }));
-      return { organ: r.organ, finding: r.morphology, cells, p: pVersusReference(cells) };
+      return { organ: r.organ, finding: r.morphology, cells, p: pVersusReference(cells, base.reference) };
     });
     return { ...rest, animals, approved: animals.filter((a) => a.necropsy === 'APPROVED').length, examined: det.examined, incidence,
       absolute: det.absolute, relative: det.relative, bloodwork: studyBloodwork({ params }) };
@@ -11464,7 +11681,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const keys = base.keys.filter((k) => sum.groupKeys.includes(k));
     const incidence = sum.incidence.map((r) => {
       const cells = keys.map((g) => ({ group: g, ...r.byGroup[g] }));
-      return { organ: r.organ, term: r.term, neoplasm: r.neoplasm, cells, p: pVersusReference(cells) };
+      return { organ: r.organ, term: r.term, neoplasm: r.neoplasm, cells, p: pVersusReference(cells, base.reference) };
     });
     const signed = base.animals.filter((a) => state.pathology[mat(a)]?.status === 'SIGNED');
     // Neoplasms by organ: animals with each neoplasm, benign or malignant primary, or metastatic.
@@ -11480,7 +11697,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const examinedIn = (organ, g) => sum.examined?.[organ]?.[g] || 0;
     const neoplasms = [...neo.values()].map((r) => {
       const cells = keys.map((g) => ({ group: g, affected: r.animals[g]?.size || 0, examined: examinedIn(r.organ, g) }));
-      return { organ: r.organ, term: r.term, kind: r.kind, cells, p: pVersusReference(cells) };
+      return { organ: r.organ, term: r.term, kind: r.kind, cells, p: pVersusReference(cells, base.reference) };
     }).sort((x, y) => x.organ.localeCompare(y.organ) || x.kind.localeCompare(y.kind) || x.term.localeCompare(y.term));
     const animals = base.animals.map((a) => {
       const c = state.pathology[mat(a)];
@@ -12428,10 +12645,39 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const ids = new Set(subjects.map((s) => s.id));
     const imgs = WSI().images.filter((x) => x.status === 'MATCHED' && ids.has(x.subjectId));
     const charged = chargesOf(r).filter((c) => c.status !== 'VOID' && SCAN_CODES.includes(c.code));
-    return SCAN_CODES.map((code) => ({ code, description: codeInfo(code)?.description || '',
-      images: imgs.filter((x) => WSIX.scanCharge(x.scannerId, x).code === code).length,
-      charged: charged.filter((c) => c.code === code).reduce((n, c) => n + Number(c.units || 0), 0) }))
-      .filter((x) => x.images || x.charged);
+    // Slides imaged: an MHL number's block and slide once per scan code, so a rescan of the same slide is not counted
+    // again (an image with no block or slide counts on its own).
+    // A slide is its MHL number, block and slide number; with no slide number, the stain on the label tells slides of one
+    // block apart (B2 H&E, B2 CD8); with neither, the image counts on its own.
+    const slideKey = (x) => (x.slide ? `${x.subjectId}|${String(x.block || '').toUpperCase()}|${String(x.slide).replace(/^0+/, '')}`
+      : x.block && x.stain ? `${x.subjectId}|${String(x.block).toUpperCase()}|stain:${String(x.stain).toUpperCase()}` : `img${x.id}`);
+    return SCAN_CODES.map((code) => {
+      const mine = imgs.filter((x) => WSIX.scanCharge(x.scannerId, x).code === code);
+      const slides = new Set(mine.map(slideKey)).size;
+      const done = charged.filter((c) => c.code === code).reduce((n, c) => n + Number(c.units || 0), 0);
+      return { code, description: codeInfo(code)?.description || '', images: mine.length, slides, charged: done, proposed: Math.max(0, slides - done) };
+    }).filter((x) => x.images || x.charged);
+  }
+
+  // Scan charges proposed from the slide images (open question 78): one per slide imaged with each scan code, less what
+  // the request has been charged for that code; staff approve them here. The charge is for the whole request, as PHL.exe
+  // staff entered scan charges.
+  function addProposedScanCharges({ params, body }) {
+    const r = getRequest(params[0]);
+    if (r.status === 'Cancelled') fail(`Request ${r.number} is cancelled.`);
+    if (r.chargeType !== 'C') fail(`Request ${r.number} is not charged (charge type ${r.chargeType}).`);
+    // codes: the codes ticked, each with the units shown ({ code, units }, or just the code); never more than is proposed
+    // now, so images imported after the page was shown are not charged unseen.
+    const picked = (Array.isArray(body.codes) ? body.codes : []).map((x) => (typeof x === 'object' && x ? { code: String(x.code), units: Number(x.units) } : { code: String(x), units: null }));
+    if (!picked.length) fail('Tick the scan charges to add.');
+    const all = scanSummary(r, subjectsOf(r));
+    const sum = picked.map((p) => { const x = all.find((y) => y.code === p.code); return x && x.proposed > 0 ? { ...x, units: p.units > 0 ? Math.min(p.units, x.proposed) : x.proposed } : null; }).filter(Boolean);
+    if (!sum.length) fail('No scan charges are proposed for those codes: every slide imaged is charged already.');
+    const made = sum.map((x) => newCharge(r, { section: 'IMAGE', code: x.code, units: x.units, date: clock.today(),
+      note: `Slide scanning: ${x.slides} slide${x.slides === 1 ? '' : 's'} imaged; ${x.units} added from the slides imaged` }, 'MANUAL', { scanProposal: true }));
+    audit('SCAN_CHARGES_ADDED', 'request', r.id, `${r.number}: ${made.map((c) => `${c.code} x ${c.units}`).join(', ')}, proposed from the slide images`);
+    commit();
+    return { charges: made.map(chargeView) };
   }
 
   function editScanner({ params, body }) {
@@ -12780,6 +13026,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     ['GET', /^\/api\/studies\/(\d+)$/, studyDetail],
     ['PATCH', /^\/api\/studies\/(\d+)$/, editStudy],
     ['PUT', /^\/api\/studies\/(\d+)\/groups$/, setGroups],
+    ['PUT', /^\/api\/studies\/(\d+)\/control$/, setControlGroup],
     ['GET', /^\/api\/studies\/(\d+)\/export\.csv$/, studyCsv],
     ['PATCH', /^\/api\/subjects\/(\d+)$/, editSubject],
     ['GET', /^\/api\/requests\/(\d+)\/groups$/, requestGroups],
@@ -12817,7 +13064,10 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     ['GET', /^\/api\/requests\/(\d+)\/pathology$/, requestPathology],
     ['GET', /^\/api\/requests\/(\d+)\/pathology\.csv$/, ({ params }) => { const r = getRequest(params[0]); return pathologyCsv(subjectsOf(r), `${r.number}-pathology.csv`); }],
     ['POST', /^\/api\/requests\/(\d+)\/add-pathology$/, addPathologyArea],
+    ['POST', /^\/api\/requests\/(\d+)\/image-analysis$/, imageAnalysisCharge],
+    ['POST', /^\/api\/requests\/(\d+)\/scan-charges$/, addProposedScanCharges],
     ['PUT', /^\/api\/requests\/(\d+)\/assign$/, assignRequest],
+    ['PUT', /^\/api\/requests\/(\d+)\/due$/, setDue],
     ['PUT', /^\/api\/requests\/(\d+)\/animal-list$/, updateAnimalList],
     ['GET', /^\/api\/ihc\/assays$/, listAssays],
     ['GET', /^\/api\/ihc\/choices$/, assayChoices],
@@ -13824,7 +14074,17 @@ async function renderRequest(app, id, tab) {
   else if (tab === 'history') historyTab(box, d, meta);
   else if (tab === 'necropsy') await necropsyTab(box, d, meta);
   else if (tab === 'bloodwork') bloodworkTab(box, d, applies.bloodwork);
-  else if (tab === 'images') { box.innerHTML = applies.images ? requestImagesHtml(d) : notPart('slide scanning', 'Scan', r, meta); }
+  else if (tab === 'images') {
+    box.innerHTML = applies.images ? requestImagesHtml(d) : notPart('slide scanning', 'Scan', r, meta);
+    const picks = () => $$('.scanpick:checked', box);
+    $$('.scanpick', box).forEach((c) => c.addEventListener('change', () => { $('#scanadd').disabled = !picks().length; }));
+    $('#scanadd')?.addEventListener('click', (e) => act(e.currentTarget, async () => {
+      // The units shown: images imported since the page was shown are not charged unseen.
+      const res = await api('POST', `/api/requests/${r.id}/scan-charges`, { codes: picks().map((c) => ({ code: c.value, units: Number(c.dataset.units) })) });
+      await reload();
+      return res;
+    }, (res) => `Scan charges added: ${res.charges.map((c) => `${c.code} x ${c.units}`).join(', ')}`));
+  }
   else if (tab === 'pathology') await pathologyTab(box, r, d, meta, reload);
   else overviewTab(box, d, meta, reload);
   pageTop(app);
@@ -13918,6 +14178,7 @@ function overviewTab(box, d, meta, reload) {
           ${hasNecro ? `<dt>Necropsy</dt><dd>${necDone} of ${d.subjects.length} approved <a href="#/necropsy">Open necropsy worklist</a></dd>` : ''}
           <dt>Description</dt><dd>${esc(r.description || '')}</dd>
           <dt>Assigned to</dt><dd><span class="row" style="gap:6px"><input id="assignto" class="inp" style="width:6em" list="assignstaff" maxlength="4" value="${esc(r.assignedTo || '')}" aria-label="Team member assigned (initials)" placeholder="Initials"><datalist id="assignstaff">${(d.staff || []).map((x) => `<option value="${esc(x)}">`).join('')}</datalist><button class="btn small quiet" type="button" id="doassign">Save</button></span><span class="src">the contact on the tracking sheet</span></dd>
+          ${r.status === 'Open' ? `<dt>Due</dt><dd><span class="row" style="gap:6px"><input id="duedate" type="date" class="inp" style="width:auto" value="${esc(r.due)}" min="${esc(r.received)}" aria-label="Due date"><input id="duewhy" class="inp" maxlength="200" style="width:14em" placeholder="Reason (optional)" aria-label="Reason for the new due date"><button class="btn small quiet" type="button" id="dodue">Save</button></span>${r.priority === 'S' ? '<span class="src">STAT requests start at half the usual turnaround</span>' : ''}</dd>` : ''}
           ${r.tissueDisp ? `<dt>Tissue disposition</dt><dd>${esc(r.tissueDisp)}</dd>` : ''}
           ${r.numberEnteredByHand ? `<dt>Request number</dt><dd>${esc(r.number)} <span class="muted small">entered by hand at intake</span></dd>` : ''}
           ${r.animalList || canList ? `<dt>Animal list</dt><dd>${r.animalList ? `${r.animalList.animals} animals${r.animalList.fileName ? ` from ${esc(r.animalList.fileName)}` : ''} <span class="muted small">read by ${esc(r.animalList.by)}, ${fmtDateTime(r.animalList.at)}</span>` : '<span class="muted">None yet</span>'}
@@ -14010,6 +14271,7 @@ function overviewTab(box, d, meta, reload) {
       }, (res) => `${res.changed} MHL numbers updated from ${f.name}`));
     } catch (err) { toast(err.message, 'error'); }
   });
+  $('#dodue')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('PUT', `/api/requests/${r.id}/due`, { due: $('#duedate').value, reason: $('#duewhy').value }); await reload(); }, 'Due date saved'));
   $('#doassign')?.addEventListener('click', (e) => act(e.currentTarget, async () => { const to = $('#assignto').value.trim().toUpperCase(); await api('PUT', `/api/requests/${r.id}/assign`, { to }); await reload(); return to; }, (to) => (to ? `Assigned to ${to}` : 'Unassigned')));
   $('#dolink')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/requests/${r.id}/nas`, { nasId: Number($('#linknas').value) }); await reload(); }, 'NAS request linked'));
 }
@@ -14221,11 +14483,37 @@ function notPart(what, areaWord, r, meta) {
   return `<p class="empty">This request does not include ${what}. Its work areas are ${r.areas.map((a) => esc(meta.areas.find((x) => x.code === a)?.name || a)).join(', ') || 'none'}.</p>`;
 }
 
+// Image analysis by a pathologist (open question 5): PA001004, one unit per 6 slides analyzed unless the units are changed.
+function imageAnalysisHtml(r, d, meta) {
+  if (r.status === 'Cancelled' || r.chargeType !== 'C') return '';
+  return `<section class="section panel" style="max-width:860px">
+      <h2 style="margin-top:0">Image analysis by a pathologist</h2>
+      <p class="small muted">Charged as pathologist labor (PA001004), one unit per 6 slides analyzed (7 slides is 2). Change the units if the work took more or less. Not for extra time on a case, which is entered on the case.</p>
+      <div class="row"><label class="small" for="ia-n">Slides analyzed</label><input id="ia-n" class="inp" type="number" min="1" max="2000" style="width:6em">
+        <label class="small" for="ia-u">Units</label><input id="ia-u" class="inp" type="number" min="1" max="400" style="width:5em" placeholder="auto">
+        <label class="small" for="ia-p">Pathologist</label><input id="ia-p" class="inp" maxlength="4" style="width:5em;text-transform:uppercase" value="${esc(meta.settings.initials || '')}">
+        <input id="ia-note" class="inp" maxlength="200" style="flex:1;min-width:200px" placeholder="What was analyzed (e.g. Ki-67 percent positive, HALO)">
+        <button class="btn small" type="button" id="ia-go">Charge image analysis</button></div>
+      ${d.charges.filter((c) => c.review === 'IMAGE_ANALYSIS' && c.status !== 'VOID').map((c) => `<p class="small" style="margin:4px 0">${fmtDate(c.date)}: ${esc(c.note)} · PA001004 x ${c.units}${c.doneBy ? ` by ${esc(c.doneBy)}` : ''} (${esc(c.status.toLowerCase())})</p>`).join('')}
+    </section>`;
+}
+function wireImageAnalysis(box, r, reload) {
+  const iaUnits = () => { const n = Number($('#ia-n', box)?.value); $('#ia-u', box).placeholder = n > 0 ? String(Math.ceil(n / 6)) : 'auto'; };
+  $('#ia-n', box)?.addEventListener('input', iaUnits);
+  $('#ia-go', box)?.addEventListener('click', (e) => act(e.currentTarget, async () => {
+    const res = await api('POST', `/api/requests/${r.id}/image-analysis`, { slides: Number($('#ia-n', box).value), units: $('#ia-u', box).value === '' ? undefined : Number($('#ia-u', box).value), pathologist: $('#ia-p', box).value, note: $('#ia-note', box).value });
+    await reload();
+    return res;
+  }, (res) => `Image analysis charged: PA001004 x ${res.charge.units}`));
+}
+
 async function pathologyTab(box, r, d, meta, reload) {
   if (!r.areas.includes('PATHO')) {
     box.innerHTML = `${notPart('pathology', 'Pathology', r, meta)}
-      ${r.status === 'Open' ? '<div class="actions"><button class="btn quiet" id="addpath2" type="button">Add pathology review</button></div><p class="small muted">Adds the Pathology work area so a pathologist can read and report these samples.</p>' : ''}`;
+      ${r.status === 'Open' ? '<div class="actions"><button class="btn quiet" id="addpath2" type="button">Add pathology review</button></div><p class="small muted">Adds the Pathology work area so a pathologist can read and report these samples.</p>' : ''}
+      ${imageAnalysisHtml(r, d, meta)}`;
     $('#addpath2')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/requests/${r.id}/add-pathology`, {}); await reload(); }, 'Pathology review added'));
+    wireImageAnalysis(box, r, reload);
     return;
   }
   const sum = await api('GET', `/api/requests/${r.id}/pathology`);
@@ -14235,8 +14523,10 @@ async function pathologyTab(box, r, d, meta, reload) {
       <span class="spacer"></span>${d.study ? `<a class="btn small quiet" href="#/study/${d.study.id}">Groups (study ${esc(d.study.zap)})</a>` : `<a class="btn small quiet" href="#/pathology/groups/${r.id}">${d.groups.length ? `Groups (${d.groups.length})` : 'Add groups'}</a>`}<a class="btn small quiet" href="#/pathology">Pathology worklist</a></div>
     ${!d.study && !d.groups.length && d.subjects.length > 1 ? '<p class="small muted" style="margin:6px 0 0">This request has no study. Add groups (for example treated and control) to summarize the findings by group.</p>' : ''}
     <div class="section">${casesTable(sum)}</div>
-    <section class="section" id="pathsum">${pathologySummaryHtml(sum, { csvPath: `/api/requests/${r.id}/pathology.csv`, scope: 'request', id: r.id, necropsy: r.areas.includes('NECRO') })}</section>`;
+    <section class="section" id="pathsum">${pathologySummaryHtml(sum, { csvPath: `/api/requests/${r.id}/pathology.csv`, scope: 'request', id: r.id, necropsy: r.areas.includes('NECRO') })}</section>
+    ${imageAnalysisHtml(r, d, meta)}`;
   wireSummary(box);
+  wireImageAnalysis(box, r, reload);
 }
 
 // Necropsy: every MHL number's necropsy, with the reports for the request and its study.
@@ -14465,6 +14755,17 @@ const samePerson = (a, b) => {
   return n(a?.last) === n(b?.last) && (!first(a?.first) || !first(b?.first) || first(a.first) === first(b.first));
 };
 
+// The due date a new request gets: STAT halves the turnaround (there is no STAT surcharge: open question 4).
+function dueText(meta, def, priority) {
+  const days = priority === 'S' ? Math.max(1, Math.ceil(def.days / 2)) : def.days;
+  return `${fmtDate(addDays(meta.today, days))} <span class="muted" style="font-weight:400">(${days}-day turnaround${priority === 'S' ? ', STAT' : ''})</span>`;
+}
+// Keeps the due date shown in step with the priority chosen.
+function wireDuePreview(meta, def) {
+  const p = $('#priority'); const out = $('#duepreview');
+  if (p && out) p.addEventListener('change', () => { out.innerHTML = dueText(meta, def, p.value); });
+}
+
 // Starting from a NAS request whose estimate NAS has not authorized, or whose approval has expired, is allowed (work
 // sometimes starts while a revised estimate is reviewed) but asked about first.
 function okToStart(n, meta) {
@@ -14587,7 +14888,7 @@ async function stepDetails(app, box, meta) {
       <div class="field"><label for="priority">Priority</label><select id="priority">${options([['R', 'Routine'], ['P', 'Priority'], ['S', 'STAT']], wiz.priority)}</select></div>
       <div class="field"><label for="fixative">Fixative</label><select id="fixative">${options(meta.requestFixatives.map(([c, n]) => [c, n]), wiz.fixative)}</select></div>
       <div class="field"><label for="tdisp">Tissue disposition (for the tracking sheet)</label><select id="tdisp">${options(dispOptions(meta), wiz.tissueDisp || '')}</select></div>
-      <div class="field"><span class="lbl">Due date</span><div class="ro">${fmtDate(addDays(meta.today, def.days))} <span class="muted" style="font-weight:400">(${def.days}-day turnaround)</span></div></div>
+      <div class="field"><span class="lbl">Due date</span><div class="ro" id="duepreview">${dueText(meta, def, wiz.priority)}</div></div>
       <div class="field full"><span class="lbl">Work areas</span>
         <div class="checks" id="areas">${allAreas.map((a) => `<label><input type="checkbox" value="${a.code}" ${wiz.areas.includes(a.code) ? 'checked' : ''}> ${esc(a.name)}</label>`).join('')}</div></div>
       <div class="field full"><span class="lbl">Study (needed for necropsy data)</span>
@@ -14612,6 +14913,7 @@ async function stepDetails(app, box, meta) {
       <div id="alpreview"></div>
     </section>
     <div class="actions"><button class="btn quiet" type="button" id="back">Back</button><button class="btn" type="button" id="next">Continue to stains</button></div>`;
+  wireDuePreview(meta, def);
   const showStudy = () => {
     const mode = $('input[name="smode"]:checked', box)?.value || 'none';
     $$('[data-smode]', box).forEach((el) => { el.hidden = el.dataset.smode !== mode; });
@@ -14666,7 +14968,7 @@ async function stepFollowOn(app, box, meta) {
       <div class="field"><span class="lbl">Species or material</span><div class="ro">${esc(meta.species[wiz.species]?.name || wiz.species)}<span class="src">from ${esc(fo.base.number)}</span></div></div>
       <div class="field"><span class="lbl">Study</span><div class="ro">${fo.base.study ? `<a href="#/study/${fo.base.study.id}">${esc(fo.base.study.zap)}</a> ${esc(fo.base.study.title)}` : 'None'}<span class="src">from ${esc(fo.base.number)}</span></div></div>
       <div class="field"><label for="tdisp">Tissue disposition (for the tracking sheet)</label><select id="tdisp">${options(dispOptions(meta), wiz.tissueDisp || '')}</select></div>
-      <div class="field"><span class="lbl">Due date</span><div class="ro">${fmtDate(addDays(meta.today, def.days))} <span class="muted" style="font-weight:400">(${def.days}-day turnaround)</span></div></div>
+      <div class="field"><span class="lbl">Due date</span><div class="ro" id="duepreview">${dueText(meta, def, wiz.priority)}</div></div>
       <div class="field full"><span class="lbl">Work areas</span>
         <div class="checks" id="areas">${allAreas.map((a) => `<label><input type="checkbox" value="${a.code}" ${wiz.areas.includes(a.code) ? 'checked' : ''}> ${esc(a.name)}</label>`).join('')}</div>
         <span class="small muted">The material is already at MHL: untick Necropsy, Trimming and Embedding unless this request does them (say, blocks from tissue kept in formalin).</span></div>
@@ -14681,6 +14983,7 @@ async function stepFollowOn(app, box, meta) {
           <td class="small">${x.necropsy === 'APPROVED' ? 'Approved' : x.necropsy === 'DRAFT' ? 'Draft' : ''}</td><td class="small">${esc(meta.areas.find((a) => a.code === x.area)?.name || x.area || '')}</td></tr>`).join('')}</tbody></table></div>
     </section>
     <div class="actions"><button class="btn quiet" type="button" id="back">Back</button><button class="btn" type="button" id="next">Continue to stains</button></div>`;
+  wireDuePreview(meta, def);
   const count = () => { const k = $$('.fopick:checked', box).length; $('#fopicked').textContent = `${k} of ${fo.subjects.length} chosen`; };
   $$('.fopick', box).forEach((c) => c.addEventListener('change', count));
   $('#foall').addEventListener('click', () => { $$('.fopick', box).forEach((c) => { c.checked = true; }); count(); });
@@ -15619,6 +15922,8 @@ async function renderStudy(app, id, view) {
           ${s.groups.map((g, i) => groupRow(g, i)).join('')}
         </tbody></table>
         <div class="actions" style="margin-top:10px"><button class="btn small quiet" type="button" id="addg">Add group</button><button class="btn small" type="button" id="saveg">Save groups</button></div>
+        ${s.groups.length > 1 ? `<div class="row small" style="margin-top:8px"><label for="ctrl">Control group</label><select id="ctrl" class="inp" style="width:auto">${options(s.groups.map((g) => [g.code, `${g.code}${g.name ? `, ${g.name}` : ''}`]), d.control || '')}</select>
+          <span class="muted">the group the study reports compare with (Fisher's exact test for incidence, Dunnett's test for weights and bloodwork)</span></div>` : ''}
 
         <h2 class="section">Study details</h2>
         <form class="form" id="details" style="grid-template-columns:1fr 1fr">
@@ -15658,7 +15963,7 @@ async function renderStudy(app, id, view) {
         <p class="small muted">Approved necropsies only. Points are animals; the gray point and bars are the group mean and 95% confidence interval.</p>
         <div class="legend">${d.groupKeys.filter((g) => series.some((x) => x.groups.some((y) => y.code === g))).map((g) => `<span><svg width="12" height="12"><circle cx="6" cy="6" r="5" fill="${colors[g]}"/></svg>${esc(g)}${s.groups.find((x) => x.code === g)?.name ? ` ${esc(s.groups.find((x) => x.code === g).name)}` : ''}</span>`).join('')}
           <span><svg width="12" height="12"><circle cx="6" cy="6" r="4.5" fill="#777"/></svg>Female</span><span><svg width="12" height="12"><path d="M6 1 L11 11 L1 11 Z" fill="#777"/></svg>Male</span></div>
-        ${summaryTable(series)}
+        ${summaryTable(series)}${s.groups.length > 1 && d.control ? `<p class="small muted">* p &lt; 0.05, ** p &lt; 0.01 compared with the control group, ${esc(d.control)}, Dunnett's test (two-sided, adjusted for the comparisons with the control).</p>` : ''}
         <div class="charts">${series.map((x) => dotPlot(x, colors)).join('')}</div>`
       : '<p class="empty">No approved necropsies with weights yet.</p>'}
     </section>
@@ -15685,6 +15990,7 @@ async function renderStudy(app, id, view) {
   $$('[data-view]', app).forEach((b) => b.addEventListener('click', () => { location.hash = `#/study/${id}?view=${b.dataset.view}`; }));
   $('#csv').addEventListener('click', (e) => act(e.currentTarget, () => download(`/api/studies/${id}/export.csv`), (f) => `Downloaded ${f.name}`));
   $('#protopdf').addEventListener('click', (e) => act(e.currentTarget, () => download(`/api/studies/${id}/protocol.pdf`), (f) => `Downloaded ${f.name}`));
+  $('#ctrl')?.addEventListener('change', (e) => act(e.target, async () => { await api('PUT', `/api/studies/${id}/control`, { group: e.target.value }); await reload(); }, 'Control group saved'));
   $('#addg').addEventListener('click', () => { $('#groups tbody').insertAdjacentHTML('beforeend', groupRow({ code: '', name: '', sex: '', treatment: '' }, $$('#groups tbody tr').length)); });
   $('#groups').addEventListener('click', (e) => { const b = e.target.closest('[data-rmg]'); if (b) b.closest('tr').remove(); });
   $('#saveg').addEventListener('click', (e) => act(e.currentTarget, async () => {
@@ -15717,7 +16023,7 @@ function summaryTable(series) {
   return `<table class="t" style="margin-top:8px"><thead><tr><th>Measure</th>${groups.map((g) => `<th class="n">${esc(g)}<br><span class="small muted" style="font-weight:400">mean ± SD (n)</span></th>`).join('')}</tr></thead><tbody>
     ${series.map((x) => `<tr><td>${esc(x.label)} <span class="small muted">${esc(x.unit)}</span></td>${groups.map((g) => {
       const s = x.groups.find((y) => y.code === g);
-      return `<td class="n">${s ? `${fmt(s.mean)}${s.sd != null ? ` ± ${fmt(s.sd)}` : ''} <span class="muted">(${s.n})</span>` : ''}</td>`;
+      return `<td class="n">${s ? `${fmt(s.mean)}${s.sd != null ? ` ± ${fmt(s.sd)}` : ''} <span class="muted">(${s.n})</span>${s.p == null ? '' : s.p < 0.01 ? '<sup class="sig">**</sup>' : s.p < 0.05 ? '<sup class="sig">*</sup>' : ''}` : ''}</td>`;
     }).join('')}</tr>`).join('')}
   </tbody></table>`;
 }
@@ -16760,7 +17066,7 @@ __define('pathviews', function () {
 // Pathology: the worklist of cases and the Zaphod-style case entry (tissues, diagnoses, gross correlation,
 // cause of death, comment, sign-out and amendment). Reports and summaries are in reports.js.
 const { $, $$, api, esc, money, fmtDate, fmtDateTime, getMeta, getPriceList, areaName, act, toast, pageTop, options, navigate, subjectLabel } = __require('ui');
-const { dxText, diagnosesFor, findDiagnosis, slidesRead, signOutProblems } = __require('pathology');
+const { dxText, diagnosesFor, findDiagnosis, slidesRead, signOutProblems, readScore } = __require('pathology');
 const STATUS = { SIGNED: ['complete', 'Signed out'], DRAFT: ['warn', 'Draft'], NOT_STARTED: ['', 'Not started'], WAITING: ['muted', 'After necropsy'] };
 const caseBadge = (status, version) => `<span class="badge ${STATUS[status]?.[0] || ''}">${STATUS[status]?.[1] || status}${version > 1 ? ` v${version}` : ''}</span>`;
 let mineOnly = false;
@@ -16885,6 +17191,7 @@ function draw(app, meta, pl) {
           <select id="addorg" class="inp" style="width:auto" aria-label="Tissue to add">${options(meta.pathology.organs, '', { blank: 'Add a tissue…' })}</select>
           <input id="addblk" class="inp" style="width:90px" placeholder="Block or slide" aria-label="Block or slide">
           <button class="btn small quiet" type="button" id="addtissue">Add tissue</button></div>`}
+        ${scoresHtml(dis)}
       </div>
       <aside>
         <div class="panel">
@@ -16900,7 +17207,7 @@ function draw(app, meta, pl) {
         <div class="field section"><label for="pcom">Pathologist's comment</label><textarea id="pcom" maxlength="4000" style="min-height:120px" ${dis}>${esc(pc.comment)}</textarea></div>
         <div class="form" style="grid-template-columns:110px 1fr;gap:10px;margin-top:12px">
           <div class="field"><label for="xq">Extra time (¼ h)</label><input id="xq" type="number" min="0" max="40" value="${pc.extraQuarterHours || 0}" ${dis}></div>
-          <div class="field"><label for="xn">What the extra time was for</label><input id="xn" maxlength="200" value="${esc(pc.extraTimeNote)}" placeholder="A consult, image analysis or special scoring" ${dis}></div>
+          <div class="field"><label for="xn">What the extra time was for</label><input id="xn" maxlength="200" value="${esc(pc.extraTimeNote)}" placeholder="A consult or special scoring (image analysis is entered on the request)" ${dis}></div>
           <div class="field"><label for="pini">Pathologist</label><input id="pini" maxlength="4" style="text-transform:uppercase" value="${esc(pc.pathologist)}" ${dis}></div>
         </div>
         ${locked ? '' : '<div class="actions"><button class="btn quiet" type="button" id="save">Save draft</button><button class="btn" type="button" id="signout">Sign out</button></div>'}
@@ -16908,6 +17215,25 @@ function draw(app, meta, pl) {
       </aside>
     </div>`;
   wire(app, meta, pl);
+}
+
+// IHC scores beside the diagnoses (open question 26): stain, tissue, how it is scored, the score and a comment.
+function scoresHtml(dis) {
+  const rows = pc.stainScores || [];
+  if (dis && !rows.length) return '';
+  const methods = ctx.scoreMethods || [];
+  return `<h2 class="section">IHC scores</h2>
+    <datalist id="stainlist">${(ctx.stainChoices || []).map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+    ${rows.length ? `<table class="t"><thead><tr><th>Stain</th><th>Tissue</th><th>Scored as</th><th>Score</th><th>Comment</th>${dis ? '' : '<th></th>'}</tr></thead><tbody>
+      ${rows.map((x, i) => `<tr>
+        <td><input class="inp" data-sc="${i}" data-f="stain" list="stainlist" value="${esc(x.stain)}" maxlength="80" aria-label="Stain" ${dis}></td>
+        <td><select class="inp" data-sc="${i}" data-f="tissue" aria-label="Tissue" ${dis}>${options(pc.tissues.map((t) => [t.organ, t.organ]), x.tissue, { blank: 'All tissues' })}</select></td>
+        <td><select class="inp" data-sc="${i}" data-f="method" aria-label="Scored as" ${dis}>${options(methods, x.method)}</select></td>
+        <td style="white-space:nowrap">${x.method === 'INTENSITY' ? `<select class="inp" data-sc="${i}" data-f="score" aria-label="Score" ${dis}>${options((ctx.intensities || []).map((k) => [k, k]), x.score, { blank: 'Choose' })}</select>`
+          : `<input class="inp" data-sc="${i}" data-f="score" value="${esc(x.score)}" style="width:6em" inputmode="decimal" aria-label="Score" placeholder="${x.method === 'PERCENT' ? '0 to 100' : '0 to 300'}" ${dis}>${x.method === 'PERCENT' ? ' %' : ''}`}</td>
+        <td><input class="inp" data-sc="${i}" data-f="comment" value="${esc(x.comment)}" maxlength="300" aria-label="Comment" ${dis}></td>
+        ${dis ? '' : `<td><button class="btn small quiet" type="button" data-scd="${i}" aria-label="Remove score">×</button></td>`}</tr>`).join('')}</tbody></table>` : ''}
+    ${dis ? '' : `<p class="small muted" style="margin:6px 0">Score each stain as an H-score, percent of cells positive, or intensity; the scores go on the report beside the diagnoses.</p><button class="btn small quiet" type="button" id="addscore">Add an IHC score</button>`}`;
 }
 
 function tissueRow(t, ti, dis, meta) {
@@ -17029,6 +17355,19 @@ function wire(app, meta, pl) {
     Object.assign(t, { block: $('#te-b').value.trim() || null, comment: $('#te-c').value.trim(), recut: $('#te-r').checked, recutNote: $('#te-rn').value.trim() });
     editing = null; mark(); redraw();
   });
+  $('#addscore')?.addEventListener('click', () => {
+    pc.stainScores = [...(pc.stainScores || []), { id: `s${Date.now().toString(36)}`, stain: (ctx.stainChoices || []).length === 1 ? ctx.stainChoices[0] : '', tissue: '', method: 'H_SCORE', score: '', comment: '' }];
+    mark(); redraw(); $(`[data-sc="${pc.stainScores.length - 1}"][data-f="stain"]`, app)?.focus();
+  });
+  $$('[data-scd]', app).forEach((b) => b.addEventListener('click', () => { pc.stainScores.splice(Number(b.dataset.scd), 1); mark(); redraw(); }));
+  $$('[data-sc]', app).forEach((el) => el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', () => {
+    const x = pc.stainScores[Number(el.dataset.sc)];
+    x[el.dataset.f] = el.value;
+    if (el.dataset.f === 'method') x.score = '';
+    if (el.dataset.f === 'score' && el.tagName !== 'SELECT') { const r = readScore(x.method, el.value); el.setCustomValidity(r.problem ? `Not a valid score: ${r.problem}` : ''); el.title = r.problem || ''; }
+    mark();
+    if (el.tagName === 'SELECT') redraw();
+  }));
   $('#te-del')?.addEventListener('click', () => { pc.tissues.splice(editing.t, 1); editing = null; mark(); redraw(); });
   $('#addtissue')?.addEventListener('click', () => {
     const organ = $('#addorg').value;
@@ -17263,6 +17602,7 @@ function pathologySection(r) {
       <table class="t rep-t"><thead><tr><th>Organ</th><th>Gross finding</th><th>Microscopic correlate</th></tr></thead><tbody>
         ${p.correlation.map((c) => `<tr><td>${esc(c.organ)}</td><td>${esc(c.gross)}</td><td>${esc(c.micro)}</td></tr>`).join('')}</tbody></table>` : ''}
     <h2 class="rep-h">Cause of death</h2><p>${esc(p.causeOfDeath || 'Not recorded')}${p.causeOfDeathComment ? `. ${esc(p.causeOfDeathComment)}` : ''}</p>
+    ${p.stainScores?.length ? `<h2 class="rep-h">IHC scores</h2><table class="t rep-t"><thead><tr><th>Stain</th><th>Tissue</th><th>Score</th><th>Comment</th></tr></thead><tbody>${p.stainScores.map((x) => `<tr><td>${esc(x.stain)}</td><td>${esc(x.tissue || 'All tissues')}</td><td>${esc(x.text)}</td><td>${esc(x.comment || '')}</td></tr>`).join('')}</tbody></table>` : ''}
     ${p.comment ? `<h2 class="rep-h">Pathologist's comment</h2><p class="rep-comment">${esc(p.comment)}</p>` : ''}
     <div class="rep-sign">
       ${p.status === 'SIGNED' ? `Electronically signed by <strong>${esc(p.signedBy)}</strong> on ${fmtDateTime(p.signedAt)}.` : `Draft by ${esc(p.pathologist)}. Not signed out.`}
@@ -18257,6 +18597,8 @@ async function renderCytology(app, id) {
         <div class="field"><label for="c-spec">Specimen</label><select id="c-spec" ${dis}>${options(meta.bloodwork.specimens, c.specimen)}</select></div>
         <div class="field"><label for="c-stain">Stain</label><select id="c-stain" ${dis}>${options(meta.bloodwork.stains, c.stain)}</select></div>
         <div class="field"><label for="c-date">Collected</label><input type="date" id="c-date" value="${esc(c.collectedOn)}" ${dis}></div>
+        <div class="field"><label for="c-slides">Slides reviewed</label><input type="number" id="c-slides" min="1" max="50" value="${c.slides || 1}" ${dis}>
+          <span class="small muted">Cytology review is charged as PA001004, one unit per 6 slides signed out on the request.</span></div>
       </div>
       <div class="split section">
         <div>
@@ -18280,7 +18622,7 @@ async function renderCytology(app, id) {
       ${signed ? '' : '<div class="actions"><button class="btn quiet" type="button" id="save">Save draft</button><button class="btn" type="button" id="sign">Sign out</button></div>'}
       ${c.amendments.length ? `<h2 class="section">Amendments</h2><ul class="small">${c.amendments.map((a) => `<li>From version ${a.fromVersion}, ${fmtDateTime(a.at)} ${esc(a.by)}: ${esc(a.reason)}</li>`).join('')}</ul>` : ''}`;
     pageTop(app);
-    const body = () => ({ specimen: $('#c-spec').value, stain: $('#c-stain').value, collectedOn: $('#c-date').value,
+    const body = () => ({ specimen: $('#c-spec').value, stain: $('#c-stain').value, collectedOn: $('#c-date').value, slides: $('#c-slides').value,
       counts: Object.fromEntries($$('[data-cell]', app).map((i) => [i.dataset.cell, i.value])),
       rbc: Object.fromEntries($$('[data-rbc]', app).map((s) => [s.dataset.rbc, s.value])), nrbc: $('#c-nrbc')?.value ?? undefined, platelets: $('#c-plt')?.value ?? undefined,
       description: $('#c-desc').value, interpretation: $('#c-int').value });
@@ -18364,8 +18706,9 @@ function studyBloodworkHtml(sum, studyId) {
       <h3>${KIND[t.kind]} <span class="small muted">${t.animals} animals</span></h3>
       <table class="t"><thead><tr><th>Analyte</th><th>Unit</th>${sum.groupKeys.map((g) => `<th class="n">${esc(g)}</th>`).join('')}</tr></thead><tbody>
         ${t.analytes.map((a) => `<tr><td>${esc(a.name)} <span class="small muted">${esc(a.code)}</span></td><td class="small">${esc(a.unit)}</td>
-          ${a.groups.map((g) => `<td class="n">${g.n ? `${g.mean}${g.n > 1 ? ` ± ${g.sd}` : ''} <span class="small muted">(${g.n})</span>` : ''}</td>`).join('')}</tr>`).join('')}
+          ${a.groups.map((g) => `<td class="n">${g.n ? `${g.mean}${g.n > 1 ? ` ± ${g.sd}` : ''} <span class="small muted">(${g.n})</span>${g.p == null ? '' : g.p < 0.01 ? '<sup class="sig">**</sup>' : g.p < 0.05 ? '<sup class="sig">*</sup>' : ''}` : ''}</td>`).join('')}</tr>`).join('')}
       </tbody></table>`).join('')}
+    ${sum.control && sum.groupKeys.filter((g) => g !== '(none)').length > 1 ? `<p class="small muted">* p &lt; 0.05, ** p &lt; 0.01 compared with the control group, ${esc(sum.control)}, Dunnett's test (two-sided, adjusted for the comparisons with the control).</p>` : ''}
     ${sum.cytology.length ? `<h3>Cytology</h3><ul class="small">${sum.cytology.map((c) => `<li><a href="#/bloodwork/cytology/${c.id}">${esc(c.phl)}: ${esc(c.specimen)}</a> (${c.status === 'SIGNED' ? 'signed' : 'draft'})</li>`).join('')}</ul>` : ''}`;
 }
 function wireStudyBloodwork(box) {
@@ -18979,9 +19322,12 @@ function requestImagesHtml(d) {
   const by = d.subjects.map((s) => ({ s, imgs: d.images.filter((x) => x.subjectId === s.id) }));
   const sum = d.scanSummary || [];
   return `<div class="row"><p class="muted" style="margin:0">Slide image data imported from the scanners' folders for each MHL number. The images stay where the scanner saved them.</p><span class="spacer"></span><a class="btn small quiet" href="#/wsi/images">Whole-slide imaging</a></div>
-    ${sum.length ? `<table class="t section" style="max-width:760px"><thead><tr><th>Scan code</th><th class="n">Images</th><th class="n">Charged</th><th class="n">Not charged yet</th></tr></thead><tbody>
-      ${sum.map((x) => `<tr><td><span class="code">${esc(x.code)}</span> <span class="small muted">${esc(x.description)}</span></td><td class="n">${x.images}</td><td class="n">${x.charged}</td><td class="n">${x.images > x.charged ? `<span class="badge warn">${x.images - x.charged}</span>` : ''}</td></tr>`).join('')}
-      </tbody></table><p class="small muted">Scan codes follow the price list rule for each image's scanner and magnification. Scan charges are entered on the <a href="#/request/${d.request.id}/charges">Charges</a> tab; a rescan is an image too, so not every image is charged.</p>` : ''}
+    ${sum.length ? `<table class="t section" style="max-width:820px"><thead><tr><th>Scan code</th><th class="n">Images</th><th class="n">Slides imaged</th><th class="n">Charged</th><th class="n">Proposed</th></tr></thead><tbody>
+      ${sum.map((x) => `<tr><td><span class="code">${esc(x.code)}</span> <span class="small muted">${esc(x.description)}</span></td><td class="n">${x.images}</td><td class="n">${x.slides}</td><td class="n">${x.charged}</td>
+        <td class="n">${x.proposed ? `<label><input type="checkbox" class="scanpick" value="${esc(x.code)}" data-units="${x.proposed}" checked ${d.request.status !== 'Cancelled' && d.request.chargeType === 'C' ? '' : 'disabled'}> <span class="badge warn">${x.proposed}</span></label>` : ''}</td></tr>`).join('')}
+      </tbody></table>
+      ${sum.some((x) => x.proposed) && d.request.status !== 'Cancelled' && d.request.chargeType === 'C' ? '<div class="actions" style="margin-top:6px"><button class="btn small" type="button" id="scanadd">Add the proposed scan charges</button></div>' : ''}
+      <p class="small muted">The LIMS proposes one scan charge per slide imaged with each scan code (a rescan of the same block and slide is not counted again), less what is charged already. Check them and add them here, or enter scan charges on the <a href="#/request/${d.request.id}/charges">Charges</a> tab.</p>` : ''}
     <table class="t section"><thead><tr><th>MHL#</th><th>Animal or sample</th><th>Images</th></tr></thead><tbody>
     ${by.map(({ s, imgs }) => `<tr><td class="code">${esc(s.phl)}</td><td>${esc(s.label)}</td><td>${imgs.length ? imgs.map((x) => `<a href="#/wsi/image/${x.id}">${esc(slideText(x) || x.fileName)}</a> <span class="small muted">${esc(x.scannerName)}${x.mag ? ` ${x.mag}x` : ''}${x.scannedOn ? ` · ${fmtDate(x.scannedOn)}` : ''}</span>`).join('<br>') : '<span class="muted">—</span>'}</td></tr>`).join('')}
     </tbody></table>`;
@@ -20312,7 +20658,8 @@ __define('studyreports', function () {
 //   Study necropsy report: groups, animal disposition, gross lesion incidence and each animal's gross findings, organ
 //   weights (tables and dot plots) and bloodwork (tables and scatterplots of every animal by group).
 //   Study pathology report: incidence of microscopic findings, neoplasm tables, and each animal's findings by group.
-// Incidences carry Fisher's exact test against the first group, as the footnotes say.
+// Incidences carry Fisher's exact test against the control group, and organ weights and bloodwork Dunnett's test
+// against it (open question 55), as the footnotes say. The control is chosen on the study page (the first group if not).
 const { $, api, esc, fmtDate, fmtDateTime, act, pageTop } = __require('ui');
 const { groupColors, dotPlot, legendHtml, fmt, rangeText } = __require('charts');
 const LAB = 'Molecular Histopathology Laboratory (MHL)';
@@ -20321,7 +20668,7 @@ const KIND = { HEMATOLOGY: 'Hematology', CHEMISTRY: 'Clinical chemistry' };
 const pct = (a, n) => (n ? `${Math.round((a / n) * 100)}%` : '');
 const star = (p) => (p == null ? '' : p < 0.01 ? '<sup class="sig">**</sup>' : p < 0.05 ? '<sup class="sig">*</sup>' : '');
 const groupHead = (rep, k) => { const g = rep.groups.find((x) => x.code === k); return `${esc(k)}${g?.name ? `<br><span class="small" style="font-weight:400">${esc(g.name)}</span>` : ''}`; };
-const fisherNote = (rep) => (rep.groups.length > 1 ? `<p class="small muted">Animals affected / animals examined (percent). * p &lt; 0.05, ** p &lt; 0.01 compared with group ${esc(rep.reference)}${rep.groups[0]?.name ? ` (${esc(rep.groups[0].name)})` : ''}, Fisher's exact test, two-sided, not adjusted for multiple comparisons.</p>` : '<p class="small muted">Animals affected / animals examined (percent).</p>');
+const fisherNote = (rep) => (rep.groups.length > 1 ? `<p class="small muted">Animals affected / animals examined (percent). * p &lt; 0.05, ** p &lt; 0.01 compared with the control group, ${esc(rep.reference)}${rep.groups.find((g) => g.code === rep.reference)?.name ? ` (${esc(rep.groups.find((g) => g.code === rep.reference).name)})` : ''}, Fisher's exact test, two-sided, not adjusted for multiple comparisons.</p>` : '<p class="small muted">Animals affected / animals examined (percent).</p>');
 
 function header(rep, title, status) {
   const s = rep.study;
@@ -20354,11 +20701,12 @@ function summaryEditor(rep, kind) {
     ${text ? `<h2 class="rep-h print-keep">Summary</h2><p class="rep-comment">${esc(text)}</p>` : ''}`;
 }
 
-const sumCell = (g) => (g && g.n ? `${fmt(g.mean)}${g.sd != null ? ` ± ${fmt(g.sd)}` : ''} <span class="muted">(${g.n})</span>` : '');
-function weightTable(series, keys) {
+const sumCell = (g) => (g && g.n ? `${fmt(g.mean)}${g.sd != null ? ` ± ${fmt(g.sd)}` : ''} <span class="muted">(${g.n})</span>${star(g.p)}` : '');
+const dunnettNote = (rep) => (rep.groups.length > 1 && rep.reference ? ` * p &lt; 0.05, ** p &lt; 0.01 compared with the control group, ${esc(rep.reference)}, Dunnett's test, two-sided (adjusted for the comparisons with the control).` : '');
+function weightTable(series, keys, _rep) {
   return `<table class="t rep-t"><thead><tr><th>Measure</th>${keys.map((k) => `<th class="n">${esc(k)}</th>`).join('')}</tr></thead><tbody>
     ${series.map((x) => `<tr><td>${esc(x.label)} <span class="small muted">${esc(x.unit)}</span></td>${keys.map((k) => `<td class="n">${sumCell(x.groups.find((g) => g.code === k))}</td>`).join('')}</tr>`).join('')}
-  </tbody></table><p class="small muted">Mean ± SD (n). Approved necropsies only.</p>`;
+  </tbody></table><p class="small muted">Mean ± SD (n). Approved necropsies only.${dunnettNote(_rep)}</p>`;
 }
 
 // ---------- study necropsy report ----------
@@ -20395,10 +20743,10 @@ function necropsyHtml(rep) {
 
     <h2 class="rep-h">4. Organ weights</h2>
     ${rep.absolute.length ? `
-      <h3 class="rep-h3">Absolute weights</h3>${weightTable(rep.absolute, rep.keys)}
+      <h3 class="rep-h3">Absolute weights</h3>${weightTable(rep.absolute, rep.keys, rep)}
       ${legendHtml(rep.keys, colors, rep.groups)}
       <div class="charts">${rep.absolute.map((x) => dotPlot(x, colors, { small: true })).join('')}</div>
-      ${rep.relative.length ? `<h3 class="rep-h3">Relative weights (% of body weight)</h3>${weightTable(rep.relative, rep.keys)}
+      ${rep.relative.length ? `<h3 class="rep-h3">Relative weights (% of body weight)</h3>${weightTable(rep.relative, rep.keys, rep)}
         <div class="charts">${rep.relative.map((x) => dotPlot(x, colors, { small: true })).join('')}</div>` : ''}` : '<p class="empty">No approved necropsies with weights yet.</p>'}
 
     <h2 class="rep-h">5. Bloodwork</h2>
@@ -20407,7 +20755,7 @@ function necropsyHtml(rep) {
       <table class="t rep-t"><thead><tr><th>Analyte</th><th>Unit</th><th>Reference range</th>${rep.keys.map((k) => `<th class="n">${esc(k)}</th>`).join('')}</tr></thead><tbody>
         ${t.analytes.map((a) => `<tr><td>${esc(a.name)} <span class="small muted">${esc(a.code)}</span></td><td class="small">${esc(a.unit)}</td><td class="small">${rangeText(a.range)}</td>
           ${rep.keys.map((k) => `<td class="n">${sumCell(a.groups.find((g) => g.code === k))}</td>`).join('')}</tr>`).join('')}
-      </tbody></table>
+      </tbody></table>${dunnettNote(rep) ? `<p class="small muted">Mean ± SD (n).${dunnettNote(rep)}</p>` : ''}
       ${legendHtml(rep.keys, colors, rep.groups, { range: t.analytes.some((a) => a.range), flags: t.analytes.some((a) => a.points.some((p) => p.flag)) })}
       <div class="charts">${t.analytes.map((a) => dotPlot({ label: a.name, unit: a.unit, groups: a.groups, points: a.points }, colors, { small: true, range: a.range })).join('')}</div>`).join('')
       : '<p class="empty">No released bloodwork for this study.</p>'}

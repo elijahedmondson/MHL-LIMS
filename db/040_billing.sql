@@ -102,8 +102,9 @@ GO
 
 /* Automatic charge rules, configurable without code changes.
    STAT_SURCHARGE:        {"perSubject": true, "units": 1}   (legacy PHL code <lab>009050)
-   IMAGE_ANALYSIS_LABOR:  {"laborUnitsPerBlock": 4, "imagesPerBlock": 6, "rounding": "ProportionalRoundUp"}
-   Both are seeded DISABLED until the billing administrator confirms them. */
+   IMAGE_ANALYSIS_LABOR:  {"laborUnitsPerBlock": 1, "imagesPerBlock": 6, "rounding": "WholeBlocksRoundUp"}
+                          (PA001004, one per 6 slides: the lab, December 2026)
+   Both are seeded DISABLED: the lab charges no STAT surcharge, and image analysis is entered by the pathologist. */
 CREATE TABLE billing.ChargeRule (
     RuleCode        nvarchar(40)  NOT NULL CONSTRAINT PK_ChargeRule PRIMARY KEY,
     RuleType        nvarchar(30)  NOT NULL CONSTRAINT CK_ChargeRule_Type CHECK (RuleType IN (N'STAT_SURCHARGE', N'IMAGE_ANALYSIS_LABOR')),

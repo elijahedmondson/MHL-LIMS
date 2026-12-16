@@ -52,7 +52,17 @@ export async function renderRequest(app, id, tab) {
   else if (tab === 'history') historyTab(box, d, meta);
   else if (tab === 'necropsy') await necropsyTab(box, d, meta);
   else if (tab === 'bloodwork') bloodworkTab(box, d, applies.bloodwork);
-  else if (tab === 'images') { box.innerHTML = applies.images ? requestImagesHtml(d) : notPart('slide scanning', 'Scan', r, meta); }
+  else if (tab === 'images') {
+    box.innerHTML = applies.images ? requestImagesHtml(d) : notPart('slide scanning', 'Scan', r, meta);
+    const picks = () => $$('.scanpick:checked', box);
+    $$('.scanpick', box).forEach((c) => c.addEventListener('change', () => { $('#scanadd').disabled = !picks().length; }));
+    $('#scanadd')?.addEventListener('click', (e) => act(e.currentTarget, async () => {
+      // The units shown: images imported since the page was shown are not charged unseen.
+      const res = await api('POST', `/api/requests/${r.id}/scan-charges`, { codes: picks().map((c) => ({ code: c.value, units: Number(c.dataset.units) })) });
+      await reload();
+      return res;
+    }, (res) => `Scan charges added: ${res.charges.map((c) => `${c.code} x ${c.units}`).join(', ')}`));
+  }
   else if (tab === 'pathology') await pathologyTab(box, r, d, meta, reload);
   else overviewTab(box, d, meta, reload);
   pageTop(app);
@@ -146,6 +156,7 @@ function overviewTab(box, d, meta, reload) {
           ${hasNecro ? `<dt>Necropsy</dt><dd>${necDone} of ${d.subjects.length} approved <a href="#/necropsy">Open necropsy worklist</a></dd>` : ''}
           <dt>Description</dt><dd>${esc(r.description || '')}</dd>
           <dt>Assigned to</dt><dd><span class="row" style="gap:6px"><input id="assignto" class="inp" style="width:6em" list="assignstaff" maxlength="4" value="${esc(r.assignedTo || '')}" aria-label="Team member assigned (initials)" placeholder="Initials"><datalist id="assignstaff">${(d.staff || []).map((x) => `<option value="${esc(x)}">`).join('')}</datalist><button class="btn small quiet" type="button" id="doassign">Save</button></span><span class="src">the contact on the tracking sheet</span></dd>
+          ${r.status === 'Open' ? `<dt>Due</dt><dd><span class="row" style="gap:6px"><input id="duedate" type="date" class="inp" style="width:auto" value="${esc(r.due)}" min="${esc(r.received)}" aria-label="Due date"><input id="duewhy" class="inp" maxlength="200" style="width:14em" placeholder="Reason (optional)" aria-label="Reason for the new due date"><button class="btn small quiet" type="button" id="dodue">Save</button></span>${r.priority === 'S' ? '<span class="src">STAT requests start at half the usual turnaround</span>' : ''}</dd>` : ''}
           ${r.tissueDisp ? `<dt>Tissue disposition</dt><dd>${esc(r.tissueDisp)}</dd>` : ''}
           ${r.numberEnteredByHand ? `<dt>Request number</dt><dd>${esc(r.number)} <span class="muted small">entered by hand at intake</span></dd>` : ''}
           ${r.animalList || canList ? `<dt>Animal list</dt><dd>${r.animalList ? `${r.animalList.animals} animals${r.animalList.fileName ? ` from ${esc(r.animalList.fileName)}` : ''} <span class="muted small">read by ${esc(r.animalList.by)}, ${fmtDateTime(r.animalList.at)}</span>` : '<span class="muted">None yet</span>'}
@@ -238,6 +249,7 @@ function overviewTab(box, d, meta, reload) {
       }, (res) => `${res.changed} MHL numbers updated from ${f.name}`));
     } catch (err) { toast(err.message, 'error'); }
   });
+  $('#dodue')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('PUT', `/api/requests/${r.id}/due`, { due: $('#duedate').value, reason: $('#duewhy').value }); await reload(); }, 'Due date saved'));
   $('#doassign')?.addEventListener('click', (e) => act(e.currentTarget, async () => { const to = $('#assignto').value.trim().toUpperCase(); await api('PUT', `/api/requests/${r.id}/assign`, { to }); await reload(); return to; }, (to) => (to ? `Assigned to ${to}` : 'Unassigned')));
   $('#dolink')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/requests/${r.id}/nas`, { nasId: Number($('#linknas').value) }); await reload(); }, 'NAS request linked'));
 }
@@ -449,11 +461,37 @@ function notPart(what, areaWord, r, meta) {
   return `<p class="empty">This request does not include ${what}. Its work areas are ${r.areas.map((a) => esc(meta.areas.find((x) => x.code === a)?.name || a)).join(', ') || 'none'}.</p>`;
 }
 
+// Image analysis by a pathologist (open question 5): PA001004, one unit per 6 slides analyzed unless the units are changed.
+function imageAnalysisHtml(r, d, meta) {
+  if (r.status === 'Cancelled' || r.chargeType !== 'C') return '';
+  return `<section class="section panel" style="max-width:860px">
+      <h2 style="margin-top:0">Image analysis by a pathologist</h2>
+      <p class="small muted">Charged as pathologist labor (PA001004), one unit per 6 slides analyzed (7 slides is 2). Change the units if the work took more or less. Not for extra time on a case, which is entered on the case.</p>
+      <div class="row"><label class="small" for="ia-n">Slides analyzed</label><input id="ia-n" class="inp" type="number" min="1" max="2000" style="width:6em">
+        <label class="small" for="ia-u">Units</label><input id="ia-u" class="inp" type="number" min="1" max="400" style="width:5em" placeholder="auto">
+        <label class="small" for="ia-p">Pathologist</label><input id="ia-p" class="inp" maxlength="4" style="width:5em;text-transform:uppercase" value="${esc(meta.settings.initials || '')}">
+        <input id="ia-note" class="inp" maxlength="200" style="flex:1;min-width:200px" placeholder="What was analyzed (e.g. Ki-67 percent positive, HALO)">
+        <button class="btn small" type="button" id="ia-go">Charge image analysis</button></div>
+      ${d.charges.filter((c) => c.review === 'IMAGE_ANALYSIS' && c.status !== 'VOID').map((c) => `<p class="small" style="margin:4px 0">${fmtDate(c.date)}: ${esc(c.note)} · PA001004 x ${c.units}${c.doneBy ? ` by ${esc(c.doneBy)}` : ''} (${esc(c.status.toLowerCase())})</p>`).join('')}
+    </section>`;
+}
+function wireImageAnalysis(box, r, reload) {
+  const iaUnits = () => { const n = Number($('#ia-n', box)?.value); $('#ia-u', box).placeholder = n > 0 ? String(Math.ceil(n / 6)) : 'auto'; };
+  $('#ia-n', box)?.addEventListener('input', iaUnits);
+  $('#ia-go', box)?.addEventListener('click', (e) => act(e.currentTarget, async () => {
+    const res = await api('POST', `/api/requests/${r.id}/image-analysis`, { slides: Number($('#ia-n', box).value), units: $('#ia-u', box).value === '' ? undefined : Number($('#ia-u', box).value), pathologist: $('#ia-p', box).value, note: $('#ia-note', box).value });
+    await reload();
+    return res;
+  }, (res) => `Image analysis charged: PA001004 x ${res.charge.units}`));
+}
+
 async function pathologyTab(box, r, d, meta, reload) {
   if (!r.areas.includes('PATHO')) {
     box.innerHTML = `${notPart('pathology', 'Pathology', r, meta)}
-      ${r.status === 'Open' ? '<div class="actions"><button class="btn quiet" id="addpath2" type="button">Add pathology review</button></div><p class="small muted">Adds the Pathology work area so a pathologist can read and report these samples.</p>' : ''}`;
+      ${r.status === 'Open' ? '<div class="actions"><button class="btn quiet" id="addpath2" type="button">Add pathology review</button></div><p class="small muted">Adds the Pathology work area so a pathologist can read and report these samples.</p>' : ''}
+      ${imageAnalysisHtml(r, d, meta)}`;
     $('#addpath2')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/requests/${r.id}/add-pathology`, {}); await reload(); }, 'Pathology review added'));
+    wireImageAnalysis(box, r, reload);
     return;
   }
   const sum = await api('GET', `/api/requests/${r.id}/pathology`);
@@ -463,8 +501,10 @@ async function pathologyTab(box, r, d, meta, reload) {
       <span class="spacer"></span>${d.study ? `<a class="btn small quiet" href="#/study/${d.study.id}">Groups (study ${esc(d.study.zap)})</a>` : `<a class="btn small quiet" href="#/pathology/groups/${r.id}">${d.groups.length ? `Groups (${d.groups.length})` : 'Add groups'}</a>`}<a class="btn small quiet" href="#/pathology">Pathology worklist</a></div>
     ${!d.study && !d.groups.length && d.subjects.length > 1 ? '<p class="small muted" style="margin:6px 0 0">This request has no study. Add groups (for example treated and control) to summarize the findings by group.</p>' : ''}
     <div class="section">${casesTable(sum)}</div>
-    <section class="section" id="pathsum">${pathologySummaryHtml(sum, { csvPath: `/api/requests/${r.id}/pathology.csv`, scope: 'request', id: r.id, necropsy: r.areas.includes('NECRO') })}</section>`;
+    <section class="section" id="pathsum">${pathologySummaryHtml(sum, { csvPath: `/api/requests/${r.id}/pathology.csv`, scope: 'request', id: r.id, necropsy: r.areas.includes('NECRO') })}</section>
+    ${imageAnalysisHtml(r, d, meta)}`;
   wireSummary(box);
+  wireImageAnalysis(box, r, reload);
 }
 
 // Necropsy: every MHL number's necropsy, with the reports for the request and its study.

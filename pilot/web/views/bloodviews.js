@@ -498,6 +498,8 @@ export async function renderCytology(app, id) {
         <div class="field"><label for="c-spec">Specimen</label><select id="c-spec" ${dis}>${options(meta.bloodwork.specimens, c.specimen)}</select></div>
         <div class="field"><label for="c-stain">Stain</label><select id="c-stain" ${dis}>${options(meta.bloodwork.stains, c.stain)}</select></div>
         <div class="field"><label for="c-date">Collected</label><input type="date" id="c-date" value="${esc(c.collectedOn)}" ${dis}></div>
+        <div class="field"><label for="c-slides">Slides reviewed</label><input type="number" id="c-slides" min="1" max="50" value="${c.slides || 1}" ${dis}>
+          <span class="small muted">Cytology review is charged as PA001004, one unit per 6 slides signed out on the request.</span></div>
       </div>
       <div class="split section">
         <div>
@@ -521,7 +523,7 @@ export async function renderCytology(app, id) {
       ${signed ? '' : '<div class="actions"><button class="btn quiet" type="button" id="save">Save draft</button><button class="btn" type="button" id="sign">Sign out</button></div>'}
       ${c.amendments.length ? `<h2 class="section">Amendments</h2><ul class="small">${c.amendments.map((a) => `<li>From version ${a.fromVersion}, ${fmtDateTime(a.at)} ${esc(a.by)}: ${esc(a.reason)}</li>`).join('')}</ul>` : ''}`;
     pageTop(app);
-    const body = () => ({ specimen: $('#c-spec').value, stain: $('#c-stain').value, collectedOn: $('#c-date').value,
+    const body = () => ({ specimen: $('#c-spec').value, stain: $('#c-stain').value, collectedOn: $('#c-date').value, slides: $('#c-slides').value,
       counts: Object.fromEntries($$('[data-cell]', app).map((i) => [i.dataset.cell, i.value])),
       rbc: Object.fromEntries($$('[data-rbc]', app).map((s) => [s.dataset.rbc, s.value])), nrbc: $('#c-nrbc')?.value ?? undefined, platelets: $('#c-plt')?.value ?? undefined,
       description: $('#c-desc').value, interpretation: $('#c-int').value });
@@ -605,8 +607,9 @@ export function studyBloodworkHtml(sum, studyId) {
       <h3>${KIND[t.kind]} <span class="small muted">${t.animals} animals</span></h3>
       <table class="t"><thead><tr><th>Analyte</th><th>Unit</th>${sum.groupKeys.map((g) => `<th class="n">${esc(g)}</th>`).join('')}</tr></thead><tbody>
         ${t.analytes.map((a) => `<tr><td>${esc(a.name)} <span class="small muted">${esc(a.code)}</span></td><td class="small">${esc(a.unit)}</td>
-          ${a.groups.map((g) => `<td class="n">${g.n ? `${g.mean}${g.n > 1 ? ` ± ${g.sd}` : ''} <span class="small muted">(${g.n})</span>` : ''}</td>`).join('')}</tr>`).join('')}
+          ${a.groups.map((g) => `<td class="n">${g.n ? `${g.mean}${g.n > 1 ? ` ± ${g.sd}` : ''} <span class="small muted">(${g.n})</span>${g.p == null ? '' : g.p < 0.01 ? '<sup class="sig">**</sup>' : g.p < 0.05 ? '<sup class="sig">*</sup>' : ''}` : ''}</td>`).join('')}</tr>`).join('')}
       </tbody></table>`).join('')}
+    ${sum.control && sum.groupKeys.filter((g) => g !== '(none)').length > 1 ? `<p class="small muted">* p &lt; 0.05, ** p &lt; 0.01 compared with the control group, ${esc(sum.control)}, Dunnett's test (two-sided, adjusted for the comparisons with the control).</p>` : ''}
     ${sum.cytology.length ? `<h3>Cytology</h3><ul class="small">${sum.cytology.map((c) => `<li><a href="#/bloodwork/cytology/${c.id}">${esc(c.phl)}: ${esc(c.specimen)}</a> (${c.status === 'SIGNED' ? 'signed' : 'draft'})</li>`).join('')}</ul>` : ''}`;
 }
 export function wireStudyBloodwork(box) {

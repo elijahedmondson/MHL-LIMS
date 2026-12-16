@@ -1,7 +1,7 @@
 // Pathology: the worklist of cases and the Zaphod-style case entry (tissues, diagnoses, gross correlation,
 // cause of death, comment, sign-out and amendment). Reports and summaries are in reports.js.
 import { $, $$, api, esc, money, fmtDate, fmtDateTime, getMeta, getPriceList, areaName, act, toast, pageTop, options, navigate, subjectLabel } from '../ui.js';
-import { dxText, diagnosesFor, findDiagnosis, slidesRead, signOutProblems } from '../lib/pathology.mjs';
+import { dxText, diagnosesFor, findDiagnosis, slidesRead, signOutProblems, readScore } from '../lib/pathology.mjs';
 
 const STATUS = { SIGNED: ['complete', 'Signed out'], DRAFT: ['warn', 'Draft'], NOT_STARTED: ['', 'Not started'], WAITING: ['muted', 'After necropsy'] };
 export const caseBadge = (status, version) => `<span class="badge ${STATUS[status]?.[0] || ''}">${STATUS[status]?.[1] || status}${version > 1 ? ` v${version}` : ''}</span>`;
@@ -127,6 +127,7 @@ function draw(app, meta, pl) {
           <select id="addorg" class="inp" style="width:auto" aria-label="Tissue to add">${options(meta.pathology.organs, '', { blank: 'Add a tissue…' })}</select>
           <input id="addblk" class="inp" style="width:90px" placeholder="Block or slide" aria-label="Block or slide">
           <button class="btn small quiet" type="button" id="addtissue">Add tissue</button></div>`}
+        ${scoresHtml(dis)}
       </div>
       <aside>
         <div class="panel">
@@ -142,7 +143,7 @@ function draw(app, meta, pl) {
         <div class="field section"><label for="pcom">Pathologist's comment</label><textarea id="pcom" maxlength="4000" style="min-height:120px" ${dis}>${esc(pc.comment)}</textarea></div>
         <div class="form" style="grid-template-columns:110px 1fr;gap:10px;margin-top:12px">
           <div class="field"><label for="xq">Extra time (¼ h)</label><input id="xq" type="number" min="0" max="40" value="${pc.extraQuarterHours || 0}" ${dis}></div>
-          <div class="field"><label for="xn">What the extra time was for</label><input id="xn" maxlength="200" value="${esc(pc.extraTimeNote)}" placeholder="A consult, image analysis or special scoring" ${dis}></div>
+          <div class="field"><label for="xn">What the extra time was for</label><input id="xn" maxlength="200" value="${esc(pc.extraTimeNote)}" placeholder="A consult or special scoring (image analysis is entered on the request)" ${dis}></div>
           <div class="field"><label for="pini">Pathologist</label><input id="pini" maxlength="4" style="text-transform:uppercase" value="${esc(pc.pathologist)}" ${dis}></div>
         </div>
         ${locked ? '' : '<div class="actions"><button class="btn quiet" type="button" id="save">Save draft</button><button class="btn" type="button" id="signout">Sign out</button></div>'}
@@ -150,6 +151,25 @@ function draw(app, meta, pl) {
       </aside>
     </div>`;
   wire(app, meta, pl);
+}
+
+// IHC scores beside the diagnoses (open question 26): stain, tissue, how it is scored, the score and a comment.
+function scoresHtml(dis) {
+  const rows = pc.stainScores || [];
+  if (dis && !rows.length) return '';
+  const methods = ctx.scoreMethods || [];
+  return `<h2 class="section">IHC scores</h2>
+    <datalist id="stainlist">${(ctx.stainChoices || []).map((n) => `<option value="${esc(n)}">`).join('')}</datalist>
+    ${rows.length ? `<table class="t"><thead><tr><th>Stain</th><th>Tissue</th><th>Scored as</th><th>Score</th><th>Comment</th>${dis ? '' : '<th></th>'}</tr></thead><tbody>
+      ${rows.map((x, i) => `<tr>
+        <td><input class="inp" data-sc="${i}" data-f="stain" list="stainlist" value="${esc(x.stain)}" maxlength="80" aria-label="Stain" ${dis}></td>
+        <td><select class="inp" data-sc="${i}" data-f="tissue" aria-label="Tissue" ${dis}>${options(pc.tissues.map((t) => [t.organ, t.organ]), x.tissue, { blank: 'All tissues' })}</select></td>
+        <td><select class="inp" data-sc="${i}" data-f="method" aria-label="Scored as" ${dis}>${options(methods, x.method)}</select></td>
+        <td style="white-space:nowrap">${x.method === 'INTENSITY' ? `<select class="inp" data-sc="${i}" data-f="score" aria-label="Score" ${dis}>${options((ctx.intensities || []).map((k) => [k, k]), x.score, { blank: 'Choose' })}</select>`
+          : `<input class="inp" data-sc="${i}" data-f="score" value="${esc(x.score)}" style="width:6em" inputmode="decimal" aria-label="Score" placeholder="${x.method === 'PERCENT' ? '0 to 100' : '0 to 300'}" ${dis}>${x.method === 'PERCENT' ? ' %' : ''}`}</td>
+        <td><input class="inp" data-sc="${i}" data-f="comment" value="${esc(x.comment)}" maxlength="300" aria-label="Comment" ${dis}></td>
+        ${dis ? '' : `<td><button class="btn small quiet" type="button" data-scd="${i}" aria-label="Remove score">×</button></td>`}</tr>`).join('')}</tbody></table>` : ''}
+    ${dis ? '' : `<p class="small muted" style="margin:6px 0">Score each stain as an H-score, percent of cells positive, or intensity; the scores go on the report beside the diagnoses.</p><button class="btn small quiet" type="button" id="addscore">Add an IHC score</button>`}`;
 }
 
 function tissueRow(t, ti, dis, meta) {
@@ -271,6 +291,19 @@ function wire(app, meta, pl) {
     Object.assign(t, { block: $('#te-b').value.trim() || null, comment: $('#te-c').value.trim(), recut: $('#te-r').checked, recutNote: $('#te-rn').value.trim() });
     editing = null; mark(); redraw();
   });
+  $('#addscore')?.addEventListener('click', () => {
+    pc.stainScores = [...(pc.stainScores || []), { id: `s${Date.now().toString(36)}`, stain: (ctx.stainChoices || []).length === 1 ? ctx.stainChoices[0] : '', tissue: '', method: 'H_SCORE', score: '', comment: '' }];
+    mark(); redraw(); $(`[data-sc="${pc.stainScores.length - 1}"][data-f="stain"]`, app)?.focus();
+  });
+  $$('[data-scd]', app).forEach((b) => b.addEventListener('click', () => { pc.stainScores.splice(Number(b.dataset.scd), 1); mark(); redraw(); }));
+  $$('[data-sc]', app).forEach((el) => el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', () => {
+    const x = pc.stainScores[Number(el.dataset.sc)];
+    x[el.dataset.f] = el.value;
+    if (el.dataset.f === 'method') x.score = '';
+    if (el.dataset.f === 'score' && el.tagName !== 'SELECT') { const r = readScore(x.method, el.value); el.setCustomValidity(r.problem ? `Not a valid score: ${r.problem}` : ''); el.title = r.problem || ''; }
+    mark();
+    if (el.tagName === 'SELECT') redraw();
+  }));
   $('#te-del')?.addEventListener('click', () => { pc.tissues.splice(editing.t, 1); editing = null; mark(); redraw(); });
   $('#addtissue')?.addEventListener('click', () => {
     const organ = $('#addorg').value;

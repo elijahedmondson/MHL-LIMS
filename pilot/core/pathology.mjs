@@ -15,6 +15,20 @@ export const DISTRIBUTION = ['Focal', 'Multifocal', 'Focally extensive', 'Diffus
 export const LATERALITY = ['Left', 'Right', 'Bilateral', 'Unilateral'];
 export const BEHAVIOR = ['Benign', 'Malignant', 'Uncertain'];
 export const ORIGIN = ['Primary', 'Metastatic'];
+// IHC scoring beside the descriptive diagnoses (open question 26): an H-score, a percent of cells positive, or the
+// intensity, per stain (and tissue, if more than one was scored).
+export const SCORE_METHODS = [['H_SCORE', 'H-score (0 to 300)'], ['PERCENT', 'Percent positive'], ['INTENSITY', 'Intensity (0 to 3+)']];
+export const INTENSITIES = ['0', '1+', '2+', '3+'];
+// A score as typed, checked: { score } or { problem }. value '' means not scored yet.
+export function readScore(method, value) {
+  const v = String(value ?? '').trim().replace(/%$/, '');
+  if (!v) return { score: '' };
+  if (method === 'H_SCORE') { const n = Number(v); return Number.isInteger(n) && n >= 0 && n <= 300 ? { score: String(n) } : { problem: 'an H-score is a whole number from 0 to 300' }; }
+  if (method === 'PERCENT') { const n = Number(v); return Number.isFinite(n) && n >= 0 && n <= 100 ? { score: String(Math.round(n * 10) / 10) } : { problem: 'a percent positive is from 0 to 100' }; }
+  if (method === 'INTENSITY') { const k = v.replace(/\s+/g, ''); const m = INTENSITIES.find((x) => x === k || x === `${k}+`); return m ? { score: m } : { problem: 'an intensity is 0, 1+, 2+ or 3+' }; }
+  return { problem: 'choose how it is scored' };
+}
+export const scoreText = (x) => `${x.score}${x.method === 'PERCENT' ? '%' : ''} (${(SCORE_METHODS.find(([k]) => k === x.method)?.[1] || '').replace(/ \(.*\)$/, '').replace('Percent positive', 'positive')})`;
 
 export const ORGANS = [
   'Brain', 'Spinal cord', 'Pituitary gland', 'Eyes', 'Harderian glands', 'Nasal cavity', 'Salivary glands', 'Thyroid glands', 'Parathyroid glands',
@@ -129,8 +143,15 @@ export function signOutProblems(c, { grossFindings = [], needCauseOfDeath = fals
   if (needCauseOfDeath && !c.causeOfDeath?.kind) p.push('record the cause of death (the animal was found dead or euthanized moribund)');
   if (c.causeOfDeath?.kind === 'DIAGNOSIS' && !c.causeOfDeath.dxId) p.push('choose the diagnosis that caused death');
   if (c.extraQuarterHours > 0 && !String(c.extraTimeNote || '').trim()) p.push('describe the additional pathologist time');
+  for (const x of c.stainScores || []) if (!x.score) p.push(`give the ${x.method === 'H_SCORE' ? 'H-score' : x.method === 'PERCENT' ? 'percent positive' : 'intensity'} for ${x.stain || 'the stain'}${x.tissue ? ` in ${x.tissue}` : ''}, or remove the row`);
   return p;
 }
+
+// Pathologist review by the slide (the lab, December 2026: open questions 5 and 32): image analysis and cytology review
+// are charged as pathologist labor (PA001004), one unit per 6 slides by default (7 slides is 2).
+export const REVIEW_CODE = 'PA001004';
+export const SLIDES_PER_REVIEW_UNIT = 6;
+export const reviewUnits = (slides) => (slides > 0 ? Math.ceil(slides / SLIDES_PER_REVIEW_UNIT) : 0);
 
 // Charges a sign-out creates: PA001002 per glass slide read and PA001004 per quarter hour of extra pathologist time.
 // After an amendment only what goes beyond what was already billed (released, plus adjustments) is charged.

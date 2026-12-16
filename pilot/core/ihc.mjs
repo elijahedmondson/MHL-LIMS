@@ -349,7 +349,7 @@ export function estimateIhc(draft, assayById, { addOn = false } = {}) {
     else if (a && a.kind === 'IF') assumptions.add(`${a.name}: non-Opal immunofluorescence has no code of its own, so it is estimated as HP006004 per slide.`);
   }
   if (scanning && stains.some(({ a }) => a && isFluorescent(a))) assumptions.add('Fluorescent slides are scanned on the Akoya system (HP001009) instead of the Aperio.');
-  if (draft.importance === 'STAT') assumptions.add('STAT: the CY2027 list has no STAT surcharge code, so none is estimated.');
+  if (draft.importance === 'STAT') assumptions.add('STAT: there is no STAT surcharge; STAT moves the work up and brings its due date forward.');
   if (addOn && stains.length) assumptions.add('The stained slides are cut from blocks this request already makes, so each is estimated as an additional section (HP004002).');
   const lines = [...units].map(([k, u]) => { const [section, code] = k.split('|'); return { section, code, units: u }; });
   const order = ['TRIM_EMBED', 'MICROTOMY', 'STAIN', 'IMAGE'];

@@ -2,7 +2,8 @@
 //   Study necropsy report: groups, animal disposition, gross lesion incidence and each animal's gross findings, organ
 //   weights (tables and dot plots) and bloodwork (tables and scatterplots of every animal by group).
 //   Study pathology report: incidence of microscopic findings, neoplasm tables, and each animal's findings by group.
-// Incidences carry Fisher's exact test against the first group, as the footnotes say.
+// Incidences carry Fisher's exact test against the control group, and organ weights and bloodwork Dunnett's test
+// against it (open question 55), as the footnotes say. The control is chosen on the study page (the first group if not).
 import { $, api, esc, fmtDate, fmtDateTime, act, pageTop } from '../ui.js';
 import { groupColors, dotPlot, legendHtml, fmt, rangeText } from './charts.js';
 
@@ -12,7 +13,7 @@ const KIND = { HEMATOLOGY: 'Hematology', CHEMISTRY: 'Clinical chemistry' };
 const pct = (a, n) => (n ? `${Math.round((a / n) * 100)}%` : '');
 const star = (p) => (p == null ? '' : p < 0.01 ? '<sup class="sig">**</sup>' : p < 0.05 ? '<sup class="sig">*</sup>' : '');
 const groupHead = (rep, k) => { const g = rep.groups.find((x) => x.code === k); return `${esc(k)}${g?.name ? `<br><span class="small" style="font-weight:400">${esc(g.name)}</span>` : ''}`; };
-const fisherNote = (rep) => (rep.groups.length > 1 ? `<p class="small muted">Animals affected / animals examined (percent). * p &lt; 0.05, ** p &lt; 0.01 compared with group ${esc(rep.reference)}${rep.groups[0]?.name ? ` (${esc(rep.groups[0].name)})` : ''}, Fisher's exact test, two-sided, not adjusted for multiple comparisons.</p>` : '<p class="small muted">Animals affected / animals examined (percent).</p>');
+const fisherNote = (rep) => (rep.groups.length > 1 ? `<p class="small muted">Animals affected / animals examined (percent). * p &lt; 0.05, ** p &lt; 0.01 compared with the control group, ${esc(rep.reference)}${rep.groups.find((g) => g.code === rep.reference)?.name ? ` (${esc(rep.groups.find((g) => g.code === rep.reference).name)})` : ''}, Fisher's exact test, two-sided, not adjusted for multiple comparisons.</p>` : '<p class="small muted">Animals affected / animals examined (percent).</p>');
 
 function header(rep, title, status) {
   const s = rep.study;
@@ -45,11 +46,12 @@ function summaryEditor(rep, kind) {
     ${text ? `<h2 class="rep-h print-keep">Summary</h2><p class="rep-comment">${esc(text)}</p>` : ''}`;
 }
 
-const sumCell = (g) => (g && g.n ? `${fmt(g.mean)}${g.sd != null ? ` ± ${fmt(g.sd)}` : ''} <span class="muted">(${g.n})</span>` : '');
-function weightTable(series, keys) {
+const sumCell = (g) => (g && g.n ? `${fmt(g.mean)}${g.sd != null ? ` ± ${fmt(g.sd)}` : ''} <span class="muted">(${g.n})</span>${star(g.p)}` : '');
+const dunnettNote = (rep) => (rep.groups.length > 1 && rep.reference ? ` * p &lt; 0.05, ** p &lt; 0.01 compared with the control group, ${esc(rep.reference)}, Dunnett's test, two-sided (adjusted for the comparisons with the control).` : '');
+function weightTable(series, keys, _rep) {
   return `<table class="t rep-t"><thead><tr><th>Measure</th>${keys.map((k) => `<th class="n">${esc(k)}</th>`).join('')}</tr></thead><tbody>
     ${series.map((x) => `<tr><td>${esc(x.label)} <span class="small muted">${esc(x.unit)}</span></td>${keys.map((k) => `<td class="n">${sumCell(x.groups.find((g) => g.code === k))}</td>`).join('')}</tr>`).join('')}
-  </tbody></table><p class="small muted">Mean ± SD (n). Approved necropsies only.</p>`;
+  </tbody></table><p class="small muted">Mean ± SD (n). Approved necropsies only.${dunnettNote(_rep)}</p>`;
 }
 
 // ---------- study necropsy report ----------
@@ -86,10 +88,10 @@ function necropsyHtml(rep) {
 
     <h2 class="rep-h">4. Organ weights</h2>
     ${rep.absolute.length ? `
-      <h3 class="rep-h3">Absolute weights</h3>${weightTable(rep.absolute, rep.keys)}
+      <h3 class="rep-h3">Absolute weights</h3>${weightTable(rep.absolute, rep.keys, rep)}
       ${legendHtml(rep.keys, colors, rep.groups)}
       <div class="charts">${rep.absolute.map((x) => dotPlot(x, colors, { small: true })).join('')}</div>
-      ${rep.relative.length ? `<h3 class="rep-h3">Relative weights (% of body weight)</h3>${weightTable(rep.relative, rep.keys)}
+      ${rep.relative.length ? `<h3 class="rep-h3">Relative weights (% of body weight)</h3>${weightTable(rep.relative, rep.keys, rep)}
         <div class="charts">${rep.relative.map((x) => dotPlot(x, colors, { small: true })).join('')}</div>` : ''}` : '<p class="empty">No approved necropsies with weights yet.</p>'}
 
     <h2 class="rep-h">5. Bloodwork</h2>
@@ -98,7 +100,7 @@ function necropsyHtml(rep) {
       <table class="t rep-t"><thead><tr><th>Analyte</th><th>Unit</th><th>Reference range</th>${rep.keys.map((k) => `<th class="n">${esc(k)}</th>`).join('')}</tr></thead><tbody>
         ${t.analytes.map((a) => `<tr><td>${esc(a.name)} <span class="small muted">${esc(a.code)}</span></td><td class="small">${esc(a.unit)}</td><td class="small">${rangeText(a.range)}</td>
           ${rep.keys.map((k) => `<td class="n">${sumCell(a.groups.find((g) => g.code === k))}</td>`).join('')}</tr>`).join('')}
-      </tbody></table>
+      </tbody></table>${dunnettNote(rep) ? `<p class="small muted">Mean ± SD (n).${dunnettNote(rep)}</p>` : ''}
       ${legendHtml(rep.keys, colors, rep.groups, { range: t.analytes.some((a) => a.range), flags: t.analytes.some((a) => a.points.some((p) => p.flag)) })}
       <div class="charts">${t.analytes.map((a) => dotPlot({ label: a.name, unit: a.unit, groups: a.groups, points: a.points }, colors, { small: true, range: a.range })).join('')}</div>`).join('')
       : '<p class="empty">No released bloodwork for this study.</p>'}
