@@ -314,7 +314,7 @@ test('accepting suggestions fills empty fields only, and the review list and cov
 
 test('imports are checked: wrong shapes are refused, sizes are capped, and removing the data keeps saved identifiers', () => {
   const t = fresh();
-  assert.match(t.fails('POST', '/api/ihc/outside/hpa', { kind: 'other', genes: [] }), /proteinatlas\.tsv or normal_tissue\.tsv/);
+  assert.match(t.fails('POST', '/api/ihc/outside/hpa', { kind: 'other', genes: [] }), /proteinatlas\.tsv or the normal tissue file \(normal_ihc_data\.tsv/);
   assert.match(t.fails('POST', '/api/ihc/outside/hpa', { kind: 'summary', genes: [{ gene: '<script>' }] }), /not a gene symbol/);
   assert.match(t.fails('POST', '/api/ihc/outside/hpa', { kind: 'summary', genes: Array.from({ length: 1501 }, (_, i) => ({ gene: `G${i}` })) }), /More than 1,500/);
   assert.match(t.fails('POST', '/api/ihc/outside/registry', { kept: [{ rrid: 'CVCL_1', catalog: 'x' }] }), /not an antibody RRID/);

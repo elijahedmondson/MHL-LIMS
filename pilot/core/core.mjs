@@ -3104,7 +3104,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   // it, so imported data is always marked with where it really came from.
   function importHpa({ body }, opts = {}) {
     const kind = body.kind;
-    if (kind !== 'summary' && kind !== 'tissue') fail('Choose proteinatlas.tsv or normal_tissue.tsv from the HPA downloads.');
+    if (kind !== 'summary' && kind !== 'tissue') fail('Choose proteinatlas.tsv or the normal tissue file (normal_ihc_data.tsv, or normal_tissue.tsv before HPA 26) from the HPA downloads.');
     const list = kind === 'summary' ? body.genes : body.tissue;
     if (!Array.isArray(list)) fail('Nothing was read from the file.');
     const cap = kind === 'summary' ? 1500 : 600;
@@ -3136,7 +3136,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       for (const t of list) {
         const gene = sym(t.gene);
         byGene[OUT.geneKey(gene)] = { gene, ensembl: ensg(t.ensembl), reliability: cleanText(t.reliability, 30),
-          rows: (Array.isArray(t.rows) ? t.rows.slice(0, 16) : []).filter(isObj).map((r) => ({ tissue: cleanText(r.tissue, 60), cell: cleanText(r.cell, 60), level: ['High', 'Medium', 'Low'].includes(r.level) ? r.level : '' })).filter((r) => r.level && r.tissue) };
+          rows: (Array.isArray(t.rows) ? t.rows.slice(0, OUT.MAX_TISSUE_ROWS) : []).filter(isObj).map((r) => ({ tissue: cleanText(r.tissue, 60), cell: cleanText(r.cell, 160), level: ['High', 'Medium', 'Low'].includes(r.level) ? r.level : '' })).filter((r) => r.level && r.tissue) };
       }
       h.tissueByGene = byGene; h.tissue = meta;
     }
@@ -6263,6 +6263,19 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     } catch (e) {
       state.outside = newOutside();
       console.warn(`The outside-source data that ships with the catalog could not be loaded, so the Molecular tab has none until someone imports a file: ${e.message}`);
+    }
+  }
+  // Data that took the shipped HPA gene summary before the normal tissue file shipped with it (December 2026) takes the
+  // tissue file now, unless staff have imported or cleared HPA data since (the summary is then not the shipped one).
+  if (shipped && Array.isArray(shipped.tissue) && shipped.tissue.length && state.outside?.shippedLoaded && state.outside.hpa.summary?.shipped && !state.outside.hpa.tissue) {
+    const before = structuredClone(state.outside.hpa);   // all of it: a refused import may have set some of it
+    try {
+      importHpa({ body: { kind: 'tissue', tissue: shipped.tissue, file: shipped.tissueFile || 'normal_tissue.tsv', version: shipped.hpaVersion || '', rows: shipped.tissueRows || 0 } }, { shipped: true, by: 'CATALOG' });
+      if (state.outside.hpa.tissue) { state.outside.hpa.tissue.importedAt = `${clock.today()}T00:00:00`; state.outside.hpa.tissue.by = 'CATALOG'; }
+      commit();
+    } catch (e) {
+      state.outside.hpa = before;
+      console.warn(`The HPA normal tissue data that ships with the catalog could not be loaded: ${e.message}`);
     }
   }
 

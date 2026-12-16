@@ -1,6 +1,6 @@
 // Tests for the lab's sixth batch of answers to the open questions (16 December 2026): the antibody diluent recorded on
 // each protocol (39), how an estimate was accepted (50), and the antibodies used, with RRIDs, on the reports
-// investigators get (60). Questions 25, 75, 77, 79, 83 and 89 needed no change; 101 waits for the HPA normal tissue file.
+// investigators get (60). Questions 25, 75, 77, 79, 83 and 89 needed no change; 101 (the HPA normal tissue file) is the last test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -103,4 +103,33 @@ test('an acceptance that came before the estimate expired can be recorded after;
   assert.match(t.fails('POST', `/api/estimates/${id}/accept`, { on: '2026-09-31' }), /not valid/);
   t.call('POST', `/api/estimates/${id}/accept`, { on: '2026-10-20', from: 'Femi Okoro' });
   assert.equal(t.state.estimates.find((x) => x.id === id).acceptance.on, '2026-10-20');
+});
+
+// ---------- 101: the HPA normal tissue file ----------
+test('the HPA 26 normal tissue file (normal_ihc_data.tsv, with an IHC tissue name column) is read, and older saved data takes the shipped one', async () => {
+  const OUT = await import('../core/outside.mjs');
+  const r = OUT.hpaReader({ wanted: ['CD38'], wantedTissue: ['CD38'] });
+  for (const l of ['Gene\tGene name\tTissue\tIHC tissue name\tCell type\tLevel\tReliability',
+    'ENSG00000004468\tCD38\tLymph node\tLymph node\tnon-germinal center cells\tHigh\tEnhanced',
+    'ENSG00000004468\tCD38\tTonsil\tTonsil\tgerminal center cells\tMedium\tEnhanced',
+    'ENSG00000004468\tCD38\tLiver\tLiver\thepatocytes\tNot detected\tEnhanced',
+    'ENSG00000000003\tTSPAN6\tAdrenal gland\tAdrenal gland\tglandular cells\tLow\tApproved']) r.line(l);
+  const res = r.result();
+  assert.equal(res.kind, 'tissue');
+  assert.deepEqual(res.tissue.map((x) => [x.gene, x.rows.map((y) => `${y.tissue}: ${y.level}`)]), [['CD38', ['Lymph node: High', 'Tonsil: Medium']]]);
+  // Saved data that took the shipped gene summary before the tissue file shipped takes it on the next load.
+  const shipped = JSON.parse(readFileSync(path.join(lims, 'src', 'SeedData', 'outside-sources.json'), 'utf8'));
+  const catalog = { ...ihcCatalog, outsideData: shipped };
+  const state = seedState({ priceList, ihcCatalog: catalog, today: TODAY });
+  createCore({ state, priceList, ihcCatalog: catalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
+  assert.equal(state.outside.hpa.tissue?.file, 'normal_ihc_data.tsv');
+  const old = structuredClone(state);
+  old.outside.hpa.tissue = null; old.outside.hpa.tissueByGene = {};
+  createCore({ state: old, priceList, ihcCatalog: catalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
+  assert.equal(Object.keys(old.outside.hpa.tissueByGene).length, shipped.tissue.length);
+  // Cleared by staff: not brought back.
+  const cleared = structuredClone(state);
+  cleared.outside.hpa = { version: '', summary: null, tissue: null, genes: {}, tissueByGene: {} };
+  createCore({ state: cleared, priceList, ihcCatalog: catalog, clock: { today: () => TODAY, now: () => `${TODAY}T10:00:00` } });
+  assert.equal(cleared.outside.hpa.tissue, null);
 });

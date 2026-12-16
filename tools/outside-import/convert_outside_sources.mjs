@@ -17,12 +17,14 @@
 //     --hpa "_local-only/proteinatlas.tsv" \
 //     --registry "_local-only/all_ihc_antibodies.csv" \
 //     --hpa-version 26.0 \
-//     [--tissue "_local-only/normal_tissue.tsv"] [--out src/SeedData/outside-sources.json]
+//     [--tissue "_local-only/normal_ihc_data.tsv"] [--out src/SeedData/outside-sources.json]
+//
+// The normal tissue file is normal_ihc_data.tsv in HPA version 26 (normal_tissue.tsv before); either is read.
 import { createReadStream, readFileSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import readline from 'node:readline';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hpaReader, registryReader, csvSplitter, importWants } from '../../pilot/core/outside.mjs';
+import { hpaReader, registryReader, csvSplitter, importWants, geneKey } from '../../pilot/core/outside.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..');
@@ -69,7 +71,11 @@ console.log(`HPA: ${hpa.rows.toLocaleString('en-US')} rows read, ${hpa.genes.len
 let tissue = null;
 if (tissueFile) {
   if (!existsSync(tissueFile)) { console.error(`No such file: ${tissueFile}`); process.exit(1); }
-  const r = hpaReader({ wanted: wants.symbols, wantedTissue: wants.tissueSymbols, wantedAntibodies: wants.antibodies });
+  // As importing the tissue file in the browser after the gene summary: the target suggestions are worked out with the
+  // HPA genes, and the tissue rows are kept for every gene the summary kept as well (importWants).
+  const loaded = Object.fromEntries(hpa.genes.map((g) => [geneKey(g.gene), g]));
+  const wantedTissue = [...new Set([...wants.tissueSymbols, ...importWants(assays, loaded).tissueSymbols, ...Object.keys(loaded)])];
+  const r = hpaReader({ wanted: wants.symbols, wantedTissue, wantedAntibodies: wants.antibodies });
   await eachLine(tissueFile, (l) => r.line(l));
   tissue = r.result();
   if (tissue.kind !== 'tissue') { console.error(`${tissueFile} is not the HPA normal tissue file.`); process.exit(1); }

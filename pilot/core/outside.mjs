@@ -534,8 +534,12 @@ const clip = (s, n) => { const t = String(s ?? '').trim(); return t.length > n ?
 // names; `wantedAntibodies`: HPA antibody IDs in catalog numbers):
 //   proteinatlas.tsv (one row per gene): symbol, synonyms, Ensembl and UniProt IDs, IHC and IF reliability, the HPA
 //     antibodies and their RRIDs, and RNA tissue specificity;
-//   normal_tissue.tsv (one row per gene, tissue and cell type): the IHC staining level, kept for High, Medium and Low.
-export function hpaReader({ wanted = [], wantedTissue = null, wantedAntibodies = [], maxGenes = 1500, maxTissueGenes = 600, maxTissueRows = 16 } = {}) {
+//   normal_ihc_data.tsv (normal_tissue.tsv before HPA 26; one row per gene, tissue and cell type): the IHC staining
+//   level, kept for High, Medium and Low.
+// Rows of normal tissue staining kept for a gene: one per tissue, strongest first. The HPA stains 45 or so tissues, so
+// every tissue a gene stains in fits.
+export const MAX_TISSUE_ROWS = 48;
+export function hpaReader({ wanted = [], wantedTissue = null, wantedAntibodies = [], maxGenes = 1500, maxTissueGenes = 600, maxTissueRows = MAX_TISSUE_ROWS } = {}) {
   const keysOf = (list) => { const set = new Set(); for (const w of list) { set.add(nameKey(w)); set.add(looseKey(w)); } return set; };
   let want = keysOf(wanted);
   const wantAb = new Set([...wantedAntibodies].map((x) => String(x).toUpperCase()));
@@ -548,11 +552,11 @@ export function hpaReader({ wanted = [], wantedTissue = null, wantedAntibodies =
       if (!raw.trim()) return;
       const cells = raw.split('\t');
       if (!kind) {
-        if (cells.length < 3) throw new Error('This is not a tab-separated HPA download. Choose proteinatlas.tsv (or .tsv.zip) or normal_tissue.tsv from proteinatlas.org/about/download.');
+        if (cells.length < 3) throw new Error('This is not a tab-separated HPA download. Choose proteinatlas.tsv (or .tsv.zip) or normal_ihc_data.tsv (normal_tissue.tsv in older releases) from proteinatlas.org/about/download.');
         const t = findColumns(cells, HPA_TISSUE); const s = findColumns(cells, HPA_SUMMARY);
         if (t.level != null && t.cellType != null && t.gene != null && t.tissue != null) { kind = 'tissue'; col = t; if (wantedTissue) want = keysOf(wantedTissue); }
         else if (s.gene != null && s.ensembl != null) { kind = 'summary'; col = s; }
-        else throw new Error(`The file's columns are not those of an HPA download (it starts ${cells.slice(0, 4).join(', ')}). Choose proteinatlas.tsv or normal_tissue.tsv.`);
+        else throw new Error(`The file's columns are not those of an HPA download (it starts ${cells.slice(0, 4).join(', ')}). Choose proteinatlas.tsv or normal_ihc_data.tsv (normal_tissue.tsv in older releases).`);
         return;
       }
       rows++;
@@ -586,7 +590,13 @@ export function hpaReader({ wanted = [], wantedTissue = null, wantedAntibodies =
         }
         const t = tissue.get(k);
         t.reliability ||= clip(cell(cells, 'reliability'), 30);
-        if (level) t.rows.push({ tissue: clip(cell(cells, 'tissue'), 60), cell: clip(cell(cells, 'cellType'), 60), level });
+        if (level) {
+          // HPA 26 merges sites under one tissue (Skin 1 and Skin 2 are both Skin), so a tissue and cell type can come
+          // more than once: it is kept once, at the highest level.
+          const row = { tissue: clip(cell(cells, 'tissue'), 60), cell: clip(cell(cells, 'cellType'), 60), level };
+          const same = t.rows.find((x) => x.tissue === row.tissue && x.cell === row.cell);
+          if (!same) t.rows.push(row); else if (LEVELS.indexOf(level) < LEVELS.indexOf(same.level)) same.level = level;
+        }
       }
     },
     result() {
@@ -594,7 +604,19 @@ export function hpaReader({ wanted = [], wantedTissue = null, wantedAntibodies =
       const missing = Object.keys(kind === 'summary' ? HPA_SUMMARY : HPA_TISSUE).filter((k) => col[k] == null && !(kind === 'summary' && HPA_OPTIONAL.has(k)));
       if (kind === 'summary') return { kind, rows, capped, missing, genes: [...genes.values()] };
       const order = (l) => LEVELS.indexOf(l);
-      return { kind, rows, capped, missing, tissue: [...tissue.values()].map((t) => ({ ...t, rows: t.rows.sort((x, y) => order(x.level) - order(y.level)).slice(0, maxTissueRows) })) };
+      // One row per tissue: its strongest level, and the cell types stained at that level (Lymph node: High, in
+      // germinal center cells and non-germinal center cells), so a gene's control tissues are all there.
+      const byTissue = (rowsIn) => {
+        const m = new Map();
+        for (const r of rowsIn) {
+          const x = m.get(r.tissue);
+          if (!x || order(r.level) < order(x.level)) m.set(r.tissue, { tissue: r.tissue, level: r.level, cells: [r.cell] });
+          else if (r.level === x.level && !x.cells.includes(r.cell)) x.cells.push(r.cell);
+        }
+        return [...m.values()].map((x) => ({ tissue: x.tissue, cell: x.cells.join(', ').slice(0, 160), level: x.level }))
+          .sort((a, b) => order(a.level) - order(b.level) || a.tissue.localeCompare(b.tissue));
+      };
+      return { kind, rows, capped, missing, tissue: [...tissue.values()].map((t) => ({ ...t, rows: byTissue(t.rows).slice(0, maxTissueRows) })) };
     },
   };
 }
@@ -692,6 +714,6 @@ export function importWants(assays, hpaGenes = {}) {
     const best = targetCandidates(a, loaded ? hpaGenes : null, loaded ? idx : null)[0];
     if (best && best.symbol !== 'N/A') tissueSymbols.add(geneKey(best.symbol));
   }
-  for (const k of Object.keys(hpaGenes)) symbols.add(k);
+  for (const k of Object.keys(hpaGenes)) { symbols.add(k); tissueSymbols.add(k); }   // the tissue rows of every gene the summary kept
   return { symbols: [...symbols], antibodies: [...antibodies], catalogs: [...catalogs], tissueSymbols: [...tissueSymbols] };
 }
