@@ -105,7 +105,7 @@ test('an investigator\'s recut is charged as extra slides (HP004002) when it lea
 });
 
 // ---------- 113 ----------
-test('a move says who did the work, and staff productivity is shown only to the lab manager', () => {
+test('a move says who did the work, and staff productivity is shown only to the lab manager, pathologist and administrator', () => {
   const t = fresh();
   const { id } = make(t);
   const [a] = t.linesOf({ id });
@@ -118,6 +118,10 @@ test('a move says who did the work, and staff productivity is shown only to the 
   const charge = t.state.charges.find((c) => c.requestId === id && c.workSection === 'TRIM_EMBED');
   assert.equal(charge.doneBy, 'KT');
   assert.match(t.fails('GET', '/api/reports/productivity', null, { from: TODAY, to: TODAY }), /only to the lab manager/);
+  for (const role of ['PATHOLOGIST', 'ADMIN']) {
+    t.call('PUT', '/api/settings', { role });
+    t.call('GET', '/api/reports/productivity', null, { from: TODAY, to: TODAY });
+  }
   t.call('PUT', '/api/settings', { role: 'LAB_MANAGER' });
   const rep = t.call('GET', '/api/reports/productivity', null, { from: TODAY, to: TODAY });
   const kt = rep.people.find((p) => p.who === 'KT');

@@ -1321,7 +1321,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   // change its details (open question 58).
   // The lab's roles (open question 12). The pilot checks four of them, on trust: a lab manager or a pathologist changes an
   // animal after necropsy; a pathologist signs out and amends cytology; IHC staff or the lab manager approve a new
-  // multiplex; the lab manager sees staff productivity.
+  // multiplex; the lab manager, a pathologist or an administrator sees staff productivity.
   const ROLES = { STAFF: 'Staff', IHC_STAFF: 'IHC staff', BILLING: 'Billing', PATHOLOGIST: 'Pathologist', LAB_MANAGER: 'Lab manager', ADMIN: 'Administrator' };
   const mayEditAfterNecropsy = () => ['LAB_MANAGER', 'PATHOLOGIST'].includes(state.settings.role);
   const necropsyStarted = (s) => !!state.necropsies[mat(s)];
@@ -5946,7 +5946,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
 
   function productivityReport({ query }) {
     // Per-person figures are for the lab manager (open question 113); the pilot takes the role from Settings.
-    if (state.settings.role !== 'LAB_MANAGER') throw new HttpError(403, 'Staff productivity is shown only to the lab manager. (In the pilot, choose your role under Settings.)');
+    if (!['LAB_MANAGER', 'PATHOLOGIST', 'ADMIN'].includes(state.settings.role)) throw new HttpError(403, 'Staff productivity is shown only to the lab manager, a pathologist or an administrator. (In the pilot, choose your role under Settings.)');
     const period = reportPeriod(query);
     const { facts, value } = productivityFacts();
     return { period: periodView(period), presets: period.presets, activities: LR.ACTIVITIES, ...LR.productivity(facts, value, period) };

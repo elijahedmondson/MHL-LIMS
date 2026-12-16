@@ -155,7 +155,7 @@ USING (VALUES
     (N'IHC_STAFF',      N'IHC staff',            N'IHC and Xenium work, worksheets, the antibody catalog and stock'),
     (N'BILLING_ADMIN',  N'Billing',              N'Review charges, approve price lists, release billing batches'),
     (N'PATHOLOGIST',    N'Pathologist',          N'Diagnoses, pathology and cytology sign-out, amendments'),
-    (N'LAB_MANAGER',    N'Lab manager',          N'Animal details after necropsy, staff productivity, reference data and protocols'),
+    (N'LAB_MANAGER',    N'Lab manager',          N'Animal details after necropsy, staff productivity (also pathologist and administrator), reference data and protocols'),
     (N'SYSTEM_ADMIN',   N'Administrator',        N'Users and roles, settings, technical administration'),
     (N'READ_ONLY',      N'Read only',            N'Search and view records'),
     (N'HUMAN_TISSUE',   N'Human tissue access',  N'See restricted human donor, PDX and organoid records')
