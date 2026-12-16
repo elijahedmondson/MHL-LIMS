@@ -1265,6 +1265,8 @@ const resultLabel = (r) => RESULTS.find(([k]) => k === r)?.[1] || 'Not recorded'
 const EXTRA_FIELDS = [
   ['clone', 'Antibody clone'], ['host', 'Antibody host'], ['clonality', 'Clonality'], ['platformSet', 'Platform'], ['chromogenSet', 'Chromogen'],
   ['visibility', 'Public'], ['preferred', 'Preferred'], ['result', 'Result'],
+  // The antibody diluent, recorded on each protocol (the lab, December 2026: open question 39).
+  ['diluent', 'Antibody diluent'],
 ];
 
 // Platform and chromogen set by hand win over the guess from the text. Choosing Fluorescent for an IHC protocol makes
@@ -1430,12 +1432,19 @@ function estimateIhc(draft, assayById, { addOn = false } = {}) {
       for (const c of stainCodes(s, a)) add(c.section, c.code, c.perSlide);
       if (a && isFluorescent(a)) fluor++; else bright++;
     }
-    if (scan.x20) add('IMAGE', 'HP001006', bright);
+    // A slide scanned at 20x and at 40x is charged once, at 40x (the lab, December 2026).
     if (scan.x40) add('IMAGE', 'HP001007', bright);
+    else if (scan.x20) add('IMAGE', 'HP001006', bright);
     if (scanning) add('IMAGE', 'HP001009', fluor);
   }
   const n = samples.length;
   for (const { s, a } of stains) {
+    // A multiplex built in the LIMS, ordered for the first time: its optimization run, as for a new antibody (open
+    // question 76). Once ordered, later orders are not charged it.
+    if (a && a.multiplexFormat && !a.firstOrder) {
+      add('STAIN', 'HP009002', 8);
+      assumptions.add(`${a.name} is a new multiplex: its first order is estimated with 2 hours of optimization labor (HP009002 x 8).`);
+    }
     if (s.newAntibody) {
       add('STAIN', 'HP009002', 8);
       assumptions.add('A new antibody is estimated with 2 hours of optimization labor (HP009002 x 8) plus one slide per block; MHL confirms after reviewing the antibody.');
@@ -1449,6 +1458,7 @@ function estimateIhc(draft, assayById, { addOn = false } = {}) {
     }
     else if (a && a.kind === 'IF') assumptions.add(`${a.name}: non-Opal immunofluorescence has no code of its own, so it is estimated as HP006004 per slide.`);
   }
+  if (scan.x20 && scan.x40) assumptions.add('Slides scanned at 20x and at 40x are charged once, at 40x (HP001007).');
   if (scanning && stains.some(({ a }) => a && isFluorescent(a))) assumptions.add('Fluorescent slides are scanned on the Akoya system (HP001009) instead of the Aperio.');
   if (draft.importance === 'STAT') assumptions.add('STAT: there is no STAT surcharge; STAT moves the work up and brings its due date forward.');
   if (addOn && stains.length) assumptions.add('The stained slides are cut from blocks this request already makes, so each is estimated as an additional section (HP004002).');
@@ -1583,7 +1593,7 @@ function buildMultiplex(components, { format, fluors = [], name = '' }) {
 // The workbook: one row per protocol with every column, and a second sheet saying what the columns mean.
 const CATALOG_COLUMNS = [
   ['#', 'id', 7], ['Antibody', 'name', 28], ['Antibody clone', 'cloneShown', 14], ['Antibody host', 'hostShown', 13], ['Clonality', 'clonalityShown', 13],
-  ['Kind', 'kindLabel', 16], ['Platform', 'platform', 12], ['Chromogen', 'chromogen', 12], ['Dilution and time', 'dilution', 22], ['Antigen retrieval', 'retrieval', 30],
+  ['Kind', 'kindLabel', 16], ['Platform', 'platform', 12], ['Chromogen', 'chromogen', 12], ['Dilution and time', 'dilution', 22], ['Antibody diluent', 'diluent', 22], ['Antigen retrieval', 'retrieval', 30],
   ['Proteolytic digestion', 'digestion', 18], ['Secondary antibody / detection kit', 'kit', 40], ['Fixative', 'fixative', 16], ['Species', 'species', 18],
   ['Control tissue', 'control', 24], ['Manufacturer', 'manufacturer', 20], ['Catalog number', 'catalog', 20], ['Cost per µL ($)', 'costText', 12], ['Stored at', 'storage', 10],
   ['Location (rack)', 'rack', 22], ['2nd location', 'location2', 18], ['Target gene', 'target', 12], ['RRID', 'rrid', 14], ['Public', 'publicText', 10], ['Preferred', 'preferredText', 10],
@@ -2715,10 +2725,16 @@ function flagFor(value, range) {
   return '';
 }
 
-// The range to judge a value by: the lab's own range for the species if it has one, else the range on the printout.
-function rangeFor(code, species, ranges, printed) {
+// The range to judge a value by: the lab's own range for the species and the animal's sex if it has one (open question
+// 31: ranges by species and sex; strain and age later), else for the species, else the range on the printout. Ranges
+// for one sex are kept under "SPECIES|F" and "SPECIES|M".
+const rangeKey = (species, sex = '') => (sex === 'F' || sex === 'M' ? `${species}|${sex}` : species);
+const usable = (r) => r && (Number.isFinite(r.low) || Number.isFinite(r.high));
+function rangeFor(code, species, ranges, printed, sex = '') {
+  const bySex = sex === 'F' || sex === 'M' ? ranges?.[rangeKey(species, sex)]?.[code] : null;
+  if (usable(bySex)) return { ...bySex, source: 'lab', sex };
   const lab = ranges?.[species]?.[code];
-  if (lab && (Number.isFinite(lab.low) || Number.isFinite(lab.high))) return { ...lab, source: 'lab' };
+  if (usable(lab)) return { ...lab, source: 'lab' };
   return printed ? { ...printed, source: 'instrument' } : null;
 }
 
@@ -2789,7 +2805,7 @@ function differentialSummary(counts, specimen) {
   return { kind, total, pct, me };
 }
 
-return { CHEMISTRY, HEMATOLOGY, chemCode, hemeCode, analyteCode, sameUnit, analyteInfo, INSTRUMENTS, decodeInstrumentText, cleanPrintout, stripPrinterCommands, showControls, captureStats, startsMidPrintout, printoutHeadOnly, startsWithHeader, leadingPart, trailingPart, analyteCodes, splitPrintouts, parseAbaxis, HEMAVET_LAYOUTS, parseHemavetGrid, parseRange, flagFor, rangeFor, nearIds, bestNearId, normalizeSampleId, CYTOLOGY_SPECIMENS, CYTOLOGY_STAINS, DIFFERENTIALS, MYELOID, ERYTHROID, RBC_MORPHOLOGY, GRADES, PLATELET_ESTIMATES, differentialKind, differentialSummary };
+return { CHEMISTRY, HEMATOLOGY, chemCode, hemeCode, analyteCode, sameUnit, analyteInfo, INSTRUMENTS, decodeInstrumentText, cleanPrintout, stripPrinterCommands, showControls, captureStats, startsMidPrintout, printoutHeadOnly, startsWithHeader, leadingPart, trailingPart, analyteCodes, splitPrintouts, parseAbaxis, HEMAVET_LAYOUTS, parseHemavetGrid, parseRange, flagFor, rangeKey, rangeFor, nearIds, bestNearId, normalizeSampleId, CYTOLOGY_SPECIMENS, CYTOLOGY_STAINS, DIFFERENTIALS, MYELOID, ERYTHROID, RBC_MORPHOLOGY, GRADES, PLATELET_ESTIMATES, differentialKind, differentialSummary };
 });
 
 __define('sheets', function () {
@@ -4141,7 +4157,7 @@ function defaultMessage(e, p, { kind, today }) {
     return `Hello,\n\nHere is a draft of cost estimate ${label} for ${investigatorName(e).replace(/^Dr\. /, '')}: "${e.title}". It comes to ${total}.\n\nIt has not been sent to the investigator yet. Please let me know of any changes before it goes out.`;
   }
   if (kind === 'copy') {
-    return `Dear ${investigatorName(e)},\n\nFor your records, here is a copy of MHL cost estimate ${label} for "${e.title}", which you accepted${e.decidedOn ? ` on ${fmtDay(e.decidedOn)}` : ''}. It comes to ${total}.\n\nIf you have not done so already, please submit a NAS request quoting estimate ${label} so that we can schedule the work.`;
+    return `Dear ${investigatorName(e)},\n\nFor your records, here is a copy of MHL cost estimate ${label} for "${e.title}", which you accepted${e.acceptance?.on || e.decidedOn ? ` on ${fmtDay(e.acceptance?.on || e.decidedOn)}` : ''}. It comes to ${total}.\n\nIf you have not done so already, please submit a NAS request quoting estimate ${label} so that we can schedule the work.`;
   }
   return `Dear ${investigatorName(e)},\n\nThank you for considering the Molecular Histopathology Laboratory (MHL) for your project. Our cost estimate ${label} for "${e.title}" comes to ${total}. The details are below, and the estimate is valid until ${fmtDay(until)}.\n\nTo go ahead, please submit a NAS request for ${fmtMoney(p.total)} quoting estimate ${label}. If the work should change, reply to this email and we will revise the estimate.`;
 }
@@ -6048,14 +6064,19 @@ const fmtLocation = (s) => [s?.storage, s?.rack].filter(Boolean).join(', ');
 // stockFor(antibody) gives the stock entry (or null). Each use: µL per slide, µL in all, cost per µL, cost; or why not.
 const NOT_ANTIBODY = new Set(['RNAscope', 'TUNEL', 'β-gal']);
 const isAntibody = (ab) => !NOT_ANTIBODY.has(ab.kind);
-function reagentUses(assay, { slides, perSlideUl = 150, assayById = () => null, stockFor = () => null }) {
+// What each stain uses beyond the slides of the blocks (the lab, December 2026: open question 73): one control slide per
+// stain per run, and 10 per cent dead volume on the platform.
+const CONTROL_SLIDES_PER_STAIN = 1;
+const DEAD_VOLUME_PCT = 10;
+function reagentUses(assay, { slides, perSlideUl = 150, assayById = () => null, stockFor = () => null, controlSlides = CONTROL_SLIDES_PER_STAIN, deadPct = DEAD_VOLUME_PCT }) {
+  const runSlides = slides > 0 ? slides + controlSlides : 0;
   return antibodiesOf(assay, assayById).filter(isAntibody).map((ab) => {
     const stock = stockFor(ab);
     const per = stockUlPerSlide(ab.factorFromPanel || ab.dilution, perSlideUl);
-    const ul = per == null ? null : round(per * slides, 2);
+    const ul = per == null ? null : round(per * runSlides * (1 + deadPct / 100), 2);
     const cost = ul != null && stock?.costPerUl != null ? round(ul * stock.costPerUl, 2) : null;
     const why = !stock ? 'not on the antibody price sheet' : stock.costPerUl == null ? 'no cost per µL on the price sheet' : per == null ? 'the dilution does not give the µL needed' : '';
-    return { ...ab, stock, ulPerSlide: per == null ? null : round(per, 4), slides, ul, costPerUl: stock?.costPerUl ?? null, cost, why, location: fmtLocation(stock) };
+    return { ...ab, stock, ulPerSlide: per == null ? null : round(per, 4), slides, controlSlides: slides > 0 ? controlSlides : 0, deadPct, ul, costPerUl: stock?.costPerUl ?? null, cost, why, location: fmtLocation(stock) };
   });
 }
 
@@ -6075,7 +6096,7 @@ function reagentLine(uses, section = 'STAIN') {
   return { section, code: REAGENT_CODE, units, note };
 }
 
-return { REAGENT_CODE, MAX_ROWS, storageOf, findStockHeader, readStockSheet, readStockWorkbook, checkRows, mergeStock, catalogVariants, stockIndex, findStock, antibodiesOf, stockUlPerSlide, fmtLocation, NOT_ANTIBODY, isAntibody, reagentUses, fmtPerUl, reagentLine };
+return { REAGENT_CODE, MAX_ROWS, storageOf, findStockHeader, readStockSheet, readStockWorkbook, checkRows, mergeStock, catalogVariants, stockIndex, findStock, antibodiesOf, stockUlPerSlide, fmtLocation, NOT_ANTIBODY, isAntibody, CONTROL_SLIDES_PER_STAIN, DEAD_VOLUME_PCT, reagentUses, fmtPerUl, reagentLine };
 });
 
 __define('nasimport', function () {
@@ -7534,6 +7555,27 @@ function upgradeToV5(state) {
   return true;
 }
 
+// Run on every load (not a version upgrade): fills in what the lab's December 2026 answers added, for data saved before
+// them. Returns true if anything changed.
+function fillInAnswers(state) {
+  let changed = false;
+  // Cytology signed before cytology review was charged counts as charged, so it is not charged later.
+  for (const c of state.bloodwork?.cytology || []) if (c.countedSlides == null && (c.status === 'SIGNED' || c.versions?.length)) { c.countedSlides = c.slides || 1; changed = true; }
+  // Multiplexes built and ordered before ordering needed the IHC lead's approval count as approved, and as first ordered
+  // on their earliest order, so they are neither blocked nor charged the optimization again.
+  for (const a of state.assays || []) {
+    if (!a.multiplexFormat || a.approvedForOrder) continue;
+    const orders = (state.ihcRequests || []).filter((w) => (w.stains || []).some((st) => st.assayId === a.id)).sort((x, y) => x.id - y.id);
+    if (!orders.length) continue;
+    a.approvedForOrder = { by: 'UPGRADE', at: orders[0].submittedAt || '', note: 'ordered before new multiplexes needed approval' };
+    a.firstOrder ||= { ihc: orders[0].number, at: orders[0].submittedAt || '' };
+    changed = true;
+  }
+  // NAS requests already missing from the export before the date was kept: missing since they were last seen.
+  for (const n of state.nas || []) if (n.inOpenWork === false && !n.missingSince && n.syncedOn) { n.missingSince = n.syncedOn; changed = true; }
+  return changed;
+}
+
 // Data saved before version 4: add the terminology library, Zaphod-style protocols (studies and necropsies keep the
 // protocol they had, now split into a necropsy protocol and a trim protocol with the same number) and bloodwork.
 function upgradeToV4(state) {
@@ -7542,8 +7584,6 @@ function upgradeToV4(state) {
   state.sendCt ??= null;
   state.protocols ||= PROT.starterProtocols();
   state.bloodwork ||= { runs: [], results: [], cytology: [], ranges: {} };
-  // Cytology signed before cytology review was charged (December 2026) counts as charged, so it is not charged later.
-  for (const c of state.bloodwork.cytology || []) if (c.countedSlides == null && (c.status === 'SIGNED' || c.versions?.length)) c.countedSlides = c.slides || 1;
   state.settings.instrumentFolders ||= { chemistry: '', hematology: '' };
   for (const st of state.studies) {
     if (st.necropsyProtocolId == null) st.necropsyProtocolId = st.protocolId ?? 1;
@@ -7567,7 +7607,7 @@ function loadAssays(ihcCatalog) {
       kind: 'IHC', plex: 1, chromogen: 'DAB', platform: 'Manual', speciesTags: [], fixTags: [], status: 'Active', list: null, sourceLine: null,
       flags: [], repairs: {}, doubleStain: null, components: null, partOf: [], duplicateOf: null, notes: '', updatedAt: null,
       clone: '', host: '', clonality: '', platformSet: '', chromogenSet: '', visibility: 'Public', preferred: false, result: '',
-      target: '', uniprot: '', rrid: '', refs: [], stockSet: null, fluors: null, mix: null, ...a,
+      target: '', uniprot: '', rrid: '', refs: [], stockSet: null, fluors: null, mix: null, diluent: '', ...a,
     };
     if (!x.components) {
       const d = IHC.applyDetection(IHC.classify(x), x);
@@ -7582,7 +7622,8 @@ function loadAssays(ihcCatalog) {
 }
 
 const fail = (message) => { throw new R.DomainError(message); };
-const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + 'T00:00:00Z'));
+// A real calendar date (2026-11-31 is refused, not rolled over to 1 December).
+const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + 'T00:00:00Z')) && new Date(s + 'T00:00:00Z').toISOString().slice(0, 10) === s;
 const text = (v, max = 500) => (v == null ? '' : String(v).trim().slice(0, max));
 const num = (v) => (v === '' || v == null ? null : Number(v));
 const round2 = (x) => Math.round(x * 100) / 100;
@@ -7636,6 +7677,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   if (upgradeToV14(state, () => clock.now())) commit();
   if (upgradeToV15(state)) commit();
   if (upgradeToV16(state, () => clock.now())) commit();
+  if (fillInAnswers(state)) commit();
 
   function audit(action, entity, entityId, detail = '', who = null) {
     state.audit.push({ id: nextId(), at: clock.now(), by: who || by(), action, entity, entityId, detail });
@@ -7707,8 +7749,9 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   const assayById = (id) => state.assays.find((a) => a.id === Number(id)) || null;
   // A stain keeps the protocol as it was when it was requested, so later catalog edits do not change the bench worksheet.
   const assaySnapshot = (a) => ({ id: a.id, ...Object.fromEntries(IHC.ASSAY_FIELDS.map(([k]) => [k, a[k]])), kind: a.kind, plex: a.plex, chromogen: a.chromogen,
-    platform: a.platform, clone: a.clone || '', host: a.host || '', clonality: a.clonality || '', speciesTags: a.speciesTags, fixTags: a.fixTags, status: a.status,
-    components: a.components || null, mix: a.mix || null, fluors: a.fluors || null });
+    platform: a.platform, clone: a.clone || '', host: a.host || '', clonality: a.clonality || '', diluent: a.diluent || '', speciesTags: a.speciesTags, fixTags: a.fixTags, status: a.status,
+    components: a.components || null, mix: a.mix || null, fluors: a.fluors || null,
+    ...(a.multiplexFormat ? { multiplexFormat: a.multiplexFormat, result: a.result || '', approvedForOrder: a.approvedForOrder || null, firstOrder: a.firstOrder || null } : {}) });
   const getWeb = (id) => state.ihcRequests.find((w) => w.id === Number(id)) || (() => { throw new HttpError(404, 'IHC request not found.'); })();
 
   // ---------- tracking ----------
@@ -8180,6 +8223,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       const next = NASX.budgetFrom(row, nas);
       Object.assign(nas, { nasStatus: next.nasStatus, nasEstimate: next.nasEstimate, billed: next.billed, pendingEstimate: next.pendingEstimate, nasInfo: NASX.infoOf(row),
         syncedOn: today, importId, inOpenWork: true });
+      delete nas.missingSince;
       if (next.authorized != null) nas.authorized = round2(next.authorized);
       if (row.billed != null) nas.billedOn = today;
     };
@@ -8212,7 +8256,9 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     }
     // Open NAS requests the export no longer lists: marked, so the NAS budgets page can show them (only those that were
     // in an earlier export; one made in the LIMS was never in NAS's open work).
-    for (const m of plan.missing) { const nas = state.nas.find((n) => n.id === m.nasId); if (nas.syncedOn) nas.inOpenWork = false; }
+    // Staff close them by hand (open question 97); the date each was first missing lets the NAS budgets page point out
+    // those missing for more than 30 days.
+    for (const m of plan.missing) { const nas = state.nas.find((n) => n.id === m.nasId); if (nas.syncedOn) { nas.inOpenWork = false; nas.missingSince ||= today; } }
     for (const id of closeIds) {
       const nas = state.nas.find((n) => n.id === id);
       const ended = [...plan.updates, ...plan.unchanged].find((u) => u.nasId === id && u.kind === 'ENDED');
@@ -8304,8 +8350,13 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const otherPi = follow && !samePerson(nas.requester, follow.root.pi) ? piName(follow.root.pi) : '';
     if (follow) audit('FOLLOW_ON_CREATED', 'request', follow.root.id, `${request.number}: ${phls.length} of its MHL numbers, ${REQUEST_TYPES[request.type].name}, NAS# ${nas.number}${otherPi ? ` (${piName(nas.requester)}'s, not ${otherPi}'s)` : ''}`);
     commit();
+    // The estimate came from the browser: a multiplex first ordered on another request while this one was being made
+    // has no optimization run here.
+    const notFirst = order ? order.stains.filter((st) => st.snapshot?.multiplexFormat && st.snapshot.firstOrder && st.snapshot.firstOrder.ihc !== order.number) : [];
+    const optWarning = notFirst.length && request.estimateLines.some((l) => l.code === 'HP009002' && l.units >= 8)
+      ? `${notFirst.map((st) => st.snapshot.name).join(', ')} was first ordered on ${notFirst[0].snapshot.firstOrder.ihc}, so this order has no optimization run; if the estimate's HP009002 x 8 was for it, take it off.` : '';
     return { id: request.id, number: request.number, phls, ihcNumber: order?.number || null, followOf: follow?.root.number || null,
-      warning: otherPi ? `NAS# ${nas.number} is ${piName(nas.requester)}'s, not ${otherPi}'s; ${request.number} is charged to it and lists ${piName(nas.requester)} as its investigator.` : '' };
+      warning: [otherPi ? `NAS# ${nas.number} is ${piName(nas.requester)}'s, not ${otherPi}'s; ${request.number} is charged to it and lists ${piName(nas.requester)} as its investigator.` : '', optWarning].filter(Boolean).join(' ') };
   }
 
   // The same investigator: the same last name, and the same first name when both have one (a middle initial ignored).
@@ -8486,7 +8537,10 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   const matOfId = (id) => { const x = state.subjects.find((y) => y.id === id); return x ? mat(x) : null; };
   // Once an animal's necropsy has started (a draft or approved necropsy), only the lab manager or a pathologist may
   // change its details (open question 58).
-  const ROLES = { STAFF: 'Staff', LAB_MANAGER: 'Lab manager', PATHOLOGIST: 'Pathologist' };
+  // The lab's roles (open question 12). The pilot checks four of them, on trust: a lab manager or a pathologist changes an
+  // animal after necropsy; a pathologist signs out and amends cytology; IHC staff or the lab manager approve a new
+  // multiplex; the lab manager sees staff productivity.
+  const ROLES = { STAFF: 'Staff', IHC_STAFF: 'IHC staff', BILLING: 'Billing', PATHOLOGIST: 'Pathologist', LAB_MANAGER: 'Lab manager', ADMIN: 'Administrator' };
   const mayEditAfterNecropsy = () => ['LAB_MANAGER', 'PATHOLOGIST'].includes(state.settings.role);
   const necropsyStarted = (s) => !!state.necropsies[mat(s)];
   // A signed-out pathology report states the animal's group and sex, so changing them needs an amendment first
@@ -9647,7 +9701,47 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   }
 
   // Everything a printed necropsy or pathology report for one animal needs.
-  function animalReport({ params }) {
+  // The antibodies used on these animals, for the reports investigators get (open question 60): each antibody on an IHC
+  // order of theirs that is done (and on which the animal was not left out), with the clone, maker, catalog number and
+  // dilution as ordered (the stain's snapshot) and the RRID the catalog has now, ready for a methods section. A multiplex
+  // lists its protocols (as they are in the catalog); an antibody the investigator supplied is listed without an RRID.
+  // RNAscope probes and kits (TUNEL, beta-gal) are not antibodies, so they are left out.
+  const NOT_ANTIBODY = new Set(['RNAscope', 'TUNEL', 'β-gal']);
+  function antibodiesUsed(subjects) {
+    const lines = subjects.flatMap((s) => animalRows(s));
+    const out = new Map();
+    const add = (key, row) => { if (!out.has(key)) out.set(key, row); };
+    const fromAssay = (p, live) => {
+      if (!p || NOT_ANTIBODY.has(p.kind)) return null;
+      const host = p.host && p.host !== 'Not applicable' ? p.host : '';
+      return { name: p.name, target: live?.target && live.target !== 'N/A' ? live.target : '', clone: p.clone && !/^n\/?a$/i.test(p.clone) ? p.clone : '', host,
+        manufacturer: p.manufacturer || '', catalog: p.catalog || '', rrid: live && OUT.hasRrid(live) ? live.rrid : live?.rrid === 'N/A' ? 'N/A' : '', dilution: p.dilution || '' };
+    };
+    for (const r of state.requests) {
+      if (!r.webRequestId || r.status === 'Cancelled') continue;
+      const mine = lines.filter((x) => x.requestId === r.id);
+      if (!mine.length) continue;
+      const w = state.ihcRequests.find((x) => x.id === r.webRequestId);
+      if (!w || w.status !== 'Accepted' || (w.workStatus || 'Not started') !== 'Done') continue;
+      const left = ihcLeftOutIds(r);
+      if (mine.every((x) => left.has(x.id))) continue;
+      for (const st of w.stains || []) {
+        if (st.newAntibody) {
+          const n = st.newAntibody;
+          add(`new:${n.name}|${n.catalog}`, { name: n.name, target: '', clone: n.clone || '', host: n.host || '', manufacturer: n.manufacturer || '', catalog: n.catalog || '', rrid: '', dilution: '', supplied: !!n.supplied });
+          continue;
+        }
+        const live = st.assayId ? assayById(st.assayId) : null;
+        const snap = st.snapshot || live;
+        if (Array.isArray(snap?.components) && snap.components.length) {
+          for (const id of snap.components) { const c = assayById(id); const row = fromAssay(c, c); if (row) add(`a:${id}`, row); }
+        } else { const row = fromAssay(snap, live); if (row) add(`a:${st.assayId}`, row); }
+      }
+    }
+    return [...out.values()].sort((x, y) => x.name.localeCompare(y.name));
+  }
+
+  function animalReport({ params }, opts = {}) {
     const subject = getSubject(params[0]);
     const request = requestOf(subject);
     const study = studyOf(request);
@@ -9678,6 +9772,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
         causeOfDeath: cod.kind === 'NA' ? 'Not applicable (scheduled euthanasia)' : cod.kind === 'UNDETERMINED' ? 'Undetermined' : cod.kind === 'DIAGNOSIS' && dxById.get(cod.dxId) ? `${dxById.get(cod.dxId).organ}: ${PATH.dxText(dxById.get(cod.dxId))}` : '',
         causeOfDeathComment: cod.comment, comment: c.comment, slides: PATH.slidesRead(c),
         stainScores: (c.stainScores || []).filter((x) => x.score).map((x) => ({ stain: x.stain, tissue: x.tissue, method: x.method, score: x.score, text: PATH.scoreText(x), comment: x.comment })),
+        antibodies: opts.noAntibodies ? [] : antibodiesUsed([subject]),
       };
     }
     return {
@@ -9802,7 +9897,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   }
   const reagentAssumption = (uses) => {
     const missing = uses.filter((u) => u.cost == null).map((u) => u.name);
-    return `Antibodies are charged at cost (${STOCK.REAGENT_CODE}): ${DEFAULT_PER_SLIDE_UL} µL per slide at the catalog dilution, times the cost per µL on the antibody price sheet.${missing.length ? ` Not included (no cost on file or no dilution): ${[...new Set(missing)].join(', ')}.` : ''}`;
+    return `Antibodies are charged at cost (${STOCK.REAGENT_CODE}): ${DEFAULT_PER_SLIDE_UL} µL per slide at the catalog dilution for each block and ${STOCK.CONTROL_SLIDES_PER_STAIN} control slide per stain, plus ${STOCK.DEAD_VOLUME_PCT}% dead volume, times the cost per µL on the antibody price sheet.${missing.length ? ` Not included (no cost on file or no dilution): ${[...new Set(missing)].join(', ')}.` : ''}`;
   };
 
   function stockSummary() {
@@ -9876,11 +9971,16 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     // The same combination with the same dyes is used again rather than added to the catalog twice.
     const same = state.assays.find((x) => x.status === 'Active' && Array.isArray(x.components) && x.multiplexFormat === format && x.components.length === ids.length
       && x.components.every((id, i) => id === ids[i]) && JSON.stringify(x.fluors || null) === JSON.stringify(built.fluors || null));
-    if (same) return { id: same.id, existing: true, assay: assaySummary(same) };
+    // The IHC lead can approve it for ordering as it is built (open question 76).
+    const approve = body.approve === true && ['IHC_STAFF', 'LAB_MANAGER'].includes(state.settings.role);
+    if (same) {
+      if (approve && !same.approvedForOrder) { same.approvedForOrder = { by: by(), at: clock.now(), note: 'approved as it was built again' }; audit('ASSAY_MULTIPLEX_APPROVED', 'assay', same.id, `${same.name}: approved for ordering`); commit(); }
+      return { id: same.id, existing: true, assay: assaySummary(same) };
+    }
     const a = {
       ...loadAssays({ assays: [{}] })[0], id: Math.max(0, ...state.assays.map((x) => x.id)) + 1, ...built, visibility: 'Internal', result: 'Optimizing', status: 'Active',
       notes: `Built in the LIMS from ${comps.map((c) => `#${c.id} ${c.name}`).join(', ')}. A new combination: the IHC team marks it Works once it is validated.`,
-      builtFrom: { by: by(), at: clock.now() }, updatedAt: clock.now(),
+      builtFrom: { by: by(), at: clock.now() }, updatedAt: clock.now(), ...(approve ? { approvedForOrder: { by: by(), at: clock.now(), note: 'approved as it was built' } } : {}),
     };
     for (const c of comps) c.partOf = [...new Set([...(c.partOf || []), a.id])];
     state.assays.push(a);
@@ -9902,7 +10002,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       fixative: a.fixative, species: a.species, speciesTags: a.speciesTags, fixTags: a.fixTags, control: a.control, manufacturer: a.manufacturer,
       catalog: a.catalog, status: a.status, flags: a.flags, list: a.list, isDouble: !!a.components, chromogen: a.chromogen, platform: a.platform,
       antibody: IHC.antibodyInfo(a), ...coding(a), ...(fit ? { fit: IHC.assayFit(a, fit) } : {}), stock: stockShort(a), mix: a.mix || null,
-      components: a.components || null, fluors: a.fluors || null, multiplexFormat: a.multiplexFormat || '',
+      components: a.components || null, fluors: a.fluors || null, multiplexFormat: a.multiplexFormat || '', approvedForOrder: a.multiplexFormat ? !!a.approvedForOrder : true,
     };
   }
   // Every column, for the Excel download of the catalog.
@@ -9910,7 +10010,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const ab = IHC.antibodyInfo(a);
     return {
       ...assaySummary(a), digestion: a.digestion, notes: a.notes, updatedAt: a.updatedAt, sourceLine: a.sourceLine,
-      clone: a.clone || '', host: a.host || '', clonality: a.clonality || '', cloneShown: ab.several ? 'Several antibodies' : ab.cloneNotApplicable ? 'N/A' : ab.clone,
+      clone: a.clone || '', diluent: a.diluent || '', host: a.host || '', clonality: a.clonality || '', cloneShown: ab.several ? 'Several antibodies' : ab.cloneNotApplicable ? 'N/A' : ab.clone,
       hostShown: ab.host, clonalityShown: ab.clonality, isotype: ab.isotype, platformSet: a.platformSet || '', chromogenSet: a.chromogenSet || '',
       target: a.target || '', uniprot: a.uniprot || '', rrid: a.rrid || '', refCount: (a.refs || []).length,
       ...(() => { const st = stockShort(a); return { costPerUl: st.costPerUl, storage: st.antibodies === 1 ? st.storage : '', rack: st.antibodies === 1 ? st.rack : st.location, location2: st.location2 || '' }; })(),
@@ -9998,6 +10098,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       return v || dflt;
     };
     out.clone = body.clone === undefined ? (base.clone ?? '') : text(body.clone, 60);
+    out.diluent = body.diluent === undefined ? (base.diluent ?? '') : text(body.diluent, 120);
     out.host = pick('host', IHC.HOSTS_LIST);
     out.clonality = pick('clonality', IHC.CLONALITIES);
     out.platformSet = pick('platformSet', IHC.PLATFORMS);
@@ -10033,7 +10134,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     return { id: a.id };
   }
 
-  function editAssay({ params, body }) {
+  function editAssay({ params, body }, opts = {}) {
     const a = getAssay(params[0]);
     const fields = readAssayFields(body, a);
     if (a.components) fields.chromogenSet = '';   // a double stain's chromogen comes from its two protocols
@@ -10057,8 +10158,8 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     if (changed.some((c) => c.startsWith('Antibody:'))) a.flags = a.flags.filter((f) => f !== 'name-recovered');
     if (a.species) a.flags = a.flags.filter((f) => f !== 'species-blank');
     if (a.retrieval) a.flags = a.flags.filter((f) => f !== 'retrieval-blank');
-    audit('ASSAY_EDITED', 'assay', a.id, [...changed, ...(notesChanged ? ['Notes'] : [])].join('; '));
-    commit();
+    audit('ASSAY_EDITED', 'assay', a.id, `${[...changed, ...(notesChanged ? ['Notes'] : [])].join('; ')}${opts.why || ''}`);
+    if (!opts.noCommit) commit();
     return { id: a.id, changed: changed.length };
   }
 
@@ -10190,7 +10291,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       const t = targetSuggestions(a)[0] || null; const r = rridSuggestions(a)[0] || null;
       if (t || r) review.push({ id: a.id, name: a.name, catalog: a.catalog, manufacturer: a.manufacturer, target: a.target || '', rrid: a.rrid || '', targetSuggestion: t, rridSuggestion: r });
       const reg = registryOf(a);
-      if (reg?.toFill.length) registryFills++;
+      if (reg?.toFill.length && !reg.notPrimary) registryFills++;
       if (reg?.differs.length) registryDiffers++;
     }
     const h = state.outside.hpa;
@@ -10309,6 +10410,25 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     for (const [a, b] of byAssay) accepted += setIdentifiers(a, b, ' (accepted from the outside sources review)');
     if (accepted) commit();
     return { accepted, skipped };
+  }
+
+  // Fills in, in one go, the clones, hosts and clonalities the Antibody Registry gives where the catalog has none (open
+  // question 102). Only blanks are filled: a value read from the name or typed by staff is never replaced, and a registry
+  // row that is not a primary antibody (a kit, a secondary) is left out.
+  function acceptRegistryFills() {
+    let assays = 0; let fields = 0;
+    for (const a of state.assays) {
+      if (a.status !== 'Active' || !OUT.singleAntibody(a)) continue;
+      const reg = registryOf(a);
+      if (!reg || reg.notPrimary || !reg.toFill.length) continue;
+      const body = Object.fromEntries(reg.toFill.map((f) => [f.key, f.value]));
+      const res = editAssay({ params: [a.id], body }, { noCommit: true, why: ` (from the Antibody Registry, ${reg.rrid})` });
+      if (res.changed !== 0) { assays++; fields += reg.toFill.length; }
+    }
+    if (!assays) fail('Nothing to fill in: no protocol has a blank clone, host or clonality that the Antibody Registry gives.');
+    audit('ASSAY_REGISTRY_ACCEPTED', 'assay', 0, `${fields} clone, host and clonality values filled in on ${assays} protocols from the Antibody Registry`);
+    commit();
+    return { assays, fields };
   }
 
   // ---------- IHC requests ----------
@@ -10432,7 +10552,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       reagents: { perSlideUl: DEFAULT_PER_SLIDE_UL, code: STOCK.REAGENT_CODE, atCost: w.reagentAtCost !== false, uses: orderReagents(w).map(useView), charged: (w.reagentCharges || []).map((c) => ({ ...c, status: state.charges.find((x) => x.id === c.chargeId)?.status || 'VOID' })) },
     };
   }
-  const useView = (u) => ({ key: u.key, stain: u.stain, name: u.name, catalog: u.catalog, manufacturer: u.manufacturer, ulPerSlide: u.ulPerSlide, slides: u.slides, ul: u.ul,
+  const useView = (u) => ({ key: u.key, stain: u.stain, name: u.name, catalog: u.catalog, manufacturer: u.manufacturer, ulPerSlide: u.ulPerSlide, slides: u.slides, controlSlides: u.controlSlides ?? 0, deadPct: u.deadPct ?? 0, ul: u.ul,
     costPerUl: u.costPerUl, cost: u.cost, why: u.why, location: u.location, location2: u.stock?.location2 || '', note: u.stock?.note || '' });
 
   // Antibodies used on an IHC request, charged at cost (HP009003) on its LIMS request: one charge per antibody, the µL
@@ -10620,8 +10740,15 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       parts.push('Stains put in a new order');
     }
 
+    const notYet = unapprovedMultiplex(added);
+    if (notYet.length) fail(`${notYet.map((a) => `${a.name} (#${a.id})`).join(', ')}: a new multiplex is ordered once the IHC lead has approved it on its catalog page.`);
     const before = r ? ihcLinesOf(w, stainLookup(w), { addOn: !!w.addOn }) : null;
+    const hadIds = w.stains.map((x) => x.assayId).filter(Boolean);
     w.stains = next;
+    unmarkFirstOrders(w, hadIds);
+    // A multiplex added back to the order that is (again) its first is estimated with its optimization.
+    for (const st of added) { const a = st.assayId ? assayById(st.assayId) : null; if (a?.multiplexFormat && (!a.firstOrder || a.firstOrder.ihc === w.number) && st.snapshot) st.snapshot.firstOrder = null; }
+    markFirstOrders(w);
     const result = { ok: true, change: parts.join('; ') };
     if (r) reviseIhcEstimate(w, r, before, result, `a stain change on ${w.number}`, 'the stains were not changed');
     audit('IHC_STAINS_CHANGED', 'ihc', w.id, `${parts.join('; ')}${reason ? `. Reason: ${reason}` : ''}`);
@@ -11067,7 +11194,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       // A unit printed by the analyzer that is not the usual one (say glucose in mmol/L) is kept, and the lab's
       // range, which is in the usual unit, is not applied to it.
       const otherUnit = a.unit && info?.unit && BW.sameUnit(a.unit, info.unit) === false;
-      const range = otherUnit ? (a.range ? { ...a.range, source: 'instrument' } : null) : BW.rangeFor(a.code, species, BWS().ranges, a.range);
+      const range = otherUnit ? (a.range ? { ...a.range, source: 'instrument' } : null) : BW.rangeFor(a.code, species, BWS().ranges, a.range, subject?.sex || '');
       return { ...a, name: info?.name || a.code, unit: a.unit || info?.unit || '', range, labFlag: BW.flagFor(a.value, range), unitNote: otherUnit ? `Printed in ${a.unit}, not ${info.unit}` : '' };
     });
   }
@@ -11460,6 +11587,8 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   function putRanges({ body }) {
     const species = text(body.species, 20);
     if (!SPECIES[species]) fail('Choose a species.');
+    if (body.sex != null && !['', 'F', 'M'].includes(body.sex)) fail('Ranges are for both sexes, females (F) or males (M).');
+    const sex = body.sex || '';
     const cleaned = {};
     for (const [code, r] of Object.entries(body.ranges || {})) {
       if (!BW.analyteInfo(code)) continue;
@@ -11469,8 +11598,9 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       if (low != null && high != null && low > high) fail(`${code}: the low end is above the high end.`);
       cleaned[code] = { low, high };
     }
-    BWS().ranges[species] = cleaned;
-    audit('RANGES_SET', 'bloodwork', 0, `${SPECIES[species].name}: ${Object.keys(cleaned).length} analytes`);
+    const key = BW.rangeKey(species, sex);
+    if (sex && !Object.keys(cleaned).length) delete BWS().ranges[key]; else BWS().ranges[key] = cleaned;
+    audit('RANGES_SET', 'bloodwork', 0, `${SPECIES[species].name}${sex ? `, ${sex === 'F' ? 'females' : 'males'}` : ''}: ${Object.keys(cleaned).length} analytes`);
     commit();
     return getRanges();
   }
@@ -11536,6 +11666,8 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const c = getCytology(params[0]);
     if (c.status === 'SIGNED') fail('This cytology report is already signed.');
     if (!c.interpretation) fail('Before signing: write the interpretation.');
+    // A pathologist signs out cytology; the technician releases bloodwork results (open question 32).
+    if (state.settings.role !== 'PATHOLOGIST') fail('Cytology is signed out by a pathologist. (In the pilot, choose your role under Settings.)');
     Object.assign(c, { status: 'SIGNED', signedBy: by(), signedAt: clock.now(), pathologist: by() });
     c.versions.push({ version: c.version, signedBy: c.signedBy, signedAt: c.signedAt, snapshot: { specimen: c.specimen, stain: c.stain, slides: c.slides || 1, counts: c.counts, rbc: c.rbc, nrbc: c.nrbc,
       platelets: c.platelets, description: c.description, interpretation: c.interpretation } });
@@ -11551,6 +11683,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   function amendCytology({ params, body }) {
     const c = getCytology(params[0]);
     if (c.status !== 'SIGNED') fail('Only a signed report can be amended.');
+    if (state.settings.role !== 'PATHOLOGIST') fail('A pathologist amends a cytology report. (In the pilot, choose your role under Settings.)');
     const reason = text(body.reason, 300);
     if (!reason) fail('Give the reason for the amendment.');
     c.amendments.push({ fromVersion: c.version, reason, by: by(), at: clock.now() });
@@ -11701,7 +11834,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     }).sort((x, y) => x.organ.localeCompare(y.organ) || x.kind.localeCompare(y.kind) || x.term.localeCompare(y.term));
     const animals = base.animals.map((a) => {
       const c = state.pathology[mat(a)];
-      const rep = c?.status === 'SIGNED' ? animalReport({ params: [a.id] }).pathology : null;
+      const rep = c?.status === 'SIGNED' ? animalReport({ params: [a.id] }, { noAntibodies: true }).pathology : null;
       return { id: a.id, phl: a.phl, label: a.label, group: keyOf(a), sex: a.sex || '', status: c?.status || null, signedBy: c?.signedBy || '', signedAt: c?.signedAt || null,
         version: c?.version || null, causeOfDeath: rep?.causeOfDeath || '', comment: rep?.comment || '',
         findings: rep ? rep.tissues.flatMap((t) => t.diagnoses.map((x) => ({ organ: t.organ, text: x.text, neoplasm: x.neoplasm }))) : [],
@@ -11709,7 +11842,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
         notExamined: rep ? rep.tissues.filter((t) => ['NOT_EXAMINED', 'NOT_PRESENT'].includes(t.result)).map((t) => t.organ) : [] };
     });
     return { ...rest, keys, animals, signed: signed.length, pathologists: [...new Set(signed.map((a) => state.pathology[mat(a)].signedBy).filter(Boolean))],
-      incidence, neoplasmSummary: sum.neoplasms, neoplasms, tabulated: sum.tabulated, tabAnimals: sum.animals, notRead: sum.notRead };
+      incidence, neoplasmSummary: sum.neoplasms, neoplasms, tabulated: sum.tabulated, tabAnimals: sum.animals, notRead: sum.notRead, antibodies: antibodiesUsed(base.animals) };
   }
 
   function saveReportNotes({ params, body }) {
@@ -11740,9 +11873,49 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     });
   }
 
+  // A multiplex built in the LIMS is ordered only once the IHC lead has approved it (open question 76); its first order is
+  // estimated with optimization labor (HP009002 x 8, as for a new antibody) by the IHC rules, and is recorded on it.
+  const unapprovedMultiplex = (stains) => stains.map((s) => (s.assayId ? assayById(s.assayId) : null)).filter((a) => a?.multiplexFormat && !a.approvedForOrder);
+  function markFirstOrders(w) {
+    for (const s of w.stains) {
+      const a = s.assayId ? assayById(s.assayId) : null;
+      if (a?.multiplexFormat && !a.firstOrder) { a.firstOrder = { ihc: w.number, at: clock.now() }; audit('ASSAY_FIRST_ORDER', 'assay', a.id, `${a.name}: first ordered on ${w.number}, with optimization`); }
+    }
+  }
+  // A multiplex taken off the order that was its first: the first order is now the earliest other open order with it, or
+  // none (so the next order is estimated with the optimization again).
+  function unmarkFirstOrders(w, hadIds) {
+    const now = new Set(w.stains.map((x) => x.assayId).filter(Boolean));
+    for (const id of new Set(hadIds)) {
+      if (now.has(id)) continue;
+      const a = assayById(id);
+      if (!a?.multiplexFormat || a.firstOrder?.ihc !== w.number) continue;
+      const other = state.ihcRequests.filter((x) => x.id !== w.id && x.status === 'Accepted' && x.stains.some((st) => st.assayId === id)
+        && state.requests.find((r) => r.id === x.requestId)?.status !== 'Cancelled').sort((x, y) => x.id - y.id)[0];
+      if (other) a.firstOrder = { ihc: other.number, at: other.submittedAt || clock.now() }; else delete a.firstOrder;
+      audit('ASSAY_FIRST_ORDER', 'assay', a.id, `${a.name}: taken off ${w.number}; ${other ? `first ordered on ${other.number}` : 'not ordered now, so its next order carries the optimization'}`);
+    }
+  }
+  function approveMultiplex({ params, body }) {
+    const a = assayById(Number(params[0]));
+    if (!a) throw new HttpError(404, 'Assay not found.');
+    if (!a.multiplexFormat) fail(`${a.name} is not a multiplex built in the LIMS.`);
+    if (!['IHC_STAFF', 'LAB_MANAGER'].includes(state.settings.role)) fail('The IHC lead approves a new multiplex. (In the pilot, choose your role under Settings: IHC staff or Lab manager.)');
+    if (body.approve === false) { if (!a.approvedForOrder) fail(`${a.name} is not approved for ordering.`); delete a.approvedForOrder; audit('ASSAY_MULTIPLEX_UNAPPROVED', 'assay', a.id, `${a.name}: approval withdrawn`); }
+    else {
+      if (a.approvedForOrder) fail(`${a.name} is already approved for ordering.`);
+      a.approvedForOrder = { by: by(), at: clock.now(), note: text(body.note, 200) };
+      audit('ASSAY_MULTIPLEX_APPROVED', 'assay', a.id, `${a.name}: approved for ordering${a.approvedForOrder.note ? `. ${a.approvedForOrder.note}` : ''}`);
+    }
+    commit();
+    return assayDetail({ params });
+  }
+
   function attachIhcOrder(request, phls, ihc) {
     const { draft, problems } = ihcDraftForRequest({ pi: request.pi, project: request.project, species: request.species, fixative: request.fixative, priority: request.priority, n: phls.length, phls, ihc });
     if (problems.length) fail(problems.join(' '));
+    const notYet = unapprovedMultiplex(draft.stains);
+    if (notYet.length) fail(`${notYet.map((a) => `${a.name} (#${a.id})`).join(', ')}: a new multiplex is ordered once the IHC lead has approved it on its catalog page.`);
     if (!draft.stains.length && !draft.he.on && !draft.unstained.on) return null;
     const yy = clock.today().slice(2, 4);
     const w = {
@@ -11752,6 +11925,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     };
     state.ihcRequests.push(w);
     request.webRequestId = w.id;
+    markFirstOrders(w);
     audit('IHC_ORDERED', 'ihc', w.id, `${w.number} ordered with ${request.number}: ${IHC.summarize(w, stainLookup(w))}`);
     return w;
   }
@@ -11761,6 +11935,8 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     const n = Math.max(1, Math.min(500, parseInt(body.n, 10) || 1));
     const { draft, problems } = ihcDraftForRequest({ pi: { last: 'x', first: '', inst: '' }, project: '', species: text(body.species, 20), fixative: text(body.fixative, 20),
       priority: body.priority, n, ihc: body.ihc || {} });
+    const notYet = unapprovedMultiplex(draft.stains);
+    if (notYet.length) problems.push(`${notYet.map((a) => `${a.name} (#${a.id})`).join(', ')}: a new multiplex is ordered once the IHC lead has approved it on its catalog page.`);
     return { estimate: priceEstimate(draft, assayById, { addOn: !!body.ihc?.addOn }), warnings: IHC.requestWarnings(draft, assayById, clock.today()), problems, summary: IHC.summarize(draft, assayById) };
   }
 
@@ -12021,12 +12197,22 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       eml, emlName: MAIL.emlName(e), mailto: mailto?.url || null, mailtoShort: !!mailto?.short };
   }
 
-  function acceptEstimate({ params }) {
+  // Until investigators can accept estimates in the investigator portal (Phase 4; open question 50), staff record how the
+  // acceptance came: usually a reply to the estimate email, with who sent it and when.
+  const ACCEPTED_VIA = ['Email reply', 'Phone', 'In person', 'Other'];
+  function acceptEstimate({ params, body = {} }) {
     const e = getEstimate(params[0]);
     if (e.status !== 'SENT') fail(`Only a sent estimate can be accepted; ${ESTX.estimateLabel(e)} is ${ESTX.STATUS_LABEL[e.status].toLowerCase()}.`);
-    if (ESTX.displayStatus(e, clock.today()) === 'EXPIRED') fail(`${ESTX.estimateLabel(e)} expired on ${e.validUntil}. Revise it, which checks the prices again, and send the revision.`);
-    Object.assign(e, { status: 'ACCEPTED', decidedBy: by(), decidedOn: clock.today() });
-    audit('ESTIMATE_ACCEPTED', 'estimate', e.id, ESTX.estimateLabel(e));
+    const via = body.via == null || body.via === '' ? 'Email reply' : text(body.via, 20);
+    if (!ACCEPTED_VIA.includes(via)) fail(`How it was accepted: ${ACCEPTED_VIA.join(', ')}.`);
+    const on = body.on ? text(body.on, 10) : clock.today();
+    if (!isDate(on) || on > clock.today()) fail('The date it was accepted is not valid (or is in the future).');
+    if (e.sentOn && on < e.sentOn) fail('The date it was accepted is before the estimate was sent.');
+    // An acceptance that came while the estimate was valid can be recorded later; one after it expired cannot.
+    if (e.validUntil && on > e.validUntil) fail(`${ESTX.estimateLabel(e)} expired on ${e.validUntil}. Revise it, which checks the prices again, and send the revision.`);
+    const acceptance = { via, on, from: text(body.from, 120), note: text(body.note, 300) };
+    Object.assign(e, { status: 'ACCEPTED', decidedBy: by(), decidedOn: clock.today(), acceptance });
+    audit('ESTIMATE_ACCEPTED', 'estimate', e.id, `${ESTX.estimateLabel(e)}: ${via.toLowerCase()} on ${on}${acceptance.from ? ` from ${acceptance.from}` : ''}${acceptance.note ? `. ${acceptance.note}` : ''}`);
     commit();
     return { ok: true };
   }
@@ -12278,7 +12464,32 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
       }) })),
       warnings: XEN.panelWarnings(x, subs.map((s) => s.species)), staff: staffInitials(),
       history: state.audit.filter((a) => a.entity === 'xenium' && a.entityId === x.id).reverse(),
+      labor: state.charges.filter((c) => c.xeniumRunId === x.id && c.status !== 'VOID').map((c) => ({ ...chargeView(c), requestNumber: state.requests.find((r) => r.id === c.requestId)?.number || '' })),
     };
+  }
+  // Xenium labor (open questions 6 and 54): the price list has no Xenium code, so until finance gives one a run is
+  // charged as labor (HP009002, per quarter hour) to each request on it, with a note.
+  function xeniumLabor({ params, body }) {
+    const x = getRun(params[0]);
+    const onRun = new Set(runSubjects(x).map((s) => s.requestId));
+    const items = (Array.isArray(body.items) ? body.items : []).map((it) => ({ requestId: Number(it?.requestId), units: Number(it?.units) })).filter((it) => it.units);
+    if (!items.length) fail('Enter the quarter hours to charge.');
+    const note = text(body.note, 160);
+    const made = items.map((it) => {
+      if (!onRun.has(it.requestId)) fail('That request has no MHL number on this run.');
+      if (!Number.isInteger(it.units) || it.units < 1 || it.units > 400) fail('Quarter hours are a whole number from 1 to 400.');
+      const r = getRequest(it.requestId);
+      if (r.chargeType !== 'C') fail(`Request ${r.number} is not charged (charge type ${r.chargeType}).`);
+      if (r.status === 'Cancelled') fail(`Request ${r.number} is cancelled.`);
+      return newCharge(r, { section: 'STAIN', code: 'HP009002', units: it.units, date: clock.today(),
+        note: `Xenium run ${x.number}${note ? `: ${note}` : ''} (labor until the price list has a Xenium code)` }, 'MANUAL', { xeniumRunId: x.id });
+    });
+    const already = made.filter((c) => state.charges.some((o) => o.id !== c.id && o.xeniumRunId === x.id && o.requestId === c.requestId && o.status !== 'VOID'));
+    audit('XENIUM_LABOR', 'xenium', x.id, `${x.number}: ${made.map((c) => `${state.requests.find((r) => r.id === c.requestId).number} HP009002 x ${c.units}`).join(', ')}`);
+    for (const c of made) audit('CHARGE_ADDED', 'request', c.requestId, `HP009002 x ${c.units}: Xenium run ${x.number} labor`);
+    commit();
+    return { charges: made.map((c) => ({ ...chargeView(c), requestNumber: state.requests.find((r) => r.id === c.requestId)?.number || '' })),
+      warning: already.length ? `Labor was already charged for this run on ${[...new Set(already.map((c) => state.requests.find((r) => r.id === c.requestId).number))].join(', ')}; void one if it was entered twice.` : '' };
   }
   function updateRun({ params, body }) {
     const x = getRun(params[0]);
@@ -12651,12 +12862,32 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     // block apart (B2 H&E, B2 CD8); with neither, the image counts on its own.
     const slideKey = (x) => (x.slide ? `${x.subjectId}|${String(x.block || '').toUpperCase()}|${String(x.slide).replace(/^0+/, '')}`
       : x.block && x.stain ? `${x.subjectId}|${String(x.block).toUpperCase()}|stain:${String(x.stain).toUpperCase()}` : `img${x.id}`);
-    return SCAN_CODES.map((code) => {
+    // A slide is charged once however many times it was scanned: one scanned at 20x and at 40x is charged once, at 40x
+    // (the lab, December 2026). Fluorescence scanning (HP001009) is another service, so it counts on its own.
+    const price = (code) => codeInfo(code)?.price ?? 0;
+    const family = (code) => (code === 'HP001009' ? 'FL' : 'BF');
+    const best = new Map();
+    for (const x of imgs) {
+      const code = WSIX.scanCharge(x.scannerId, x).code;
+      const k = `${slideKey(x)}|${family(code)}`;
+      if (!best.has(k) || price(code) > price(best.get(k))) best.set(k, code);
+    }
+    const rows = SCAN_CODES.map((code) => {
       const mine = imgs.filter((x) => WSIX.scanCharge(x.scannerId, x).code === code);
-      const slides = new Set(mine.map(slideKey)).size;
+      const slides = [...best.values()].filter((c) => c === code).length;
       const done = charged.filter((c) => c.code === code).reduce((n, c) => n + Number(c.units || 0), 0);
-      return { code, description: codeInfo(code)?.description || '', images: mine.length, slides, charged: done, proposed: Math.max(0, slides - done) };
-    }).filter((x) => x.images || x.charged);
+      return { code, description: codeInfo(code)?.description || '', images: mine.length, slides, charged: done, proposed: Math.max(0, slides - done), upgraded: 0 };
+    });
+    // Charges at a cheaper code beyond its slides are for slides later scanned at a dearer one (a 20x scan charged, then
+    // a 40x scan): those slides are charged already, so the dearer code's proposal comes down by as many, and the row
+    // says so (void the cheaper charge and add the dearer one if it should be charged at 40x).
+    for (const fam of ['BF', 'FL']) {
+      const inFam = rows.filter((x) => family(x.code) === fam).sort((x, y) => price(y.code) - price(x.code));
+      let excess = inFam.reduce((n, x) => n + Math.max(0, x.charged - x.slides), 0);
+      for (const x of inFam) { if (x.charged > x.slides) x.upgraded = x.charged - x.slides; }
+      for (const x of inFam) { const take = Math.min(excess, x.proposed); x.proposed -= take; excess -= take; }
+    }
+    return rows.filter((x) => x.images || x.charged);
   }
 
   // Scan charges proposed from the slide images (open question 78): one per slide imaged with each scan code, less what
@@ -12980,11 +13211,12 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
 
   function reset() {
     if (!reseed) fail('Reset is not available.');
-    const keep = state.settings.initials;
+    const keep = state.settings.initials; const role = state.settings.role;
     const fresh = reseed();
     for (const k of Object.keys(state)) delete state[k];
     Object.assign(state, fresh);
     state.settings.initials = keep;
+    if (role) state.settings.role = role;
     commit();
     return { ok: true };
   }
@@ -13079,12 +13311,14 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     ['POST', /^\/api\/ihc\/assays\/(\d+)\/restore$/, setAssayStatus('Active')],
     ['PUT', /^\/api\/ihc\/assays\/(\d+)\/identifiers$/, saveIdentifiers],
     ['POST', /^\/api\/ihc\/assays\/(\d+)\/refs$/, addReference],
+    ['POST', /^\/api\/ihc\/assays\/(\d+)\/approve-multiplex$/, approveMultiplex],
     ['POST', /^\/api\/ihc\/assays\/(\d+)\/refs\/(\d+)\/remove$/, removeReference],
     ['GET', /^\/api\/ihc\/outside$/, outsideSummary],
     ['POST', /^\/api\/ihc\/outside\/hpa$/, importHpa],
     ['POST', /^\/api\/ihc\/outside\/registry$/, importRegistry],
     ['POST', /^\/api\/ihc\/outside\/clear$/, clearOutside],
     ['POST', /^\/api\/ihc\/outside\/accept$/, acceptSuggestions],
+    ['POST', /^\/api\/ihc\/outside\/accept-registry$/, acceptRegistryFills],
     ['GET', /^\/api\/ihc\/requests$/, listIhc],
     ['POST', /^\/api\/ihc\/requests\/(\d+)\/reagent-charges$/, chargeReagents],
     ['GET', /^\/api\/ihc\/stock$/, () => stockSummary()],
@@ -13103,6 +13337,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     ['POST', /^\/api\/xenium\/runs\/(\d+)\/advance$/, advanceRun],
     ['POST', /^\/api\/xenium\/runs\/(\d+)\/back$/, stepBackRun],
     ['POST', /^\/api\/xenium\/runs\/(\d+)\/end$/, endRun],
+    ['POST', /^\/api\/xenium\/runs\/(\d+)\/labor$/, xeniumLabor],
     ['GET', /^\/api\/requests\/(\d+)\/ihc$/, ihcWorksheet],
     ['GET', /^\/api\/requests\/(\d+)\/necropsy$/, requestNecropsy],
     ['POST', /^\/api\/requests\/(\d+)\/nas$/, linkNas],
@@ -13252,7 +13487,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
   return { handle, state, findingText };
 }
 
-return { HttpError, addDays, emptyState, newOutside, upgradeToV16, upgradeToV15, upgradeToV14, upgradeToV13, upgradeToV12, upgradeToV11, upgradeToV10, upgradeToV9, upgradeToV8, upgradeToV7, upgradeToV6, upgradeToV5, upgradeToV4, loadAssays, SERIAL_DEFAULTS, SERIAL_SPEEDS, readSerialSettings, createCore };
+return { HttpError, addDays, emptyState, newOutside, upgradeToV16, upgradeToV15, upgradeToV14, upgradeToV13, upgradeToV12, upgradeToV11, upgradeToV10, upgradeToV9, upgradeToV8, upgradeToV7, upgradeToV6, upgradeToV5, fillInAnswers, upgradeToV4, loadAssays, SERIAL_DEFAULTS, SERIAL_SPEEDS, readSerialSettings, createCore };
 });
 
 __define('seed', function () {
@@ -13428,7 +13663,9 @@ function seedState({ priceList, ihcCatalog = null, today }) {
         Rubriblasts: 2, Prorubricytes: 5, Rubricytes: 41, Metarubricytes: 48, Lymphocytes: 28, 'Plasma cells': 2, Monocytes: 3, Macrophages: 2, Megakaryocytes: 5 },
       description: 'Highly cellular smear with orderly, complete maturation of myeloid and erythroid series. Megakaryocytes are adequate in number and mature. No atypical cells.',
       interpretation: 'Myeloid hyperplasia, mild, with orderly maturation; consistent with a response to the pulmonary neoplasms. No evidence of hematopoietic neoplasia.' });
+    state.settings.role = 'PATHOLOGIST';   // a pathologist signs out cytology
     call('POST', `/api/bloodwork/cytology/${bm}/sign`, {});
+    delete state.settings.role;
   }
 
   on(-33, 'JM'); moveAll(ids.nak, 'QC-PA');   // from Stain: the H&E slides (HP005003)
@@ -14706,6 +14943,7 @@ async function computeIhcLines() {
   if (!ihcChosen(wiz.ihc)) { wiz.ihcLines = []; return null; }
   const res = await api('POST', '/api/requests/ihc-estimate', { n: wiz.n, species: wiz.species, fixative: wiz.fixative, priority: wiz.priority, ihc: ihcPayload(wiz.ihc) });
   wiz.ihcLines = res.estimate.lines.filter((l) => l.amount != null).map((l) => ({ section: l.section, code: l.code, units: l.units }));
+  if (res.problems?.length) toast(res.problems.join(' '), 'warn');   // e.g. a multiplex not yet approved for ordering
   return res;
 }
 
@@ -15564,6 +15802,7 @@ async function stepReview(app, box, meta) {
       animals: wiz.animals || null, animalFile: wiz.animals ? wiz.animalFile : '' });
     const nasId = wiz.nas.id;
     wiz = null;
+    if (res.warning) toast(res.warning, 'warn');
     location.hash = `#/new/created/${res.id}?nas=${nasId}`;
     return res;
   }, (res) => `Request ${res.number} created`));
@@ -16214,7 +16453,7 @@ async function renderSettings(app) {
           <div class="field"><label for="role">Your role</label><select id="role" class="inp">${Object.entries(meta.roles || {}).map(([k, v]) => `<option value="${k}" ${(meta.settings.role || 'STAFF') === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
           <button class="btn" type="submit">Save</button>
         </form>
-        <p class="small muted" style="max-width:420px">Once an animal's necropsy has started, only the lab manager or a pathologist may change its details. The pilot has no sign-on, so it takes your word for your role; the LIMS will take it from your account.</p>
+        <p class="small muted" style="max-width:420px">Some steps need a role: changing an animal after its necropsy has started (lab manager or pathologist), signing out or amending cytology (pathologist), approving a new multiplex (IHC staff or lab manager), and staff productivity (lab manager). The pilot has no sign-on, so it takes your word for your role; the LIMS will take it from your account.</p>
 
         <h2 class="section">Pricing in the pilot</h2>
         <p>The pilot charges everything at the ${esc(meta.priceList.name)} prices from the billing worksheet (${meta.priceList.codes} codes) for any date on or after:</p>
@@ -16442,6 +16681,7 @@ async function renderAssay(app, id) {
         <dl class="dl wide">
           ${meta.ihc.fields.map(([k, label]) => `<dt>${esc(label)}</dt><dd>${esc(a[k]) || '<span class="muted">Not recorded</span>'}</dd>`).join('')}
           ${abRows}
+          <dt>Antibody diluent</dt><dd>${a.diluent ? esc(a.diluent) : '<span class="muted">Not recorded</span>'}</dd>
           ${detection('Platform', a.platform, a.platformSet, a.auto.platform)}
           ${detection('Chromogen', a.chromogen, a.chromogenSet, a.auto.chromogen)}
           <dt>Read as</dt><dd>${a.speciesTags.map((t) => `<span class="badge info">${esc(t)}</span>`).join(' ') || '<span class="muted">no species</span>'} ${a.fixTags.map((t) => `<span class="badge">${esc(t)}</span>`).join(' ')}</dd>
@@ -16453,6 +16693,9 @@ async function renderAssay(app, id) {
           <dt>Public</dt><dd>${a.visibility === 'Internal' ? 'Not public: MHL staff only' : 'Public: may be offered to investigators'}</dd>
           <dt>Preferred</dt><dd>${a.preferred ? 'Yes: offered first among protocols for this target' : 'No'}</dd>
           <dt>Result</dt><dd>${esc(a.resultLabel)}</dd>
+          ${a.multiplexFormat ? `<dt>Ordering</dt><dd>${a.approvedForOrder ? `Approved by ${esc(a.approvedForOrder.by)}, ${fmtDateTime(a.approvedForOrder.at)}${a.approvedForOrder.note ? `: ${esc(a.approvedForOrder.note)}` : ''}` : '<span class="badge warn">Not approved yet</span> <span class="small muted">A new multiplex is ordered once the IHC lead approves it.</span>'}
+            ${a.firstOrder ? `<br><span class="small muted">First ordered on ${esc(a.firstOrder.ihc)}, with optimization (HP009002 x 8)</span>` : '<br><span class="small muted">Its first order is estimated with optimization (HP009002 x 8).</span>'}
+            <div class="row" style="margin-top:6px">${a.approvedForOrder ? '<button class="btn small quiet" type="button" id="mxunapprove">Withdraw approval</button>' : '<input id="mxnote" class="inp" maxlength="200" style="width:16em" placeholder="Note (optional)"><button class="btn small" type="button" id="mxapprove">Approve for ordering</button>'}</div></dd>` : ''}
         </dl>
         <div class="actions">
           <a class="btn quiet" href="#/molecular/assay/${a.id}/edit">Edit</a>
@@ -16474,6 +16717,8 @@ async function renderAssay(app, id) {
   const reload = () => renderAssay(app, id);
   wireAssayOutside($('#outside'), a, async () => { const y = window.scrollY; await reload(); window.scrollTo(0, y); });
   $('#check')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/ihc/assays/${a.id}/check`, {}); await getMeta(true); await reload(); }, 'Marked as checked'));
+  $('#mxapprove')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/ihc/assays/${a.id}/approve-multiplex`, { note: $('#mxnote').value }); await renderAssay(app, id); }, 'Approved for ordering'));
+  $('#mxunapprove')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/ihc/assays/${a.id}/approve-multiplex`, { approve: false }); await renderAssay(app, id); }, 'Approval withdrawn'));
   $('#retire')?.addEventListener('click', (e) => {
     const reason = prompt(`Retire ${a.name} (#${a.id})? It stays in the catalog but can no longer be requested. Reason:`, '');
     if (!reason) return;
@@ -16533,6 +16778,7 @@ async function renderAssayEdit(app, id, params = new URLSearchParams()) {
       <h2 class="full">Antibody</h2>
       ${text('name', 'Antibody (target)', { required: true, hint: 'The target as investigators search for it, e.g. CD8, Ki-67, F4/80.' })}
       ${text('clone', 'Antibody clone', { max: 60, placeholder: 'e.g. SP7, D8A8Y', hint: 'Type N/A for a polyclonal antibody or a kit.' })}
+      ${text('diluent', 'Antibody diluent', { max: 120, placeholder: 'e.g. Bond Primary Antibody Diluent (AR9352)', hint: 'What the antibody is diluted in; printed on the bench worksheet.' })}
       ${select('host', 'Antibody host', hostOpts, a?.host || probe?.host || '')}
       ${select('clonality', 'Clonality', [['', 'Not recorded'], ...choices.clonalities.map((x) => [x, x === 'Not applicable' ? 'Not applicable (kit or reagent)' : x])], a?.clonality || probe?.clonality || '')}
       ${text('manufacturer', 'Manufacturer')}
@@ -16599,7 +16845,7 @@ async function renderAssayEdit(app, id, params = new URLSearchParams()) {
 
   $('#edit').addEventListener('submit', (e) => {
     e.preventDefault();
-    const body = Object.fromEntries([...meta.ihc.fields.map(([k]) => [k, $(`#f-${k}`).value]), ...['clone', 'host', 'clonality', 'platformSet', 'chromogenSet', 'visibility', 'result'].map((k) => [k, $(`#f-${k}`).value]),
+    const body = Object.fromEntries([...meta.ihc.fields.map(([k]) => [k, $(`#f-${k}`).value]), ...['clone', 'diluent', 'host', 'clonality', 'platformSet', 'chromogenSet', 'visibility', 'result'].map((k) => [k, $(`#f-${k}`).value]),
       ['preferred', $('#f-preferred').value === 'true'], ['notes', $('#f-notes').value], ...($('#f-costPerUl') ? [['costPerUl', $('#f-costPerUl').value], ['storage', $('#f-storage').value], ['rack', $('#f-rack').value.trim()]] : [])]);
     act(e.submitter, async () => {
       const res = a ? await api('PATCH', `/api/ihc/assays/${a.id}`, body) : await api('POST', '/api/ihc/assays', body);
@@ -16738,7 +16984,7 @@ function stainRows(stains, { linkAssays = true } = {}) {
     const abs = s.antibodies || [];
     return `<tr><td>${linkAssays ? `<a href="#/molecular/assay/${p.id}">${esc(p.name)}</a>` : esc(p.name)} <span class="muted small">#${p.id}</span><br>${kindBadge({ ...p, kindLabel: s.kindLabel || s.current?.kindLabel || p.kind })}
         ${s.changedSince ? '<br><span class="badge warn" title="The catalog entry was edited after this request was ordered">changed in catalog since</span>' : ''}</td>
-      <td>${esc(p.dilution)}</td><td>${esc(p.retrieval)}</td><td>${esc(p.digestion)}</td><td class="small">${esc(p.kit)}</td><td>${esc(p.control)}</td>
+      <td>${esc(p.dilution)}${p.diluent ? `<br><span class="small muted">in ${esc(p.diluent)}</span>` : ''}</td><td>${esc(p.retrieval)}</td><td>${esc(p.digestion)}</td><td class="small">${esc(p.kit)}</td><td>${esc(p.control)}</td>
       <td>${esc(p.manufacturer)}<br><span class="muted small">${esc(p.catalog)}</span></td><td>${esc(s.chromogen)}</td>
       <td class="small">${abs.length ? abs.map((u) => `${abs.length > 1 ? `<strong>${esc(u.name)}</strong>: ` : ''}${u.location ? esc(u.location) : '<span class="muted">location not on file</span>'}${u.location2 ? ` <span class="muted">(also ${esc(u.location2)})</span>` : ''}${u.ulPerSlide != null ? `<br><span class="muted">${u.ulPerSlide} µL a slide</span>` : ''}`).join('<br>')
         : p.kind === 'RNAscope' ? '<span class="muted">probe</span>' : '<span class="muted">location not on file</span>'}</td></tr>`;
@@ -16758,7 +17004,7 @@ function stainCards(stains, { linkAssays = true } = {}) {
     const row = (label, v) => `<dt>${label}</dt><dd>${esc(v) || '<span class="muted">Not recorded</span>'}</dd>`;
     return `<div class="stain-card"><div>${linkAssays ? `<a href="#/molecular/assay/${p.id}"><strong>${esc(p.name)}</strong></a>` : `<strong>${esc(p.name)}</strong>`} <span class="muted small">#${p.id}</span>
         ${kindBadge({ ...p, kindLabel: s.kindLabel || s.current?.kindLabel || p.kind })}${s.changedSince ? ' <span class="badge warn" title="The catalog entry was edited after this request was submitted">changed in catalog since</span>' : ''}</div>
-      <dl>${row('Dilution and time', p.dilution)}${row('Antigen retrieval', p.retrieval)}${row('Digestion', p.digestion)}${row('Detection', p.kit)}
+      <dl>${row('Dilution and time', p.dilution)}${p.diluent ? row('Diluent', p.diluent) : ''}${row('Antigen retrieval', p.retrieval)}${row('Digestion', p.digestion)}${row('Detection', p.kit)}
         ${row('Positive control', p.control)}${row('Source', `${p.manufacturer} ${p.catalog}`)}${row('Validated on', `${p.species || 'species not recorded'}, ${p.fixative}`)}${row('Chromogen', s.chromogen)}</dl></div>`;
   }).join('');
 }
@@ -16989,7 +17235,7 @@ function reagentPanel(box, d, reload) {
   const chargedFor = (key) => R.charged.filter((c) => c.key === key && c.status !== 'VOID');
   if (!R.uses.length) { box.innerHTML = '<p class="small muted">No catalog antibodies on this request (RNAscope probes and new antibodies are not priced from the price sheets).</p>'; return; }
   box.innerHTML = `
-    <p class="small muted" style="max-width:900px">Worked out at ${R.perSlideUl} µL a slide and one slide per block stained (${w.samples.filter((x) => !x.leftOut).length}), from each catalog dilution, at the cost per µL on the antibody price sheet. ${R.atCost ? 'The estimate includes this as ' + esc(R.code) + '.' : 'This request was ordered without antibodies at cost, so the estimate does not include them; charges can still be added here.'} Correct the µL to what the bench used, then add the charges.</p>
+    <p class="small muted" style="max-width:900px">Worked out at ${R.perSlideUl} µL a slide for one slide per block stained (${w.samples.filter((x) => !x.leftOut).length}) and a control slide per stain, plus 10% dead volume, from each catalog dilution, at the cost per µL on the antibody price sheet. ${R.atCost ? 'The estimate includes this as ' + esc(R.code) + '.' : 'This request was ordered without antibodies at cost, so the estimate does not include them; charges can still be added here.'} Correct the µL to what the bench used, then add the charges.</p>
     <div class="scroll-x"><table class="t"><thead><tr><th>Antibody</th><th>Kept at</th><th class="n">µL a slide</th><th class="n">µL used</th><th class="n">Cost per µL</th><th class="n">Charge</th><th>Charged so far</th></tr></thead><tbody>
       ${R.uses.map((u) => `<tr>
         <td><strong>${esc(u.name)}</strong>${u.stain !== u.name ? `<br><span class="small muted">in ${esc(u.stain)}</span>` : ''}<br><span class="small muted">${esc([u.manufacturer, u.catalog].filter(Boolean).join(' '))}</span></td>
@@ -17608,7 +17854,8 @@ function pathologySection(r) {
       ${p.status === 'SIGNED' ? `Electronically signed by <strong>${esc(p.signedBy)}</strong> on ${fmtDateTime(p.signedAt)}.` : `Draft by ${esc(p.pathologist)}. Not signed out.`}
       ${p.amendments.length ? `<div><strong>Amended report, version ${p.version}.</strong> ${p.amendments.map((a) => `Version ${a.version}, ${fmtDateTime(a.at)} by ${esc(a.by)}: ${esc(a.reason)}`).join('. ')}.</div>` : ''}
       ${p.previous.length ? `<div class="small muted">Earlier signed versions: ${p.previous.map((v) => `v${v.version} by ${esc(v.signedBy)} on ${fmtDate(v.signedAt.slice(0, 10))}`).join('; ')}.</div>` : ''}
-    </div>`;
+    </div>
+    ${antibodiesHtml(p.antibodies, { intro: 'From the animal\'s completed IHC work, as of printing (not part of the signed report).' })}`;
 }
 
 function reportHtml(r, kind) {
@@ -17695,7 +17942,16 @@ function casesTable(sum) {
   </tbody></table>`;
 }
 
-return { reportHtml, renderReport, renderReportSet, pathologySummaryHtml, wireSummary, casesTable };
+// The antibodies used (open question 60): what a methods section needs, with the RRID where the catalog has one.
+function antibodiesHtml(list, { intro = '' } = {}) {
+  if (!list?.length) return '';
+  return `<h2 class="rep-h">Antibodies used</h2>${intro ? `<p class="small muted">${esc(intro)}</p>` : ''}<table class="t rep-t"><thead><tr><th>Antibody</th><th>Clone</th><th>Source</th><th>RRID</th><th>Dilution</th></tr></thead><tbody>
+    ${list.map((a) => `<tr><td>${esc(a.name)}${a.target && a.target !== 'N/A' ? ` <span class="small muted">(${esc(a.target)})</span>` : ''}</td><td>${esc(a.clone || '')}${a.host ? `<br><span class="small muted">${esc(a.host)}</span>` : ''}</td>
+      <td>${esc(a.manufacturer)}${a.catalog ? ` ${esc(a.catalog)}` : ''}</td><td>${a.rrid === 'N/A' ? 'N/A' : a.rrid ? `RRID:${esc(a.rrid)}` : a.supplied ? '<span class="muted">supplied by the investigator</span>' : '<span class="muted">not recorded</span>'}</td><td class="small">${esc(a.dilution)}</td></tr>`).join('')}
+  </tbody></table>`;
+}
+
+return { reportHtml, renderReport, renderReportSet, pathologySummaryHtml, wireSummary, casesTable, antibodiesHtml };
 });
 
 __define('protocolviews', function () {
@@ -18642,24 +18898,30 @@ async function renderCytology(app, id) {
 
 // ---------- reference ranges ----------
 let rangeSpecies = 'MOUSE';
+let rangeSex = '';
 async function rangesTab(box, meta) {
   const r = await api('GET', '/api/bloodwork/ranges');
-  const cur = r.ranges[rangeSpecies] || {};
+  const key = rangeSex ? `${rangeSpecies}|${rangeSex}` : rangeSpecies;
+  const cur = r.ranges[key] || {};
+  const both = r.ranges[rangeSpecies] || {};
   const row = (a) => `<tr><td>${esc(a.name)} <span class="small muted">${esc(a.code)}</span></td><td class="small">${esc(a.unit)}</td>
-    <td><input class="inp" type="number" step="any" style="width:90px" data-lo="${esc(a.code)}" value="${cur[a.code]?.low ?? ''}" aria-label="${esc(a.code)} low"></td>
-    <td><input class="inp" type="number" step="any" style="width:90px" data-hi="${esc(a.code)}" value="${cur[a.code]?.high ?? ''}" aria-label="${esc(a.code)} high"></td></tr>`;
+    <td><input class="inp" type="number" step="any" style="width:90px" data-lo="${esc(a.code)}" value="${cur[a.code]?.low ?? ''}" placeholder="${rangeSex ? esc(both[a.code]?.low ?? '') : ''}" aria-label="${esc(a.code)} low"></td>
+    <td><input class="inp" type="number" step="any" style="width:90px" data-hi="${esc(a.code)}" value="${cur[a.code]?.high ?? ''}" placeholder="${rangeSex ? esc(both[a.code]?.high ?? '') : ''}" aria-label="${esc(a.code)} high"></td></tr>`;
   box.innerHTML = `
-    <p class="muted">The lab's own reference ranges, by species. A result is flagged against these when they are set, and against the range the analyzer printed when they are not. Importing the Zaphod export fills them from Zaphod's range tables.</p>
-    <div class="row"><label for="rsp">Species</label> <select id="rsp" style="width:auto">${options(r.species, rangeSpecies)}</select><span class="spacer"></span><button class="btn" type="button" id="rsave">Save ranges</button></div>
+    <p class="muted">The lab's own reference ranges, by species and sex. A result is flagged against the range for the animal's sex if there is one, else the range for both sexes, else the range the analyzer printed. Importing the Zaphod export fills the ranges for both sexes from Zaphod's range tables.</p>
+    <div class="row"><label for="rsp">Species</label> <select id="rsp" style="width:auto">${options(r.species, rangeSpecies)}</select>
+      <label for="rsx">Sex</label> <select id="rsx" style="width:auto">${options([['', 'Both sexes'], ['F', 'Females'], ['M', 'Males']], rangeSex)}</select>
+      ${rangeSex ? '<span class="small muted">Leave an analyte blank to use the range for both sexes (shown in gray).</span>' : ''}<span class="spacer"></span><button class="btn" type="button" id="rsave">Save ranges</button></div>
     <div class="split section">
       <div><h2>Hematology</h2><table class="t"><thead><tr><th>Analyte</th><th>Unit</th><th>Low</th><th>High</th></tr></thead><tbody>${meta.bloodwork.hematology.map(row).join('')}</tbody></table></div>
       <div><h2>Chemistry</h2><table class="t"><thead><tr><th>Analyte</th><th>Unit</th><th>Low</th><th>High</th></tr></thead><tbody>${meta.bloodwork.chemistry.map(row).join('')}</tbody></table></div>
     </div>`;
   $('#rsp').addEventListener('change', () => { rangeSpecies = $('#rsp').value; rangesTab(box, meta); });
+  $('#rsx').addEventListener('change', () => { rangeSex = $('#rsx').value; rangesTab(box, meta); });
   $('#rsave').addEventListener('click', (e) => act(e.currentTarget, async () => {
     const ranges = {};
     $$('[data-lo]', box).forEach((i) => { const hi = $(`[data-hi="${CSS.escape(i.dataset.lo)}"]`, box); if (i.value !== '' || hi.value !== '') ranges[i.dataset.lo] = { low: i.value, high: hi.value }; });
-    await api('PUT', '/api/bloodwork/ranges', { species: rangeSpecies, ranges });
+    await api('PUT', '/api/bloodwork/ranges', { species: rangeSpecies, sex: rangeSex, ranges });
   }, 'Ranges saved'));
 }
 
@@ -19323,11 +19585,11 @@ function requestImagesHtml(d) {
   const sum = d.scanSummary || [];
   return `<div class="row"><p class="muted" style="margin:0">Slide image data imported from the scanners' folders for each MHL number. The images stay where the scanner saved them.</p><span class="spacer"></span><a class="btn small quiet" href="#/wsi/images">Whole-slide imaging</a></div>
     ${sum.length ? `<table class="t section" style="max-width:820px"><thead><tr><th>Scan code</th><th class="n">Images</th><th class="n">Slides imaged</th><th class="n">Charged</th><th class="n">Proposed</th></tr></thead><tbody>
-      ${sum.map((x) => `<tr><td><span class="code">${esc(x.code)}</span> <span class="small muted">${esc(x.description)}</span></td><td class="n">${x.images}</td><td class="n">${x.slides}</td><td class="n">${x.charged}</td>
+      ${sum.map((x) => `<tr><td><span class="code">${esc(x.code)}</span> <span class="small muted">${esc(x.description)}</span></td><td class="n">${x.images}</td><td class="n">${x.slides}</td><td class="n">${x.charged}${x.upgraded ? `<br><span class="small warn-text" title="Charged at this code for slides later scanned at a dearer one">${x.upgraded} for slides rescanned at 40x</span>` : ''}</td>
         <td class="n">${x.proposed ? `<label><input type="checkbox" class="scanpick" value="${esc(x.code)}" data-units="${x.proposed}" checked ${d.request.status !== 'Cancelled' && d.request.chargeType === 'C' ? '' : 'disabled'}> <span class="badge warn">${x.proposed}</span></label>` : ''}</td></tr>`).join('')}
       </tbody></table>
       ${sum.some((x) => x.proposed) && d.request.status !== 'Cancelled' && d.request.chargeType === 'C' ? '<div class="actions" style="margin-top:6px"><button class="btn small" type="button" id="scanadd">Add the proposed scan charges</button></div>' : ''}
-      <p class="small muted">The LIMS proposes one scan charge per slide imaged with each scan code (a rescan of the same block and slide is not counted again), less what is charged already. Check them and add them here, or enter scan charges on the <a href="#/request/${d.request.id}/charges">Charges</a> tab.</p>` : ''}
+      <p class="small muted">The LIMS proposes one scan charge per slide imaged, less what is charged already: a rescan of the same block and slide is not counted again, and a slide scanned at 20x and at 40x is charged once, at 40x (fluorescence scanning counts on its own). A slide charged at 20x and later scanned at 40x stays charged at 20x unless that charge is voided. Check them and add them here, or enter scan charges on the <a href="#/request/${d.request.id}/charges">Charges</a> tab.</p>` : ''}
     <table class="t section"><thead><tr><th>MHL#</th><th>Animal or sample</th><th>Images</th></tr></thead><tbody>
     ${by.map(({ s, imgs }) => `<tr><td class="code">${esc(s.phl)}</td><td>${esc(s.label)}</td><td>${imgs.length ? imgs.map((x) => `<a href="#/wsi/image/${x.id}">${esc(slideText(x) || x.fileName)}</a> <span class="small muted">${esc(x.scannerName)}${x.mag ? ` ${x.mag}x` : ''}${x.scannedOn ? ` · ${fmtDate(x.scannedOn)}` : ''}</span>`).join('<br>') : '<span class="muted">—</span>'}</td></tr>`).join('')}
     </tbody></table>`;
@@ -19575,6 +19837,7 @@ function viewer(app, meta, d) {
     ['Kind of work', e.type ? `${esc(meta.requestTypes[e.type]?.name || e.type)}${e.n ? `, ${e.n} animals or samples` : ''}` : 'Not set'],
     ['Species', esc(meta.species[e.species]?.name || 'Not set')],
     e.investigator.email && ['Email', esc(e.investigator.email)],
+    e.acceptance && ['How accepted', `${esc(e.acceptance.via)}, ${fmtDate(e.acceptance.on)}${e.acceptance.from ? ` from ${esc(e.acceptance.from)}` : ''}${e.acceptance.note ? `<br><span class="small">${esc(e.acceptance.note)}</span>` : ''} <span class="small muted">recorded by ${esc(e.decidedBy || '')}</span>`],
     (e.emails || []).length && ['Emailed', e.emails.slice(-3).reverse().map((m) => `${fmtDate(m.at.slice(0, 10))} to ${esc(m.to.join(', '))}${m.kind === 'review' ? ' (draft for review)' : m.kind === 'copy' ? ' (copy)' : ''}`).join('<br>')],
   ].filter(Boolean);
   const supersededBy = e.supersededBy ? d.revisions.find((r) => r.id === e.supersededBy) : null;
@@ -19585,7 +19848,7 @@ function viewer(app, meta, d) {
     ${supersededBy ? `<p class="note info">Replaced by <a href="#/estimates/${supersededBy.id}">${esc(supersededBy.label)}</a>.</p>` : ''}
     ${e.status === 'DISCARDED' ? '<p class="note">This draft was discarded and was never sent.</p>' : ''}
     <div class="actions noprint">
-      ${ds === 'SENT' ? '<button class="btn" type="button" id="accept">The investigator accepted it</button>' : ''}
+      ${e.status === 'SENT' ? `<button class="btn" type="button" id="accept">${ds === 'EXPIRED' ? 'It was accepted before it expired…' : 'The investigator accepted it…'}</button>` : ''}
       ${e.status === 'SENT' ? '<button class="btn quiet" type="button" id="decline">Declined…</button>' : ''}
       ${canRevise ? '<button class="btn quiet" type="button" id="revise">Revise</button>' : ''}
       ${d.latest && (ds === 'SENT' || e.status === 'ACCEPTED') ? `<a class="btn quiet" href="#/estimates/${e.id}/email">${e.status === 'ACCEPTED' ? 'Email a copy' : (e.emails || []).length ? 'Email again' : 'Email'}</a>` : ''}
@@ -19614,7 +19877,27 @@ function viewer(app, meta, d) {
     </div>`;
   pageTop(app);
   const go = (path, msg) => (ev) => act(ev.currentTarget, async () => { const r = await api('POST', `/api/estimates/${e.id}/${path}`, {}); navigate(`#/estimates/${r.id || e.id}`); return r; }, msg);
-  $('#accept')?.addEventListener('click', go('accept', `${d.label} accepted. Link it to the NAS request when the investigator submits one.`));
+  // Recorded by staff until investigators accept in the portal (open question 50): how, when and from whom.
+  $('#accept')?.addEventListener('click', () => {
+    const dlg = document.createElement('dialog');
+    dlg.innerHTML = `<form method="dialog" class="form" style="grid-template-columns:1fr 1fr;max-width:520px">
+      <h2 class="full" style="margin:0">${esc(d.label)} accepted</h2>
+      <div class="field"><label for="ac-via">How</label><select id="ac-via">${['Email reply', 'Phone', 'In person', 'Other'].map((v) => `<option>${v}</option>`).join('')}</select></div>
+      <div class="field"><label for="ac-on">On</label><input id="ac-on" type="date" value="${esc(e.validUntil && e.validUntil < meta.today ? e.validUntil : meta.today)}" min="${esc(e.sentOn || '')}" max="${esc(e.validUntil && e.validUntil < meta.today ? e.validUntil : meta.today)}"></div>
+      <div class="field full"><label for="ac-from">From</label><input id="ac-from" maxlength="120" value="${esc([e.investigator.first, e.investigator.last].filter(Boolean).join(' '))}"></div>
+      <div class="field full"><label for="ac-note">Note</label><input id="ac-note" maxlength="300" placeholder="e.g. Accepted phase 1 only"></div>
+      <div class="full actions"><button class="btn" value="ok" id="ac-ok">Record the acceptance</button><button class="btn quiet" value="cancel" formnovalidate>Cancel</button></div></form>`;
+    document.body.appendChild(dlg);
+    dlg.showModal();
+    dlg.addEventListener('close', () => {
+      const ok = dlg.returnValue === 'ok';
+      const body = { via: $('#ac-via', dlg).value, on: $('#ac-on', dlg).value, from: $('#ac-from', dlg).value, note: $('#ac-note', dlg).value };
+      dlg.remove();
+      if (!ok) return;
+      const step = 'accept';
+      act(null, async () => { const r = await api('POST', `/api/estimates/${e.id}/${step}`, body); navigate(`#/estimates/${e.id}`); return r; }, `${d.label} accepted. Link it to the NAS request when the investigator submits one.`);
+    });
+  });
   $('#revise')?.addEventListener('click', (ev) => {
     if (e.status === 'ACCEPTED' && !window.confirm(`${d.label} was accepted. Revising it marks it revised and starts a new draft that must be sent and accepted again (discarding the draft puts the acceptance back). Go on?`)) return;
     go('revise', 'A new revision has been started; prices come from the price list again')(ev);
@@ -20364,7 +20647,7 @@ return { renderEstimates, renderEstimate, renderEstimatePrint, renderEstimateEma
 __define('xeniumviews', function () {
 // Molecular > Xenium: MHL numbers waiting in the Xenium work area, planning a run (two Xenium slides), assigning it, and
 // following it step by step to data delivery. Rules and lists are in core/xenium.mjs.
-const { $, $$, api, esc, fmtDate, fmtDateTime, getMeta, act, pageTop, options, navigate } = __require('ui');
+const { $, $$, api, esc, fmtDate, fmtDateTime, getMeta, act, pageTop, options, navigate, toast } = __require('ui');
 const XEN = __require('xenium');
 const { ihcTabs } = __require('ihcviews');
 const STATUS_BADGE = { DELIVERED: 'complete', FAILED: 'muted', CANCELLED: 'muted', PLANNED: 'info' };
@@ -20382,7 +20665,7 @@ async function renderXenium(app) {
   const runs = d.runs.filter((r) => listState.runs === 'all' || r.active);
   app.innerHTML = `
     ${ihcTabs('xenium', meta)}
-    <p class="muted" style="max-width:900px">10x Genomics Xenium runs. MHL numbers moved to the Xenium work area wait here. Plan a run of up to ${XEN.SLIDES_PER_RUN} Xenium slides, assign it, and record each step; when the data are delivered the MHL numbers move on to their next work area. The CY2027 price list has no Xenium charge code, so runs make no charges in the pilot.</p>
+    <p class="muted" style="max-width:900px">10x Genomics Xenium runs. MHL numbers moved to the Xenium work area wait here. Plan a run of up to ${XEN.SLIDES_PER_RUN} Xenium slides, assign it, and record each step; when the data are delivered the MHL numbers move on to their next work area. The CY2027 price list has no Xenium charge code, so until finance gives one a run is charged as labor (HP009002) from its page.</p>
     <h2 class="section">Waiting for a run <span class="small muted" style="font-weight:400">${d.queue.length} MHL number${d.queue.length === 1 ? '' : 's'}</span></h2>
     ${d.queue.length ? `<table class="t">
       <thead><tr><th><input type="checkbox" id="all" aria-label="Select all"></th><th>MHL#</th><th>Sample</th><th>Request</th><th>Investigator</th><th>Material</th><th>In Xenium since</th><th>Due</th></tr></thead>
@@ -20527,6 +20810,12 @@ async function renderXeniumRun(app, id) {
         </form>
         <p class="small muted">From the run summary Xenium Onboard Analysis writes, and where the output folder was copied for the investigator.</p>
         <div class="actions noprint"><button class="btn quiet" type="button" id="print">Print run sheet</button></div>
+        <h2 class="section noprint">Labor</h2>
+        <p class="small muted noprint">The price list has no Xenium code yet, so a run is charged as labor (HP009002, per quarter hour) to each request on it, with a note, until finance gives one.</p>
+        ${(() => { const reqs = [...new Map(d.slides.flatMap((sl) => sl.sections).filter((s) => s.requestId).map((s) => [s.requestId, s])).values()];
+          return `<table class="t noprint"><thead><tr><th>Request</th><th>Quarter hours</th></tr></thead><tbody>${reqs.map((s) => `<tr><td><a class="idtxt" href="#/request/${s.requestId}">${esc(s.requestNumber)}</a> <span class="small muted">${esc(s.investigator)}</span></td><td><input class="inp" type="number" min="1" max="400" style="width:6em" data-xlab="${s.requestId}" aria-label="Quarter hours for ${esc(s.requestNumber)}"></td></tr>`).join('')}</tbody></table>
+            <div class="row noprint" style="margin-top:6px"><input id="xlabnote" class="inp" maxlength="160" style="flex:1;min-width:200px" placeholder="What the time was for (optional)"><button class="btn small" type="button" id="xlabgo">Charge labor</button></div>`; })()}
+        ${d.labor.length ? `<ul class="small noprint">${d.labor.map((c) => `<li>${fmtDate(c.date)}: HP009002 x ${c.units} on <a href="#/request/${c.requestId}">${esc(c.requestNumber)}</a> (${esc(c.status.toLowerCase())})</li>`).join('')}</ul>` : ''}
         <h2 class="section">History</h2>
         <table class="t"><tbody>${d.history.map((h) => `<tr><td class="small">${fmtDateTime(h.at)}<br>${esc(h.by)}</td><td class="small">${esc(h.detail)}</td></tr>`).join('')}</tbody></table>
       </div>
@@ -20534,6 +20823,13 @@ async function renderXeniumRun(app, id) {
   pageTop(app);
   const reload = () => renderXeniumRun(app, id);
   $('#print').addEventListener('click', () => window.print());
+  $('#xlabgo')?.addEventListener('click', (e) => act(e.currentTarget, async () => {
+    const items = $$('[data-xlab]', app).filter((i) => i.value !== '').map((i) => ({ requestId: Number(i.dataset.xlab), units: Number(i.value) }));
+    const res = await api('POST', `/api/xenium/runs/${id}/labor`, { items, note: $('#xlabnote').value });
+    if (res.warning) toast(res.warning, 'warn');
+    await reload();
+    return res;
+  }, (res) => `Labor charged: ${res.charges.map((c) => `HP009002 x ${c.units}`).join(', ')}`));
   $('#advance')?.addEventListener('submit', (e) => {
     e.preventDefault();
     act(e.submitter, async () => { const r = await api('POST', `/api/xenium/runs/${id}/advance`, { date: $('#adate').value, note: $('#anote').value, moveOn: $('#amove') ? $('#amove').checked : undefined }); await reload(); return r; },
@@ -20662,6 +20958,7 @@ __define('studyreports', function () {
 // against it (open question 55), as the footnotes say. The control is chosen on the study page (the first group if not).
 const { $, api, esc, fmtDate, fmtDateTime, act, pageTop } = __require('ui');
 const { groupColors, dotPlot, legendHtml, fmt, rangeText } = __require('charts');
+const { antibodiesHtml } = __require('reports');
 const LAB = 'Molecular Histopathology Laboratory (MHL)';
 const LAB2 = 'Laboratory Animal Sciences Program, NCI at Frederick';
 const KIND = { HEMATOLOGY: 'Hematology', CHEMISTRY: 'Clinical chemistry' };
@@ -20810,6 +21107,7 @@ function pathologyHtml(rep) {
             <br><span class="small muted">Signed out by ${esc(a.signedBy)}, ${fmtDate((a.signedAt || '').slice(0, 10))}${a.version > 1 ? `, version ${a.version}` : ''}</span>`}</td></tr>`).join('')}</tbody></table>`;
     }).join('')}
     <p class="small muted">Tissue rows: - no significant lesions, + lesions, NE not examined, NP not present. Diagnosis rows: severity 1-5, P present, B benign, M malignant (m metastatic).${rep.notRead.length ? ` Not read in any animal: ${rep.notRead.map(esc).join(', ')}.` : ''}</p>`}
+    ${rep.antibodies?.length ? `<h2 class="rep-h">5. Antibodies used</h2>${antibodiesHtml(rep.antibodies, { intro: 'From the completed IHC work on the study\'s animals, with the RRID where the catalog has one, for the methods section.' }).replace('<h2 class="rep-h">Antibodies used</h2>', '')}` : ''}
     <div class="rep-foot small muted">${esc(rep.study.zap)} study pathology report · ${LAB} · MHL LIMS pilot</div>`;
 }
 
@@ -21025,7 +21323,7 @@ async function renderOutside(app) {
 
     <h2 class="section">How much of the catalog is linked</h2>
     <p>${c.single} of the ${c.active} active protocols use a single antibody. Of those, <strong>${c.withTarget}</strong> (${pct(c.withTarget)}%) have a target gene${c.targetNA ? ` and ${c.targetNA} are marked N/A (tags and reagents)` : ''}, and <strong>${c.withRrid}</strong> (${pct(c.withRrid)}%) have an RRID${c.rridNA ? ` (${c.rridNA} marked N/A)` : ''}. ${c.withRefs} protocols have saved pages. Imported data takes ${s.storedKb} KB.</p>
-    ${c.registryFills || c.registryDiffers ? `<p class="small">Of the protocols that have an RRID, the registry can fill in a clone or host on <strong>${c.registryFills}</strong>${c.registryDiffers ? ` and disagrees with this catalog on <strong>${c.registryDiffers}</strong>` : ''}. Each one is on its assay page under Outside sources.</p>` : ''}
+    ${c.registryFills || c.registryDiffers ? `<p class="small">Of the protocols that have an RRID, the registry can fill in a clone or host on <strong>${c.registryFills}</strong>${c.registryDiffers ? ` and disagrees with this catalog on <strong>${c.registryDiffers}</strong>` : ''}. Each one is on its assay page under Outside sources.${c.registryFills ? ' <button class="btn small" type="button" id="regfill">Fill in all the blanks from the registry</button> <span class="muted">(only blank clones, hosts and clonalities; nothing already recorded is changed)</span>' : ''}</p>` : ''}
 
     <div class="split even section">
       <div class="panel">
@@ -21077,6 +21375,8 @@ async function renderOutside(app) {
     ${rows.length > shown.length ? `<p class="small muted">Showing ${shown.length} of ${rows.length}. <button class="link" type="button" id="all">Show all</button></p>` : ''}`
     : '<p class="empty">No suggestions waiting. Import the HPA or registry files above for more.</p>'}`;
   pageTop(app);
+  $('#regfill')?.addEventListener('click', (e) => act(e.currentTarget, async () => { const res = await api('POST', '/api/ihc/outside/accept-registry', {}); await renderOutside(app); return res; },
+    (res) => `${res.fields} values filled in on ${res.assays} protocols`));
 
   const redraw = () => renderOutside(app);
   $$('[data-show]', app).forEach((b) => b.addEventListener('click', () => { view.show = b.dataset.show; view.limit = 100; redraw(); }));
@@ -21448,6 +21748,8 @@ function multiplexBuilder(box, { meta, picked = [], fit = null, onCreated, onCan
         ${problems.length && comps.length ? `<p class="note">${problems.map(esc).join(' ')}</p>` : ''}
         ${warnings.length ? `<p class="note info">${warnings.map(esc).join(' ')}</p>` : ''}
         ${askReplace ? `<p class="small"><label><input type="checkbox" id="mx-replace" ${st.replace ? 'checked' : ''}> Replace these stains on the request with the multiplex</label></p>` : ''}
+        ${['IHC_STAFF', 'LAB_MANAGER'].includes(meta?.settings?.role) ? `<p class="small"><label><input type="checkbox" id="mx-approve" ${st.approve ? 'checked' : ''}> Approve it for ordering (IHC lead); its first order is charged as optimization (HP009002 x 8)</label></p>`
+          : '<p class="small muted">A new multiplex can be ordered once the IHC lead approves it on its catalog page; its first order is charged as optimization (HP009002 x 8).</p>'}
         <div class="actions"><button class="btn" type="button" id="mx-make" ${problems.length ? 'disabled' : ''}>Create the multiplex${askReplace ? ' and use it' : ''}</button>${onCancel ? '<button class="btn quiet" type="button" id="mx-cancel">Cancel</button>' : ''}</div>
       </div>`;
     $$('[data-dye]', box).forEach((sel) => sel.addEventListener('change', () => { st.fluors[Number(sel.dataset.dye)] = sel.value; draw(); }));
@@ -21456,11 +21758,12 @@ function multiplexBuilder(box, { meta, picked = [], fit = null, onCreated, onCan
     $('#mx-format').addEventListener('change', (e) => { st.format = e.target.value; draw(); });
     $('#mx-name').addEventListener('input', (e) => { st.name = e.target.value; });
     $('#mx-replace')?.addEventListener('change', (e) => { st.replace = e.target.checked; });
+    $('#mx-approve')?.addEventListener('change', (e) => { st.approve = e.target.checked; });
     let t = null;
     $('#mx-find').addEventListener('input', (e) => { st.q = e.target.value.trim(); clearTimeout(t); t = setTimeout(search, 150); });
     $('#mx-cancel')?.addEventListener('click', onCancel);
     $('#mx-make').addEventListener('click', (e) => act(e.currentTarget, async () => {
-      const body = { components: comps.map((c) => c.id), format, name: st.name.trim(), fluors: fl ? comps.map((_, i) => dyeOf(i)) : [] };
+      const body = { components: comps.map((c) => c.id), format, name: st.name.trim(), fluors: fl ? comps.map((_, i) => dyeOf(i)) : [], approve: !!st.approve };
       const res = await api('POST', '/api/ihc/assays/multiplex', body);
       await onCreated(res.assay, { replace: !askReplace || st.replace, existing: res.existing, componentIds: body.components });
       return res;
@@ -21516,7 +21819,12 @@ function nasFlags(n, today) {
   const exp = n.nasInfo?.expires;
   if (exp && exp < today) f.push({ key: 'expired', level: 'warn', text: `Approval expired ${fmtDate(exp)}` });
   else if (exp && exp <= addDaysIso(today, 30)) f.push({ key: 'expired', level: 'info', text: `Approval expires ${fmtDate(exp)}` });
-  if (n.inOpenWork === false && !n.closed) f.push({ key: 'gone', level: 'warn', text: 'Not in the last NAS export' });
+  if (n.inOpenWork === false && !n.closed) {
+    // Closed by hand (open question 97): those missing for more than 30 days are pointed out for closing.
+    const days = n.missingSince ? Math.round((Date.parse(`${today}T12:00:00Z`) - Date.parse(`${n.missingSince}T12:00:00Z`)) / 86400000) : null;
+    f.push(days != null && days > 30 ? { key: 'gone', level: 'warn', text: `Missing from NAS exports for ${days} days since ${fmtDate(n.missingSince)}: close it if the work is done` }
+      : { key: 'gone', level: 'warn', text: `Not in the last NAS export${n.missingSince ? ` (since ${fmtDate(n.missingSince)})` : ''}` });
+  }
   if (n.billed != null && u.released > n.billed + 1) f.push({ key: 'lag', level: 'info', text: `NAS has billed ${money(u.released - n.billed)} less than the LIMS released` });
   return f;
 }

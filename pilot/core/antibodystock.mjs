@@ -197,14 +197,19 @@ export const fmtLocation = (s) => [s?.storage, s?.rack].filter(Boolean).join(', 
 // stockFor(antibody) gives the stock entry (or null). Each use: µL per slide, µL in all, cost per µL, cost; or why not.
 export const NOT_ANTIBODY = new Set(['RNAscope', 'TUNEL', 'β-gal']);
 export const isAntibody = (ab) => !NOT_ANTIBODY.has(ab.kind);
-export function reagentUses(assay, { slides, perSlideUl = 150, assayById = () => null, stockFor = () => null }) {
+// What each stain uses beyond the slides of the blocks (the lab, December 2026: open question 73): one control slide per
+// stain per run, and 10 per cent dead volume on the platform.
+export const CONTROL_SLIDES_PER_STAIN = 1;
+export const DEAD_VOLUME_PCT = 10;
+export function reagentUses(assay, { slides, perSlideUl = 150, assayById = () => null, stockFor = () => null, controlSlides = CONTROL_SLIDES_PER_STAIN, deadPct = DEAD_VOLUME_PCT }) {
+  const runSlides = slides > 0 ? slides + controlSlides : 0;
   return antibodiesOf(assay, assayById).filter(isAntibody).map((ab) => {
     const stock = stockFor(ab);
     const per = stockUlPerSlide(ab.factorFromPanel || ab.dilution, perSlideUl);
-    const ul = per == null ? null : round(per * slides, 2);
+    const ul = per == null ? null : round(per * runSlides * (1 + deadPct / 100), 2);
     const cost = ul != null && stock?.costPerUl != null ? round(ul * stock.costPerUl, 2) : null;
     const why = !stock ? 'not on the antibody price sheet' : stock.costPerUl == null ? 'no cost per µL on the price sheet' : per == null ? 'the dilution does not give the µL needed' : '';
-    return { ...ab, stock, ulPerSlide: per == null ? null : round(per, 4), slides, ul, costPerUl: stock?.costPerUl ?? null, cost, why, location: fmtLocation(stock) };
+    return { ...ab, stock, ulPerSlide: per == null ? null : round(per, 4), slides, controlSlides: slides > 0 ? controlSlides : 0, deadPct, ul, costPerUl: stock?.costPerUl ?? null, cost, why, location: fmtLocation(stock) };
   });
 }
 

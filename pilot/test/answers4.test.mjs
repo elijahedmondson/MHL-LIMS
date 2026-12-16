@@ -71,6 +71,7 @@ test('cytology review is PA001004 at one per 6 cytology slides signed out on the
   const t = fresh();
   const r = t.req('270102');
   const lines = t.linesOf(r);
+  t.state.settings.role = 'PATHOLOGIST';   // a pathologist signs out cytology (question 32)
   const sign = (subjectId, slides = 1) => {
     const { id } = t.call('POST', '/api/bloodwork/cytology', { subjectId, specimen: 'Blood smear' });
     t.call('PUT', `/api/bloodwork/cytology/${id}`, { slides, interpretation: 'Within normal limits' });
@@ -153,6 +154,7 @@ test('a voided cytology review stays void; image analysis is credited to the pat
   const t = fresh();
   const r = t.req('270102');
   const lines = t.linesOf(r);
+  t.state.settings.role = 'PATHOLOGIST';   // a pathologist signs out cytology (question 32)
   const sign = (subjectId) => { const { id } = t.call('POST', '/api/bloodwork/cytology', { subjectId, specimen: 'Blood smear' }); t.call('PUT', `/api/bloodwork/cytology/${id}`, { interpretation: 'WNL' }); t.call('POST', `/api/bloodwork/cytology/${id}/sign`, {}); };
   sign(lines[0].id);
   const first = t.state.charges.find((c) => c.requestId === r.id && c.review === 'CYTOLOGY');

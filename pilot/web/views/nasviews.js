@@ -27,7 +27,12 @@ export function nasFlags(n, today) {
   const exp = n.nasInfo?.expires;
   if (exp && exp < today) f.push({ key: 'expired', level: 'warn', text: `Approval expired ${fmtDate(exp)}` });
   else if (exp && exp <= addDaysIso(today, 30)) f.push({ key: 'expired', level: 'info', text: `Approval expires ${fmtDate(exp)}` });
-  if (n.inOpenWork === false && !n.closed) f.push({ key: 'gone', level: 'warn', text: 'Not in the last NAS export' });
+  if (n.inOpenWork === false && !n.closed) {
+    // Closed by hand (open question 97): those missing for more than 30 days are pointed out for closing.
+    const days = n.missingSince ? Math.round((Date.parse(`${today}T12:00:00Z`) - Date.parse(`${n.missingSince}T12:00:00Z`)) / 86400000) : null;
+    f.push(days != null && days > 30 ? { key: 'gone', level: 'warn', text: `Missing from NAS exports for ${days} days since ${fmtDate(n.missingSince)}: close it if the work is done` }
+      : { key: 'gone', level: 'warn', text: `Not in the last NAS export${n.missingSince ? ` (since ${fmtDate(n.missingSince)})` : ''}` });
+  }
   if (n.billed != null && u.released > n.billed + 1) f.push({ key: 'lag', level: 'info', text: `NAS has billed ${money(u.released - n.billed)} less than the LIMS released` });
   return f;
 }

@@ -164,6 +164,8 @@ export const resultLabel = (r) => RESULTS.find(([k]) => k === r)?.[1] || 'Not re
 export const EXTRA_FIELDS = [
   ['clone', 'Antibody clone'], ['host', 'Antibody host'], ['clonality', 'Clonality'], ['platformSet', 'Platform'], ['chromogenSet', 'Chromogen'],
   ['visibility', 'Public'], ['preferred', 'Preferred'], ['result', 'Result'],
+  // The antibody diluent, recorded on each protocol (the lab, December 2026: open question 39).
+  ['diluent', 'Antibody diluent'],
 ];
 
 // Platform and chromogen set by hand win over the guess from the text. Choosing Fluorescent for an IHC protocol makes
@@ -329,12 +331,19 @@ export function estimateIhc(draft, assayById, { addOn = false } = {}) {
       for (const c of stainCodes(s, a)) add(c.section, c.code, c.perSlide);
       if (a && isFluorescent(a)) fluor++; else bright++;
     }
-    if (scan.x20) add('IMAGE', 'HP001006', bright);
+    // A slide scanned at 20x and at 40x is charged once, at 40x (the lab, December 2026).
     if (scan.x40) add('IMAGE', 'HP001007', bright);
+    else if (scan.x20) add('IMAGE', 'HP001006', bright);
     if (scanning) add('IMAGE', 'HP001009', fluor);
   }
   const n = samples.length;
   for (const { s, a } of stains) {
+    // A multiplex built in the LIMS, ordered for the first time: its optimization run, as for a new antibody (open
+    // question 76). Once ordered, later orders are not charged it.
+    if (a && a.multiplexFormat && !a.firstOrder) {
+      add('STAIN', 'HP009002', 8);
+      assumptions.add(`${a.name} is a new multiplex: its first order is estimated with 2 hours of optimization labor (HP009002 x 8).`);
+    }
     if (s.newAntibody) {
       add('STAIN', 'HP009002', 8);
       assumptions.add('A new antibody is estimated with 2 hours of optimization labor (HP009002 x 8) plus one slide per block; MHL confirms after reviewing the antibody.');
@@ -348,6 +357,7 @@ export function estimateIhc(draft, assayById, { addOn = false } = {}) {
     }
     else if (a && a.kind === 'IF') assumptions.add(`${a.name}: non-Opal immunofluorescence has no code of its own, so it is estimated as HP006004 per slide.`);
   }
+  if (scan.x20 && scan.x40) assumptions.add('Slides scanned at 20x and at 40x are charged once, at 40x (HP001007).');
   if (scanning && stains.some(({ a }) => a && isFluorescent(a))) assumptions.add('Fluorescent slides are scanned on the Akoya system (HP001009) instead of the Aperio.');
   if (draft.importance === 'STAT') assumptions.add('STAT: there is no STAT surcharge; STAT moves the work up and brings its due date forward.');
   if (addOn && stains.length) assumptions.add('The stained slides are cut from blocks this request already makes, so each is estimated as an additional section (HP004002).');
@@ -482,7 +492,7 @@ export function buildMultiplex(components, { format, fluors = [], name = '' }) {
 // The workbook: one row per protocol with every column, and a second sheet saying what the columns mean.
 export const CATALOG_COLUMNS = [
   ['#', 'id', 7], ['Antibody', 'name', 28], ['Antibody clone', 'cloneShown', 14], ['Antibody host', 'hostShown', 13], ['Clonality', 'clonalityShown', 13],
-  ['Kind', 'kindLabel', 16], ['Platform', 'platform', 12], ['Chromogen', 'chromogen', 12], ['Dilution and time', 'dilution', 22], ['Antigen retrieval', 'retrieval', 30],
+  ['Kind', 'kindLabel', 16], ['Platform', 'platform', 12], ['Chromogen', 'chromogen', 12], ['Dilution and time', 'dilution', 22], ['Antibody diluent', 'diluent', 22], ['Antigen retrieval', 'retrieval', 30],
   ['Proteolytic digestion', 'digestion', 18], ['Secondary antibody / detection kit', 'kit', 40], ['Fixative', 'fixative', 16], ['Species', 'species', 18],
   ['Control tissue', 'control', 24], ['Manufacturer', 'manufacturer', 20], ['Catalog number', 'catalog', 20], ['Cost per µL ($)', 'costText', 12], ['Stored at', 'storage', 10],
   ['Location (rack)', 'rack', 22], ['2nd location', 'location2', 18], ['Target gene', 'target', 12], ['RRID', 'rrid', 14], ['Public', 'publicText', 10], ['Preferred', 'preferredText', 10],

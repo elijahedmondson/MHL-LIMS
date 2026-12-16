@@ -88,7 +88,7 @@ function stainRows(stains, { linkAssays = true } = {}) {
     const abs = s.antibodies || [];
     return `<tr><td>${linkAssays ? `<a href="#/molecular/assay/${p.id}">${esc(p.name)}</a>` : esc(p.name)} <span class="muted small">#${p.id}</span><br>${kindBadge({ ...p, kindLabel: s.kindLabel || s.current?.kindLabel || p.kind })}
         ${s.changedSince ? '<br><span class="badge warn" title="The catalog entry was edited after this request was ordered">changed in catalog since</span>' : ''}</td>
-      <td>${esc(p.dilution)}</td><td>${esc(p.retrieval)}</td><td>${esc(p.digestion)}</td><td class="small">${esc(p.kit)}</td><td>${esc(p.control)}</td>
+      <td>${esc(p.dilution)}${p.diluent ? `<br><span class="small muted">in ${esc(p.diluent)}</span>` : ''}</td><td>${esc(p.retrieval)}</td><td>${esc(p.digestion)}</td><td class="small">${esc(p.kit)}</td><td>${esc(p.control)}</td>
       <td>${esc(p.manufacturer)}<br><span class="muted small">${esc(p.catalog)}</span></td><td>${esc(s.chromogen)}</td>
       <td class="small">${abs.length ? abs.map((u) => `${abs.length > 1 ? `<strong>${esc(u.name)}</strong>: ` : ''}${u.location ? esc(u.location) : '<span class="muted">location not on file</span>'}${u.location2 ? ` <span class="muted">(also ${esc(u.location2)})</span>` : ''}${u.ulPerSlide != null ? `<br><span class="muted">${u.ulPerSlide} µL a slide</span>` : ''}`).join('<br>')
         : p.kind === 'RNAscope' ? '<span class="muted">probe</span>' : '<span class="muted">location not on file</span>'}</td></tr>`;
@@ -108,7 +108,7 @@ function stainCards(stains, { linkAssays = true } = {}) {
     const row = (label, v) => `<dt>${label}</dt><dd>${esc(v) || '<span class="muted">Not recorded</span>'}</dd>`;
     return `<div class="stain-card"><div>${linkAssays ? `<a href="#/molecular/assay/${p.id}"><strong>${esc(p.name)}</strong></a>` : `<strong>${esc(p.name)}</strong>`} <span class="muted small">#${p.id}</span>
         ${kindBadge({ ...p, kindLabel: s.kindLabel || s.current?.kindLabel || p.kind })}${s.changedSince ? ' <span class="badge warn" title="The catalog entry was edited after this request was submitted">changed in catalog since</span>' : ''}</div>
-      <dl>${row('Dilution and time', p.dilution)}${row('Antigen retrieval', p.retrieval)}${row('Digestion', p.digestion)}${row('Detection', p.kit)}
+      <dl>${row('Dilution and time', p.dilution)}${p.diluent ? row('Diluent', p.diluent) : ''}${row('Antigen retrieval', p.retrieval)}${row('Digestion', p.digestion)}${row('Detection', p.kit)}
         ${row('Positive control', p.control)}${row('Source', `${p.manufacturer} ${p.catalog}`)}${row('Validated on', `${p.species || 'species not recorded'}, ${p.fixative}`)}${row('Chromogen', s.chromogen)}</dl></div>`;
   }).join('');
 }
@@ -339,7 +339,7 @@ function reagentPanel(box, d, reload) {
   const chargedFor = (key) => R.charged.filter((c) => c.key === key && c.status !== 'VOID');
   if (!R.uses.length) { box.innerHTML = '<p class="small muted">No catalog antibodies on this request (RNAscope probes and new antibodies are not priced from the price sheets).</p>'; return; }
   box.innerHTML = `
-    <p class="small muted" style="max-width:900px">Worked out at ${R.perSlideUl} µL a slide and one slide per block stained (${w.samples.filter((x) => !x.leftOut).length}), from each catalog dilution, at the cost per µL on the antibody price sheet. ${R.atCost ? 'The estimate includes this as ' + esc(R.code) + '.' : 'This request was ordered without antibodies at cost, so the estimate does not include them; charges can still be added here.'} Correct the µL to what the bench used, then add the charges.</p>
+    <p class="small muted" style="max-width:900px">Worked out at ${R.perSlideUl} µL a slide for one slide per block stained (${w.samples.filter((x) => !x.leftOut).length}) and a control slide per stain, plus 10% dead volume, from each catalog dilution, at the cost per µL on the antibody price sheet. ${R.atCost ? 'The estimate includes this as ' + esc(R.code) + '.' : 'This request was ordered without antibodies at cost, so the estimate does not include them; charges can still be added here.'} Correct the µL to what the bench used, then add the charges.</p>
     <div class="scroll-x"><table class="t"><thead><tr><th>Antibody</th><th>Kept at</th><th class="n">µL a slide</th><th class="n">µL used</th><th class="n">Cost per µL</th><th class="n">Charge</th><th>Charged so far</th></tr></thead><tbody>
       ${R.uses.map((u) => `<tr>
         <td><strong>${esc(u.name)}</strong>${u.stain !== u.name ? `<br><span class="small muted">in ${esc(u.stain)}</span>` : ''}<br><span class="small muted">${esc([u.manufacturer, u.catalog].filter(Boolean).join(' '))}</span></td>

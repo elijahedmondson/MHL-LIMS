@@ -77,7 +77,7 @@ export function defaultMessage(e, p, { kind, today }) {
     return `Hello,\n\nHere is a draft of cost estimate ${label} for ${investigatorName(e).replace(/^Dr\. /, '')}: "${e.title}". It comes to ${total}.\n\nIt has not been sent to the investigator yet. Please let me know of any changes before it goes out.`;
   }
   if (kind === 'copy') {
-    return `Dear ${investigatorName(e)},\n\nFor your records, here is a copy of MHL cost estimate ${label} for "${e.title}", which you accepted${e.decidedOn ? ` on ${fmtDay(e.decidedOn)}` : ''}. It comes to ${total}.\n\nIf you have not done so already, please submit a NAS request quoting estimate ${label} so that we can schedule the work.`;
+    return `Dear ${investigatorName(e)},\n\nFor your records, here is a copy of MHL cost estimate ${label} for "${e.title}", which you accepted${e.acceptance?.on || e.decidedOn ? ` on ${fmtDay(e.acceptance?.on || e.decidedOn)}` : ''}. It comes to ${total}.\n\nIf you have not done so already, please submit a NAS request quoting estimate ${label} so that we can schedule the work.`;
   }
   return `Dear ${investigatorName(e)},\n\nThank you for considering the Molecular Histopathology Laboratory (MHL) for your project. Our cost estimate ${label} for "${e.title}" comes to ${total}. The details are below, and the estimate is valid until ${fmtDay(until)}.\n\nTo go ahead, please submit a NAS request for ${fmtMoney(p.total)} quoting estimate ${label}. If the work should change, reply to this email and we will revise the estimate.`;
 }

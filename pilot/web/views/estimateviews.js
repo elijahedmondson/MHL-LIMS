@@ -154,6 +154,7 @@ function viewer(app, meta, d) {
     ['Kind of work', e.type ? `${esc(meta.requestTypes[e.type]?.name || e.type)}${e.n ? `, ${e.n} animals or samples` : ''}` : 'Not set'],
     ['Species', esc(meta.species[e.species]?.name || 'Not set')],
     e.investigator.email && ['Email', esc(e.investigator.email)],
+    e.acceptance && ['How accepted', `${esc(e.acceptance.via)}, ${fmtDate(e.acceptance.on)}${e.acceptance.from ? ` from ${esc(e.acceptance.from)}` : ''}${e.acceptance.note ? `<br><span class="small">${esc(e.acceptance.note)}</span>` : ''} <span class="small muted">recorded by ${esc(e.decidedBy || '')}</span>`],
     (e.emails || []).length && ['Emailed', e.emails.slice(-3).reverse().map((m) => `${fmtDate(m.at.slice(0, 10))} to ${esc(m.to.join(', '))}${m.kind === 'review' ? ' (draft for review)' : m.kind === 'copy' ? ' (copy)' : ''}`).join('<br>')],
   ].filter(Boolean);
   const supersededBy = e.supersededBy ? d.revisions.find((r) => r.id === e.supersededBy) : null;
@@ -164,7 +165,7 @@ function viewer(app, meta, d) {
     ${supersededBy ? `<p class="note info">Replaced by <a href="#/estimates/${supersededBy.id}">${esc(supersededBy.label)}</a>.</p>` : ''}
     ${e.status === 'DISCARDED' ? '<p class="note">This draft was discarded and was never sent.</p>' : ''}
     <div class="actions noprint">
-      ${ds === 'SENT' ? '<button class="btn" type="button" id="accept">The investigator accepted it</button>' : ''}
+      ${e.status === 'SENT' ? `<button class="btn" type="button" id="accept">${ds === 'EXPIRED' ? 'It was accepted before it expired…' : 'The investigator accepted it…'}</button>` : ''}
       ${e.status === 'SENT' ? '<button class="btn quiet" type="button" id="decline">Declined…</button>' : ''}
       ${canRevise ? '<button class="btn quiet" type="button" id="revise">Revise</button>' : ''}
       ${d.latest && (ds === 'SENT' || e.status === 'ACCEPTED') ? `<a class="btn quiet" href="#/estimates/${e.id}/email">${e.status === 'ACCEPTED' ? 'Email a copy' : (e.emails || []).length ? 'Email again' : 'Email'}</a>` : ''}
@@ -193,7 +194,27 @@ function viewer(app, meta, d) {
     </div>`;
   pageTop(app);
   const go = (path, msg) => (ev) => act(ev.currentTarget, async () => { const r = await api('POST', `/api/estimates/${e.id}/${path}`, {}); navigate(`#/estimates/${r.id || e.id}`); return r; }, msg);
-  $('#accept')?.addEventListener('click', go('accept', `${d.label} accepted. Link it to the NAS request when the investigator submits one.`));
+  // Recorded by staff until investigators accept in the portal (open question 50): how, when and from whom.
+  $('#accept')?.addEventListener('click', () => {
+    const dlg = document.createElement('dialog');
+    dlg.innerHTML = `<form method="dialog" class="form" style="grid-template-columns:1fr 1fr;max-width:520px">
+      <h2 class="full" style="margin:0">${esc(d.label)} accepted</h2>
+      <div class="field"><label for="ac-via">How</label><select id="ac-via">${['Email reply', 'Phone', 'In person', 'Other'].map((v) => `<option>${v}</option>`).join('')}</select></div>
+      <div class="field"><label for="ac-on">On</label><input id="ac-on" type="date" value="${esc(e.validUntil && e.validUntil < meta.today ? e.validUntil : meta.today)}" min="${esc(e.sentOn || '')}" max="${esc(e.validUntil && e.validUntil < meta.today ? e.validUntil : meta.today)}"></div>
+      <div class="field full"><label for="ac-from">From</label><input id="ac-from" maxlength="120" value="${esc([e.investigator.first, e.investigator.last].filter(Boolean).join(' '))}"></div>
+      <div class="field full"><label for="ac-note">Note</label><input id="ac-note" maxlength="300" placeholder="e.g. Accepted phase 1 only"></div>
+      <div class="full actions"><button class="btn" value="ok" id="ac-ok">Record the acceptance</button><button class="btn quiet" value="cancel" formnovalidate>Cancel</button></div></form>`;
+    document.body.appendChild(dlg);
+    dlg.showModal();
+    dlg.addEventListener('close', () => {
+      const ok = dlg.returnValue === 'ok';
+      const body = { via: $('#ac-via', dlg).value, on: $('#ac-on', dlg).value, from: $('#ac-from', dlg).value, note: $('#ac-note', dlg).value };
+      dlg.remove();
+      if (!ok) return;
+      const step = 'accept';
+      act(null, async () => { const r = await api('POST', `/api/estimates/${e.id}/${step}`, body); navigate(`#/estimates/${e.id}`); return r; }, `${d.label} accepted. Link it to the NAS request when the investigator submits one.`);
+    });
+  });
   $('#revise')?.addEventListener('click', (ev) => {
     if (e.status === 'ACCEPTED' && !window.confirm(`${d.label} was accepted. Revising it marks it revised and starts a new draft that must be sent and accepted again (discarding the draft puts the acceptance back). Go on?`)) return;
     go('revise', 'A new revision has been started; prices come from the price list again')(ev);

@@ -6,6 +6,7 @@
 // against it (open question 55), as the footnotes say. The control is chosen on the study page (the first group if not).
 import { $, api, esc, fmtDate, fmtDateTime, act, pageTop } from '../ui.js';
 import { groupColors, dotPlot, legendHtml, fmt, rangeText } from './charts.js';
+import { antibodiesHtml } from './reports.js';
 
 const LAB = 'Molecular Histopathology Laboratory (MHL)';
 const LAB2 = 'Laboratory Animal Sciences Program, NCI at Frederick';
@@ -155,6 +156,7 @@ function pathologyHtml(rep) {
             <br><span class="small muted">Signed out by ${esc(a.signedBy)}, ${fmtDate((a.signedAt || '').slice(0, 10))}${a.version > 1 ? `, version ${a.version}` : ''}</span>`}</td></tr>`).join('')}</tbody></table>`;
     }).join('')}
     <p class="small muted">Tissue rows: - no significant lesions, + lesions, NE not examined, NP not present. Diagnosis rows: severity 1-5, P present, B benign, M malignant (m metastatic).${rep.notRead.length ? ` Not read in any animal: ${rep.notRead.map(esc).join(', ')}.` : ''}</p>`}
+    ${rep.antibodies?.length ? `<h2 class="rep-h">5. Antibodies used</h2>${antibodiesHtml(rep.antibodies, { intro: 'From the completed IHC work on the study\'s animals, with the RRID where the catalog has one, for the methods section.' }).replace('<h2 class="rep-h">Antibodies used</h2>', '')}` : ''}
     <div class="rep-foot small muted">${esc(rep.study.zap)} study pathology report · ${LAB} · MHL LIMS pilot</div>`;
 }
 

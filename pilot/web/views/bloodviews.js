@@ -543,24 +543,30 @@ export async function renderCytology(app, id) {
 
 // ---------- reference ranges ----------
 let rangeSpecies = 'MOUSE';
+let rangeSex = '';
 async function rangesTab(box, meta) {
   const r = await api('GET', '/api/bloodwork/ranges');
-  const cur = r.ranges[rangeSpecies] || {};
+  const key = rangeSex ? `${rangeSpecies}|${rangeSex}` : rangeSpecies;
+  const cur = r.ranges[key] || {};
+  const both = r.ranges[rangeSpecies] || {};
   const row = (a) => `<tr><td>${esc(a.name)} <span class="small muted">${esc(a.code)}</span></td><td class="small">${esc(a.unit)}</td>
-    <td><input class="inp" type="number" step="any" style="width:90px" data-lo="${esc(a.code)}" value="${cur[a.code]?.low ?? ''}" aria-label="${esc(a.code)} low"></td>
-    <td><input class="inp" type="number" step="any" style="width:90px" data-hi="${esc(a.code)}" value="${cur[a.code]?.high ?? ''}" aria-label="${esc(a.code)} high"></td></tr>`;
+    <td><input class="inp" type="number" step="any" style="width:90px" data-lo="${esc(a.code)}" value="${cur[a.code]?.low ?? ''}" placeholder="${rangeSex ? esc(both[a.code]?.low ?? '') : ''}" aria-label="${esc(a.code)} low"></td>
+    <td><input class="inp" type="number" step="any" style="width:90px" data-hi="${esc(a.code)}" value="${cur[a.code]?.high ?? ''}" placeholder="${rangeSex ? esc(both[a.code]?.high ?? '') : ''}" aria-label="${esc(a.code)} high"></td></tr>`;
   box.innerHTML = `
-    <p class="muted">The lab's own reference ranges, by species. A result is flagged against these when they are set, and against the range the analyzer printed when they are not. Importing the Zaphod export fills them from Zaphod's range tables.</p>
-    <div class="row"><label for="rsp">Species</label> <select id="rsp" style="width:auto">${options(r.species, rangeSpecies)}</select><span class="spacer"></span><button class="btn" type="button" id="rsave">Save ranges</button></div>
+    <p class="muted">The lab's own reference ranges, by species and sex. A result is flagged against the range for the animal's sex if there is one, else the range for both sexes, else the range the analyzer printed. Importing the Zaphod export fills the ranges for both sexes from Zaphod's range tables.</p>
+    <div class="row"><label for="rsp">Species</label> <select id="rsp" style="width:auto">${options(r.species, rangeSpecies)}</select>
+      <label for="rsx">Sex</label> <select id="rsx" style="width:auto">${options([['', 'Both sexes'], ['F', 'Females'], ['M', 'Males']], rangeSex)}</select>
+      ${rangeSex ? '<span class="small muted">Leave an analyte blank to use the range for both sexes (shown in gray).</span>' : ''}<span class="spacer"></span><button class="btn" type="button" id="rsave">Save ranges</button></div>
     <div class="split section">
       <div><h2>Hematology</h2><table class="t"><thead><tr><th>Analyte</th><th>Unit</th><th>Low</th><th>High</th></tr></thead><tbody>${meta.bloodwork.hematology.map(row).join('')}</tbody></table></div>
       <div><h2>Chemistry</h2><table class="t"><thead><tr><th>Analyte</th><th>Unit</th><th>Low</th><th>High</th></tr></thead><tbody>${meta.bloodwork.chemistry.map(row).join('')}</tbody></table></div>
     </div>`;
   $('#rsp').addEventListener('change', () => { rangeSpecies = $('#rsp').value; rangesTab(box, meta); });
+  $('#rsx').addEventListener('change', () => { rangeSex = $('#rsx').value; rangesTab(box, meta); });
   $('#rsave').addEventListener('click', (e) => act(e.currentTarget, async () => {
     const ranges = {};
     $$('[data-lo]', box).forEach((i) => { const hi = $(`[data-hi="${CSS.escape(i.dataset.lo)}"]`, box); if (i.value !== '' || hi.value !== '') ranges[i.dataset.lo] = { low: i.value, high: hi.value }; });
-    await api('PUT', '/api/bloodwork/ranges', { species: rangeSpecies, ranges });
+    await api('PUT', '/api/bloodwork/ranges', { species: rangeSpecies, sex: rangeSex, ranges });
   }, 'Ranges saved'));
 }
 

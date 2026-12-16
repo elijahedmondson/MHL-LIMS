@@ -41,7 +41,7 @@ export async function renderSettings(app) {
           <div class="field"><label for="role">Your role</label><select id="role" class="inp">${Object.entries(meta.roles || {}).map(([k, v]) => `<option value="${k}" ${(meta.settings.role || 'STAFF') === k ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
           <button class="btn" type="submit">Save</button>
         </form>
-        <p class="small muted" style="max-width:420px">Once an animal's necropsy has started, only the lab manager or a pathologist may change its details. The pilot has no sign-on, so it takes your word for your role; the LIMS will take it from your account.</p>
+        <p class="small muted" style="max-width:420px">Some steps need a role: changing an animal after its necropsy has started (lab manager or pathologist), signing out or amending cytology (pathologist), approving a new multiplex (IHC staff or lab manager), and staff productivity (lab manager). The pilot has no sign-on, so it takes your word for your role; the LIMS will take it from your account.</p>
 
         <h2 class="section">Pricing in the pilot</h2>
         <p>The pilot charges everything at the ${esc(meta.priceList.name)} prices from the billing worksheet (${meta.priceList.codes} codes) for any date on or after:</p>

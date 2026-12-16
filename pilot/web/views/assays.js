@@ -172,6 +172,7 @@ export async function renderAssay(app, id) {
         <dl class="dl wide">
           ${meta.ihc.fields.map(([k, label]) => `<dt>${esc(label)}</dt><dd>${esc(a[k]) || '<span class="muted">Not recorded</span>'}</dd>`).join('')}
           ${abRows}
+          <dt>Antibody diluent</dt><dd>${a.diluent ? esc(a.diluent) : '<span class="muted">Not recorded</span>'}</dd>
           ${detection('Platform', a.platform, a.platformSet, a.auto.platform)}
           ${detection('Chromogen', a.chromogen, a.chromogenSet, a.auto.chromogen)}
           <dt>Read as</dt><dd>${a.speciesTags.map((t) => `<span class="badge info">${esc(t)}</span>`).join(' ') || '<span class="muted">no species</span>'} ${a.fixTags.map((t) => `<span class="badge">${esc(t)}</span>`).join(' ')}</dd>
@@ -183,6 +184,9 @@ export async function renderAssay(app, id) {
           <dt>Public</dt><dd>${a.visibility === 'Internal' ? 'Not public: MHL staff only' : 'Public: may be offered to investigators'}</dd>
           <dt>Preferred</dt><dd>${a.preferred ? 'Yes: offered first among protocols for this target' : 'No'}</dd>
           <dt>Result</dt><dd>${esc(a.resultLabel)}</dd>
+          ${a.multiplexFormat ? `<dt>Ordering</dt><dd>${a.approvedForOrder ? `Approved by ${esc(a.approvedForOrder.by)}, ${fmtDateTime(a.approvedForOrder.at)}${a.approvedForOrder.note ? `: ${esc(a.approvedForOrder.note)}` : ''}` : '<span class="badge warn">Not approved yet</span> <span class="small muted">A new multiplex is ordered once the IHC lead approves it.</span>'}
+            ${a.firstOrder ? `<br><span class="small muted">First ordered on ${esc(a.firstOrder.ihc)}, with optimization (HP009002 x 8)</span>` : '<br><span class="small muted">Its first order is estimated with optimization (HP009002 x 8).</span>'}
+            <div class="row" style="margin-top:6px">${a.approvedForOrder ? '<button class="btn small quiet" type="button" id="mxunapprove">Withdraw approval</button>' : '<input id="mxnote" class="inp" maxlength="200" style="width:16em" placeholder="Note (optional)"><button class="btn small" type="button" id="mxapprove">Approve for ordering</button>'}</div></dd>` : ''}
         </dl>
         <div class="actions">
           <a class="btn quiet" href="#/molecular/assay/${a.id}/edit">Edit</a>
@@ -204,6 +208,8 @@ export async function renderAssay(app, id) {
   const reload = () => renderAssay(app, id);
   wireAssayOutside($('#outside'), a, async () => { const y = window.scrollY; await reload(); window.scrollTo(0, y); });
   $('#check')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/ihc/assays/${a.id}/check`, {}); await getMeta(true); await reload(); }, 'Marked as checked'));
+  $('#mxapprove')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/ihc/assays/${a.id}/approve-multiplex`, { note: $('#mxnote').value }); await renderAssay(app, id); }, 'Approved for ordering'));
+  $('#mxunapprove')?.addEventListener('click', (e) => act(e.currentTarget, async () => { await api('POST', `/api/ihc/assays/${a.id}/approve-multiplex`, { approve: false }); await renderAssay(app, id); }, 'Approval withdrawn'));
   $('#retire')?.addEventListener('click', (e) => {
     const reason = prompt(`Retire ${a.name} (#${a.id})? It stays in the catalog but can no longer be requested. Reason:`, '');
     if (!reason) return;
@@ -263,6 +269,7 @@ export async function renderAssayEdit(app, id, params = new URLSearchParams()) {
       <h2 class="full">Antibody</h2>
       ${text('name', 'Antibody (target)', { required: true, hint: 'The target as investigators search for it, e.g. CD8, Ki-67, F4/80.' })}
       ${text('clone', 'Antibody clone', { max: 60, placeholder: 'e.g. SP7, D8A8Y', hint: 'Type N/A for a polyclonal antibody or a kit.' })}
+      ${text('diluent', 'Antibody diluent', { max: 120, placeholder: 'e.g. Bond Primary Antibody Diluent (AR9352)', hint: 'What the antibody is diluted in; printed on the bench worksheet.' })}
       ${select('host', 'Antibody host', hostOpts, a?.host || probe?.host || '')}
       ${select('clonality', 'Clonality', [['', 'Not recorded'], ...choices.clonalities.map((x) => [x, x === 'Not applicable' ? 'Not applicable (kit or reagent)' : x])], a?.clonality || probe?.clonality || '')}
       ${text('manufacturer', 'Manufacturer')}
@@ -329,7 +336,7 @@ export async function renderAssayEdit(app, id, params = new URLSearchParams()) {
 
   $('#edit').addEventListener('submit', (e) => {
     e.preventDefault();
-    const body = Object.fromEntries([...meta.ihc.fields.map(([k]) => [k, $(`#f-${k}`).value]), ...['clone', 'host', 'clonality', 'platformSet', 'chromogenSet', 'visibility', 'result'].map((k) => [k, $(`#f-${k}`).value]),
+    const body = Object.fromEntries([...meta.ihc.fields.map(([k]) => [k, $(`#f-${k}`).value]), ...['clone', 'diluent', 'host', 'clonality', 'platformSet', 'chromogenSet', 'visibility', 'result'].map((k) => [k, $(`#f-${k}`).value]),
       ['preferred', $('#f-preferred').value === 'true'], ['notes', $('#f-notes').value], ...($('#f-costPerUl') ? [['costPerUl', $('#f-costPerUl').value], ['storage', $('#f-storage').value], ['rack', $('#f-rack').value.trim()]] : [])]);
     act(e.submitter, async () => {
       const res = a ? await api('PATCH', `/api/ihc/assays/${a.id}`, body) : await api('POST', '/api/ihc/assays', body);

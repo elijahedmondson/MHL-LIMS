@@ -149,14 +149,16 @@ UPDATE ref.Fixative SET IsActive = 0 WHERE FixativeCode IN (N'ZNFORM', N'ETOH70'
 
 MERGE sec.Role AS t
 USING (VALUES
+    -- The lab's roles (open question 12, December 2026): staff, IHC staff, billing, pathologist, lab manager and
+    -- administrator; plus read-only access and access to restricted human material, which go with any of them.
+    (N'LAB_STAFF',      N'Staff',                N'Requests, labels, tracking, necropsy, histology and bloodwork'),
+    (N'IHC_STAFF',      N'IHC staff',            N'IHC and Xenium work, worksheets, the antibody catalog and stock'),
+    (N'BILLING_ADMIN',  N'Billing',              N'Review charges, approve price lists, release billing batches'),
+    (N'PATHOLOGIST',    N'Pathologist',          N'Diagnoses, pathology and cytology sign-out, amendments'),
+    (N'LAB_MANAGER',    N'Lab manager',          N'Animal details after necropsy, staff productivity, reference data and protocols'),
+    (N'SYSTEM_ADMIN',   N'Administrator',        N'Users and roles, settings, technical administration'),
     (N'READ_ONLY',      N'Read only',            N'Search and view records'),
-    (N'LAB_STAFF',      N'Lab staff',            N'Create requests, print labels, record tracking'),
-    (N'PROSECTOR',      N'Prosector',            N'Record necropsy findings and weights'),
-    (N'PATHOLOGIST',    N'Pathologist',          N'Enter diagnoses and sign out'),
-    (N'BILLING_ADMIN',  N'Billing administrator',N'Review charges, approve price lists, release billing batches'),
-    (N'LAB_ADMIN',      N'Lab administrator',    N'Maintain reference data, protocols and users'),
-    (N'HUMAN_TISSUE',   N'Human tissue access',  N'See restricted human donor, PDX and organoid records'),
-    (N'SYSTEM_ADMIN',   N'System administrator', N'Technical administration')
+    (N'HUMAN_TISSUE',   N'Human tissue access',  N'See restricted human donor, PDX and organoid records')
 ) AS s (RoleCode, Name, Description)
 ON t.RoleCode = s.RoleCode
 WHEN MATCHED THEN UPDATE SET Name = s.Name, Description = s.Description

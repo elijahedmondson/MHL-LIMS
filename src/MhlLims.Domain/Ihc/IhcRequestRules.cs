@@ -131,8 +131,9 @@ public static class IhcRequestRules
                 foreach (var c in StainCodes(stain, assay)) Add(c.Section, c.Code, c.PerSlide);
                 if (assay is not null && IhcCatalogRules.IsFluorescent(assay.Kind, assay.Chromogen)) fluorescent++; else bright++;
             }
-            if (draft.Scan20x) Add("IMAGE", "HP001006", bright);
+            // A slide scanned at 20x and at 40x is charged once, at 40x (the lab, December 2026).
             if (draft.Scan40x) Add("IMAGE", "HP001007", bright);
+            else if (draft.Scan20x) Add("IMAGE", "HP001006", bright);
             if (scanning) Add("IMAGE", "HP001009", fluorescent);
         }
         foreach (var (stain, assay) in stains)
@@ -148,9 +149,11 @@ public static class IhcRequestRules
             else if (assay is { Kind: AssayKind.If })
                 Assume($"{assay.Name}: non-Opal immunofluorescence has no code of its own, so it is estimated as HP006004 per slide.");
         }
+        if (draft.Scan20x && draft.Scan40x) Assume("Slides scanned at 20x and at 40x are charged once, at 40x (HP001007).");
         if (scanning && stains.Any(s => s.Assay is not null && IhcCatalogRules.IsFluorescent(s.Assay.Kind, s.Assay.Chromogen)))
             Assume("Fluorescent slides are scanned on the Akoya system (HP001009) instead of the Aperio.");
-        if (draft.Importance == IhcImportance.Stat) Assume("STAT: the CY2027 list has no STAT surcharge code, so none is estimated.");
+        // No STAT surcharge (the lab, December 2026): STAT moves the work up and brings its due date forward.
+        if (draft.Importance == IhcImportance.Stat) Assume("STAT: there is no STAT surcharge; STAT moves the work up and brings its due date forward.");
 
         var lines = units
             .Select(kv => new PlannedCharge(kv.Key.Section, kv.Key.Code, kv.Value))

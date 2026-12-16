@@ -43,6 +43,8 @@ export function multiplexBuilder(box, { meta, picked = [], fit = null, onCreated
         ${problems.length && comps.length ? `<p class="note">${problems.map(esc).join(' ')}</p>` : ''}
         ${warnings.length ? `<p class="note info">${warnings.map(esc).join(' ')}</p>` : ''}
         ${askReplace ? `<p class="small"><label><input type="checkbox" id="mx-replace" ${st.replace ? 'checked' : ''}> Replace these stains on the request with the multiplex</label></p>` : ''}
+        ${['IHC_STAFF', 'LAB_MANAGER'].includes(meta?.settings?.role) ? `<p class="small"><label><input type="checkbox" id="mx-approve" ${st.approve ? 'checked' : ''}> Approve it for ordering (IHC lead); its first order is charged as optimization (HP009002 x 8)</label></p>`
+          : '<p class="small muted">A new multiplex can be ordered once the IHC lead approves it on its catalog page; its first order is charged as optimization (HP009002 x 8).</p>'}
         <div class="actions"><button class="btn" type="button" id="mx-make" ${problems.length ? 'disabled' : ''}>Create the multiplex${askReplace ? ' and use it' : ''}</button>${onCancel ? '<button class="btn quiet" type="button" id="mx-cancel">Cancel</button>' : ''}</div>
       </div>`;
     $$('[data-dye]', box).forEach((sel) => sel.addEventListener('change', () => { st.fluors[Number(sel.dataset.dye)] = sel.value; draw(); }));
@@ -51,11 +53,12 @@ export function multiplexBuilder(box, { meta, picked = [], fit = null, onCreated
     $('#mx-format').addEventListener('change', (e) => { st.format = e.target.value; draw(); });
     $('#mx-name').addEventListener('input', (e) => { st.name = e.target.value; });
     $('#mx-replace')?.addEventListener('change', (e) => { st.replace = e.target.checked; });
+    $('#mx-approve')?.addEventListener('change', (e) => { st.approve = e.target.checked; });
     let t = null;
     $('#mx-find').addEventListener('input', (e) => { st.q = e.target.value.trim(); clearTimeout(t); t = setTimeout(search, 150); });
     $('#mx-cancel')?.addEventListener('click', onCancel);
     $('#mx-make').addEventListener('click', (e) => act(e.currentTarget, async () => {
-      const body = { components: comps.map((c) => c.id), format, name: st.name.trim(), fluors: fl ? comps.map((_, i) => dyeOf(i)) : [] };
+      const body = { components: comps.map((c) => c.id), format, name: st.name.trim(), fluors: fl ? comps.map((_, i) => dyeOf(i)) : [], approve: !!st.approve };
       const res = await api('POST', '/api/ihc/assays/multiplex', body);
       await onCreated(res.assay, { replace: !askReplace || st.replace, existing: res.existing, componentIds: body.components });
       return res;

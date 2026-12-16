@@ -317,6 +317,8 @@ test('cytology: differential with percentages and M:E ratio, sign-out lock and a
   assert.match(fails('POST', `/api/bloodwork/cytology/${id}/sign`), /interpretation/);
   call('PUT', `/api/bloodwork/cytology/${id}`, { counts: { 'Segmented neutrophils': 22, Lymphocytes: 74, Monocytes: 4 }, rbc: { Polychromasia: '1+', Bogus: '4+' }, nrbc: 2,
     platelets: 'Adequate', interpretation: 'No significant abnormalities.' });
+  assert.match(fails('POST', `/api/bloodwork/cytology/${id}/sign`), /signed out by a pathologist/);
+  call('PUT', '/api/settings', { role: 'PATHOLOGIST' });   // a pathologist signs out cytology (question 32)
   const signed = call('POST', `/api/bloodwork/cytology/${id}/sign`);
   assert.equal(signed.cytology.status, 'SIGNED'); assert.deepEqual(signed.cytology.rbc, { Polychromasia: '1+' }); assert.equal(signed.summary.total, 100);
   assert.match(fails('PUT', `/api/bloodwork/cytology/${id}`, { interpretation: 'x' }), /signed/);

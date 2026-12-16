@@ -192,7 +192,7 @@ export async function renderOutside(app) {
 
     <h2 class="section">How much of the catalog is linked</h2>
     <p>${c.single} of the ${c.active} active protocols use a single antibody. Of those, <strong>${c.withTarget}</strong> (${pct(c.withTarget)}%) have a target gene${c.targetNA ? ` and ${c.targetNA} are marked N/A (tags and reagents)` : ''}, and <strong>${c.withRrid}</strong> (${pct(c.withRrid)}%) have an RRID${c.rridNA ? ` (${c.rridNA} marked N/A)` : ''}. ${c.withRefs} protocols have saved pages. Imported data takes ${s.storedKb} KB.</p>
-    ${c.registryFills || c.registryDiffers ? `<p class="small">Of the protocols that have an RRID, the registry can fill in a clone or host on <strong>${c.registryFills}</strong>${c.registryDiffers ? ` and disagrees with this catalog on <strong>${c.registryDiffers}</strong>` : ''}. Each one is on its assay page under Outside sources.</p>` : ''}
+    ${c.registryFills || c.registryDiffers ? `<p class="small">Of the protocols that have an RRID, the registry can fill in a clone or host on <strong>${c.registryFills}</strong>${c.registryDiffers ? ` and disagrees with this catalog on <strong>${c.registryDiffers}</strong>` : ''}. Each one is on its assay page under Outside sources.${c.registryFills ? ' <button class="btn small" type="button" id="regfill">Fill in all the blanks from the registry</button> <span class="muted">(only blank clones, hosts and clonalities; nothing already recorded is changed)</span>' : ''}</p>` : ''}
 
     <div class="split even section">
       <div class="panel">
@@ -244,6 +244,8 @@ export async function renderOutside(app) {
     ${rows.length > shown.length ? `<p class="small muted">Showing ${shown.length} of ${rows.length}. <button class="link" type="button" id="all">Show all</button></p>` : ''}`
     : '<p class="empty">No suggestions waiting. Import the HPA or registry files above for more.</p>'}`;
   pageTop(app);
+  $('#regfill')?.addEventListener('click', (e) => act(e.currentTarget, async () => { const res = await api('POST', '/api/ihc/outside/accept-registry', {}); await renderOutside(app); return res; },
+    (res) => `${res.fields} values filled in on ${res.assays} protocols`));
 
   const redraw = () => renderOutside(app);
   $$('[data-show]', app).forEach((b) => b.addEventListener('click', () => { view.show = b.dataset.show; view.limit = 100; redraw(); }));

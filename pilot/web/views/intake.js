@@ -115,6 +115,7 @@ async function computeIhcLines() {
   if (!ihcChosen(wiz.ihc)) { wiz.ihcLines = []; return null; }
   const res = await api('POST', '/api/requests/ihc-estimate', { n: wiz.n, species: wiz.species, fixative: wiz.fixative, priority: wiz.priority, ihc: ihcPayload(wiz.ihc) });
   wiz.ihcLines = res.estimate.lines.filter((l) => l.amount != null).map((l) => ({ section: l.section, code: l.code, units: l.units }));
+  if (res.problems?.length) toast(res.problems.join(' '), 'warn');   // e.g. a multiplex not yet approved for ordering
   return res;
 }
 
@@ -973,6 +974,7 @@ async function stepReview(app, box, meta) {
       animals: wiz.animals || null, animalFile: wiz.animals ? wiz.animalFile : '' });
     const nasId = wiz.nas.id;
     wiz = null;
+    if (res.warning) toast(res.warning, 'warn');
     location.hash = `#/new/created/${res.id}?nas=${nasId}`;
     return res;
   }, (res) => `Request ${res.number} created`));

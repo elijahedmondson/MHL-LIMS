@@ -369,10 +369,16 @@ export function flagFor(value, range) {
   return '';
 }
 
-// The range to judge a value by: the lab's own range for the species if it has one, else the range on the printout.
-export function rangeFor(code, species, ranges, printed) {
+// The range to judge a value by: the lab's own range for the species and the animal's sex if it has one (open question
+// 31: ranges by species and sex; strain and age later), else for the species, else the range on the printout. Ranges
+// for one sex are kept under "SPECIES|F" and "SPECIES|M".
+export const rangeKey = (species, sex = '') => (sex === 'F' || sex === 'M' ? `${species}|${sex}` : species);
+const usable = (r) => r && (Number.isFinite(r.low) || Number.isFinite(r.high));
+export function rangeFor(code, species, ranges, printed, sex = '') {
+  const bySex = sex === 'F' || sex === 'M' ? ranges?.[rangeKey(species, sex)]?.[code] : null;
+  if (usable(bySex)) return { ...bySex, source: 'lab', sex };
   const lab = ranges?.[species]?.[code];
-  if (lab && (Number.isFinite(lab.low) || Number.isFinite(lab.high))) return { ...lab, source: 'lab' };
+  if (usable(lab)) return { ...lab, source: 'lab' };
   return printed ? { ...printed, source: 'instrument' } : null;
 }
 

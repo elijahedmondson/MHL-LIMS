@@ -64,7 +64,8 @@ function pathologySection(r) {
       ${p.status === 'SIGNED' ? `Electronically signed by <strong>${esc(p.signedBy)}</strong> on ${fmtDateTime(p.signedAt)}.` : `Draft by ${esc(p.pathologist)}. Not signed out.`}
       ${p.amendments.length ? `<div><strong>Amended report, version ${p.version}.</strong> ${p.amendments.map((a) => `Version ${a.version}, ${fmtDateTime(a.at)} by ${esc(a.by)}: ${esc(a.reason)}`).join('. ')}.</div>` : ''}
       ${p.previous.length ? `<div class="small muted">Earlier signed versions: ${p.previous.map((v) => `v${v.version} by ${esc(v.signedBy)} on ${fmtDate(v.signedAt.slice(0, 10))}`).join('; ')}.</div>` : ''}
-    </div>`;
+    </div>
+    ${antibodiesHtml(p.antibodies, { intro: 'From the animal\'s completed IHC work, as of printing (not part of the signed report).' })}`;
 }
 
 export function reportHtml(r, kind) {
@@ -148,5 +149,14 @@ export function casesTable(sum) {
     ${sum.cases.map((c) => `<tr><td class="code">${esc(c.phl)}</td><td>${esc(c.label)}</td>${groups ? `<td>${esc(c.group)}${c.sex ? ` (${esc(c.sex)})` : ''}</td>` : ''}<td>${esc(c.pathologist || '')}</td>
       <td><span class="badge ${c.status === 'SIGNED' ? 'complete' : c.status === 'DRAFT' ? 'warn' : c.status === 'WAITING' ? 'muted' : ''}">${{ SIGNED: 'Signed out', DRAFT: 'Draft', WAITING: 'Waiting for necropsy', NOT_STARTED: 'Not started' }[c.status]}${c.version > 1 ? ` v${c.version}` : ''}</span>${c.signedAt ? `<br><span class="small muted">${fmtDate(c.signedAt.slice(0, 10))}</span>` : ''}</td>
       <td class="mid"><div class="rowbtns">${c.status === 'WAITING' ? '' : `<a class="btn small quiet" href="#/pathology/${c.id}">${c.status === 'SIGNED' ? 'Case' : c.status === 'DRAFT' ? 'Continue' : 'Start'}</a>`}${c.status === 'SIGNED' ? `<a class="btn small quiet" href="#/report/${c.id}/pathology">Report</a>` : ''}</div></td></tr>`).join('')}
+  </tbody></table>`;
+}
+
+// The antibodies used (open question 60): what a methods section needs, with the RRID where the catalog has one.
+export function antibodiesHtml(list, { intro = '' } = {}) {
+  if (!list?.length) return '';
+  return `<h2 class="rep-h">Antibodies used</h2>${intro ? `<p class="small muted">${esc(intro)}</p>` : ''}<table class="t rep-t"><thead><tr><th>Antibody</th><th>Clone</th><th>Source</th><th>RRID</th><th>Dilution</th></tr></thead><tbody>
+    ${list.map((a) => `<tr><td>${esc(a.name)}${a.target && a.target !== 'N/A' ? ` <span class="small muted">(${esc(a.target)})</span>` : ''}</td><td>${esc(a.clone || '')}${a.host ? `<br><span class="small muted">${esc(a.host)}</span>` : ''}</td>
+      <td>${esc(a.manufacturer)}${a.catalog ? ` ${esc(a.catalog)}` : ''}</td><td>${a.rrid === 'N/A' ? 'N/A' : a.rrid ? `RRID:${esc(a.rrid)}` : a.supplied ? '<span class="muted">supplied by the investigator</span>' : '<span class="muted">not recorded</span>'}</td><td class="small">${esc(a.dilution)}</td></tr>`).join('')}
   </tbody></table>`;
 }

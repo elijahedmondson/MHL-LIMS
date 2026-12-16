@@ -157,7 +157,7 @@ test('antibodies at cost: HP009003 in the estimate (150 µL a slide at the catal
   const factor = Number(cd8.dilution.match(/1:(\d+)/)[1]);
   const est = t.call('POST', '/api/requests/ihc-estimate', { n: 10, species: 'MOUSE', fixative: '10%NBF', ihc: ihcBody([{ assayId: cd8.id }]) }).estimate;
   const line = est.lines.find((l) => l.code === 'HP009003');
-  const ul = Math.round(150 / factor * 10 * 100) / 100;
+  const ul = Math.round(150 / factor * (10 + 1) * 1.1 * 100) / 100;   // 10 blocks and a control slide, with 10% dead volume (question 73)
   assert.equal(line.units, Math.round(ul * 4.15 * 100) / 100);
   assert.equal(line.amount, line.units, 'HP009003 is $1.00 a unit, so the units are the dollars');
   assert.match(line.note, new RegExp(`CD8 ${ul} µL × \\$4\\.15/µL`));
@@ -175,7 +175,7 @@ test('the bench records the µL used and adds one HP009003 charge per antibody; 
   const d = t.call('GET', `/api/ihc/requests/${v.id}`);
   assert.equal(d.reagents.uses.length, 6, 'the 6-plex panel has six antibodies');
   const ki = d.reagents.uses.find((u) => u.name === 'Ki67');
-  assert.deepEqual([ki.ulPerSlide, ki.slides, ki.ul, ki.costPerUl, ki.location], [0.75, 3, 2.25, 2.378, '-20°C, MHL K → O']);
+  assert.deepEqual([ki.ulPerSlide, ki.slides, ki.controlSlides, ki.ul, ki.costPerUl, ki.location], [0.75, 3, 1, 3.3, 2.378, '-20°C, MHL K → O'], '3 slides and a control, with 10% dead volume');
   const ws = t.call('GET', `/api/requests/${v.requestId}/ihc`);
   assert.equal(ws.stains[0].antibodies.find((u) => u.name === 'CD8').location, '4°C, MHL Rabbit 1/2');
   const before = t.state.charges.length;
@@ -243,9 +243,15 @@ test('a multiplex is built from single assays, priced by its kind and plex, and 
   assert.match(a.dilution, /^1st: .* \| 2nd: .* \| 3rd: /);
   assert.ok(t.state.assays.find((x) => x.id === ki.id).partOf.includes(a.id));
   assert.deepEqual(mk([cd8.id, ki.id, cd3.id], { format: 'opal', fluors: ['Opal 570', 'Opal 520', 'Opal 690'] }), { id: a.id, existing: true, assay: mk([cd8.id, ki.id, cd3.id], { format: 'opal', fluors: ['Opal 570', 'Opal 520', 'Opal 690'] }).assay });
+  // Ordered once the IHC lead approves it (question 76); its first order carries the optimization run.
+  assert.throws(() => order(t, [{ assayId: a.id }], { n: 2 }), /ordered once the IHC lead has approved it/);
+  t.call('PUT', '/api/settings', { role: 'IHC_STAFF' });
+  t.call('POST', `/api/ihc/assays/${a.id}/approve-multiplex`, {});
   // Priced as an Opal 3-plex, with each antibody at cost.
   const { r, est } = order(t, [{ assayId: a.id }], { n: 2 });
   assert.equal(units(r.estimateLines, 'HP006011'), 2);
+  assert.equal(units(r.estimateLines, 'HP009002'), 8, 'the first order: optimization');
+  assert.equal(t.state.assays.find((x) => x.id === a.id).firstOrder.ihc, t.state.ihcRequests.find((w) => w.requestId === r.id).number);
   assert.ok(est.lines.find((l) => l.code === 'HP009003').note.includes('Ki67'));
   // A chromogenic duplex is two IHC slides' worth; RNAscope probes go per 3 on a slide; co-detection adds the antibodies.
   const duplex = made([cd8.id, kiDab.id]);

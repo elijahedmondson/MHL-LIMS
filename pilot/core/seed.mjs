@@ -171,7 +171,9 @@ export function seedState({ priceList, ihcCatalog = null, today }) {
         Rubriblasts: 2, Prorubricytes: 5, Rubricytes: 41, Metarubricytes: 48, Lymphocytes: 28, 'Plasma cells': 2, Monocytes: 3, Macrophages: 2, Megakaryocytes: 5 },
       description: 'Highly cellular smear with orderly, complete maturation of myeloid and erythroid series. Megakaryocytes are adequate in number and mature. No atypical cells.',
       interpretation: 'Myeloid hyperplasia, mild, with orderly maturation; consistent with a response to the pulmonary neoplasms. No evidence of hematopoietic neoplasia.' });
+    state.settings.role = 'PATHOLOGIST';   // a pathologist signs out cytology
     call('POST', `/api/bloodwork/cytology/${bm}/sign`, {});
+    delete state.settings.role;
   }
 
   on(-33, 'JM'); moveAll(ids.nak, 'QC-PA');   // from Stain: the H&E slides (HP005003)

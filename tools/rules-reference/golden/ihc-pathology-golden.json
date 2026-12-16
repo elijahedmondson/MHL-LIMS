@@ -22611,11 +22611,6 @@
     },
     {
      "section": "IMAGE",
-     "code": "HP001006",
-     "units": 16
-    },
-    {
-     "section": "IMAGE",
      "code": "HP001007",
      "units": 16
     },
@@ -22627,8 +22622,9 @@
    ],
    "assumptions": [
     "Unstained slides cannot be cut from submitted slides, so they are not estimated.",
+    "Slides scanned at 20x and at 40x are charged once, at 40x (HP001007).",
     "Fluorescent slides are scanned on the Akoya system (HP001009) instead of the Aperio.",
-    "STAT: the CY2027 list has no STAT surcharge code, so none is estimated."
+    "STAT: there is no STAT surcharge; STAT moves the work up and brings its due date forward."
    ],
    "blocks": 4,
    "areas": [
@@ -25573,7 +25569,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1573s20",
+        "id": "d1574s20",
         "term": "Nephropathy, chronic progressive",
         "neoplasm": false,
         "modifier": "",
@@ -25592,7 +25588,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1573s30",
+        "id": "d1574s30",
         "term": "Ulcer",
         "neoplasm": false,
         "modifier": "",
@@ -25604,7 +25600,7 @@
         "correlates": []
        },
        {
-        "id": "d1573s31",
+        "id": "d1574s31",
         "term": "Inflammation, chronic",
         "neoplasm": false,
         "modifier": "dermal",
@@ -25639,7 +25635,7 @@
       "result": "LESIONS",
       "diagnoses": [
        {
-        "id": "d1575s10",
+        "id": "d1576s10",
         "term": "Adenoma, hepatocellular",
         "neoplasm": true,
         "modifier": "",
@@ -25651,7 +25647,7 @@
         "correlates": []
        },
        {
-        "id": "d1575s11",
+        "id": "d1576s11",
         "term": "Vacuolation, hepatocellular",
         "neoplasm": false,
         "modifier": "",
@@ -27493,7 +27489,7 @@
    "name": "Submitted slides, one group",
    "cases": [
     {
-     "subjectId": 1573,
+     "subjectId": 1574,
      "phl": "27000319",
      "label": "1",
      "groupKey": "All",
@@ -27512,7 +27508,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1573s20",
+          "id": "d1574s20",
           "term": "Nephropathy, chronic progressive",
           "neoplasm": false,
           "modifier": "",
@@ -27531,7 +27527,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1573s30",
+          "id": "d1574s30",
           "term": "Ulcer",
           "neoplasm": false,
           "modifier": "",
@@ -27543,7 +27539,7 @@
           "correlates": []
          },
          {
-          "id": "d1573s31",
+          "id": "d1574s31",
           "term": "Inflammation, chronic",
           "neoplasm": false,
           "modifier": "dermal",
@@ -27565,7 +27561,7 @@
      }
     },
     {
-     "subjectId": 1575,
+     "subjectId": 1576,
      "phl": "27000320",
      "label": "2",
      "groupKey": "All",
@@ -27578,7 +27574,7 @@
         "result": "LESIONS",
         "diagnoses": [
          {
-          "id": "d1575s10",
+          "id": "d1576s10",
           "term": "Adenoma, hepatocellular",
           "neoplasm": true,
           "modifier": "",
@@ -27590,7 +27586,7 @@
           "correlates": []
          },
          {
-          "id": "d1575s11",
+          "id": "d1576s11",
           "term": "Vacuolation, hepatocellular",
           "neoplasm": false,
           "modifier": "",
@@ -27713,14 +27709,14 @@
    },
    "animals": [
     {
-     "id": 1573,
+     "id": 1574,
      "phl": "27000319",
      "label": "1",
      "group": "All",
      "sex": ""
     },
     {
-     "id": 1575,
+     "id": 1576,
      "phl": "27000320",
      "label": "2",
      "group": "All",
@@ -27731,20 +27727,20 @@
     {
      "organ": "Liver",
      "status": {
-      "1573": "-",
-      "1575": "+"
+      "1574": "-",
+      "1576": "+"
      },
      "diagnoses": [
       {
        "term": "Adenoma, hepatocellular",
        "cells": {
-        "1575": "B"
+        "1576": "B"
        }
       },
       {
        "term": "Vacuolation, hepatocellular",
        "cells": {
-        "1575": "2"
+        "1576": "2"
        }
       }
      ]
@@ -27752,14 +27748,14 @@
     {
      "organ": "Kidneys",
      "status": {
-      "1573": "+",
-      "1575": "-"
+      "1574": "+",
+      "1576": "-"
      },
      "diagnoses": [
       {
        "term": "Nephropathy, chronic progressive",
        "cells": {
-        "1573": "1"
+        "1574": "1"
        }
       }
      ]
@@ -27767,20 +27763,20 @@
     {
      "organ": "Skin",
      "status": {
-      "1573": "+",
-      "1575": "-"
+      "1574": "+",
+      "1576": "-"
      },
      "diagnoses": [
       {
        "term": "Ulcer",
        "cells": {
-        "1573": "3"
+        "1574": "3"
        }
       },
       {
        "term": "Inflammation, chronic",
        "cells": {
-        "1573": "3"
+        "1574": "3"
        }
       }
      ]

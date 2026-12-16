@@ -337,6 +337,27 @@ export function upgradeToV5(state) {
   return true;
 }
 
+// Run on every load (not a version upgrade): fills in what the lab's December 2026 answers added, for data saved before
+// them. Returns true if anything changed.
+export function fillInAnswers(state) {
+  let changed = false;
+  // Cytology signed before cytology review was charged counts as charged, so it is not charged later.
+  for (const c of state.bloodwork?.cytology || []) if (c.countedSlides == null && (c.status === 'SIGNED' || c.versions?.length)) { c.countedSlides = c.slides || 1; changed = true; }
+  // Multiplexes built and ordered before ordering needed the IHC lead's approval count as approved, and as first ordered
+  // on their earliest order, so they are neither blocked nor charged the optimization again.
+  for (const a of state.assays || []) {
+    if (!a.multiplexFormat || a.approvedForOrder) continue;
+    const orders = (state.ihcRequests || []).filter((w) => (w.stains || []).some((st) => st.assayId === a.id)).sort((x, y) => x.id - y.id);
+    if (!orders.length) continue;
+    a.approvedForOrder = { by: 'UPGRADE', at: orders[0].submittedAt || '', note: 'ordered before new multiplexes needed approval' };
+    a.firstOrder ||= { ihc: orders[0].number, at: orders[0].submittedAt || '' };
+    changed = true;
+  }
+  // NAS requests already missing from the export before the date was kept: missing since they were last seen.
+  for (const n of state.nas || []) if (n.inOpenWork === false && !n.missingSince && n.syncedOn) { n.missingSince = n.syncedOn; changed = true; }
+  return changed;
+}
+
 // Data saved before version 4: add the terminology library, Zaphod-style protocols (studies and necropsies keep the
 // protocol they had, now split into a necropsy protocol and a trim protocol with the same number) and bloodwork.
 export function upgradeToV4(state) {
@@ -345,8 +366,6 @@ export function upgradeToV4(state) {
   state.sendCt ??= null;
   state.protocols ||= PROT.starterProtocols();
   state.bloodwork ||= { runs: [], results: [], cytology: [], ranges: {} };
-  // Cytology signed before cytology review was charged (December 2026) counts as charged, so it is not charged later.
-  for (const c of state.bloodwork.cytology || []) if (c.countedSlides == null && (c.status === 'SIGNED' || c.versions?.length)) c.countedSlides = c.slides || 1;
   state.settings.instrumentFolders ||= { chemistry: '', hematology: '' };
   for (const st of state.studies) {
     if (st.necropsyProtocolId == null) st.necropsyProtocolId = st.protocolId ?? 1;
@@ -370,7 +389,7 @@ export function loadAssays(ihcCatalog) {
       kind: 'IHC', plex: 1, chromogen: 'DAB', platform: 'Manual', speciesTags: [], fixTags: [], status: 'Active', list: null, sourceLine: null,
       flags: [], repairs: {}, doubleStain: null, components: null, partOf: [], duplicateOf: null, notes: '', updatedAt: null,
       clone: '', host: '', clonality: '', platformSet: '', chromogenSet: '', visibility: 'Public', preferred: false, result: '',
-      target: '', uniprot: '', rrid: '', refs: [], stockSet: null, fluors: null, mix: null, ...a,
+      target: '', uniprot: '', rrid: '', refs: [], stockSet: null, fluors: null, mix: null, diluent: '', ...a,
     };
     if (!x.components) {
       const d = IHC.applyDetection(IHC.classify(x), x);
@@ -385,7 +404,8 @@ export function loadAssays(ihcCatalog) {
 }
 
 const fail = (message) => { throw new R.DomainError(message); };
-const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + 'T00:00:00Z'));
+// A real calendar date (2026-11-31 is refused, not rolled over to 1 December).
+const isDate = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s + 'T00:00:00Z')) && new Date(s + 'T00:00:00Z').toISOString().slice(0, 10) === s;
 const text = (v, max = 500) => (v == null ? '' : String(v).trim().slice(0, max));
 const num = (v) => (v === '' || v == null ? null : Number(v));
 const round2 = (x) => Math.round(x * 100) / 100;
@@ -439,6 +459,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   if (upgradeToV14(state, () => clock.now())) commit();
   if (upgradeToV15(state)) commit();
   if (upgradeToV16(state, () => clock.now())) commit();
+  if (fillInAnswers(state)) commit();
 
   function audit(action, entity, entityId, detail = '', who = null) {
     state.audit.push({ id: nextId(), at: clock.now(), by: who || by(), action, entity, entityId, detail });
@@ -510,8 +531,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   const assayById = (id) => state.assays.find((a) => a.id === Number(id)) || null;
   // A stain keeps the protocol as it was when it was requested, so later catalog edits do not change the bench worksheet.
   const assaySnapshot = (a) => ({ id: a.id, ...Object.fromEntries(IHC.ASSAY_FIELDS.map(([k]) => [k, a[k]])), kind: a.kind, plex: a.plex, chromogen: a.chromogen,
-    platform: a.platform, clone: a.clone || '', host: a.host || '', clonality: a.clonality || '', speciesTags: a.speciesTags, fixTags: a.fixTags, status: a.status,
-    components: a.components || null, mix: a.mix || null, fluors: a.fluors || null });
+    platform: a.platform, clone: a.clone || '', host: a.host || '', clonality: a.clonality || '', diluent: a.diluent || '', speciesTags: a.speciesTags, fixTags: a.fixTags, status: a.status,
+    components: a.components || null, mix: a.mix || null, fluors: a.fluors || null,
+    ...(a.multiplexFormat ? { multiplexFormat: a.multiplexFormat, result: a.result || '', approvedForOrder: a.approvedForOrder || null, firstOrder: a.firstOrder || null } : {}) });
   const getWeb = (id) => state.ihcRequests.find((w) => w.id === Number(id)) || (() => { throw new HttpError(404, 'IHC request not found.'); })();
 
   // ---------- tracking ----------
@@ -983,6 +1005,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       const next = NASX.budgetFrom(row, nas);
       Object.assign(nas, { nasStatus: next.nasStatus, nasEstimate: next.nasEstimate, billed: next.billed, pendingEstimate: next.pendingEstimate, nasInfo: NASX.infoOf(row),
         syncedOn: today, importId, inOpenWork: true });
+      delete nas.missingSince;
       if (next.authorized != null) nas.authorized = round2(next.authorized);
       if (row.billed != null) nas.billedOn = today;
     };
@@ -1015,7 +1038,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     }
     // Open NAS requests the export no longer lists: marked, so the NAS budgets page can show them (only those that were
     // in an earlier export; one made in the LIMS was never in NAS's open work).
-    for (const m of plan.missing) { const nas = state.nas.find((n) => n.id === m.nasId); if (nas.syncedOn) nas.inOpenWork = false; }
+    // Staff close them by hand (open question 97); the date each was first missing lets the NAS budgets page point out
+    // those missing for more than 30 days.
+    for (const m of plan.missing) { const nas = state.nas.find((n) => n.id === m.nasId); if (nas.syncedOn) { nas.inOpenWork = false; nas.missingSince ||= today; } }
     for (const id of closeIds) {
       const nas = state.nas.find((n) => n.id === id);
       const ended = [...plan.updates, ...plan.unchanged].find((u) => u.nasId === id && u.kind === 'ENDED');
@@ -1107,8 +1132,13 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const otherPi = follow && !samePerson(nas.requester, follow.root.pi) ? piName(follow.root.pi) : '';
     if (follow) audit('FOLLOW_ON_CREATED', 'request', follow.root.id, `${request.number}: ${phls.length} of its MHL numbers, ${REQUEST_TYPES[request.type].name}, NAS# ${nas.number}${otherPi ? ` (${piName(nas.requester)}'s, not ${otherPi}'s)` : ''}`);
     commit();
+    // The estimate came from the browser: a multiplex first ordered on another request while this one was being made
+    // has no optimization run here.
+    const notFirst = order ? order.stains.filter((st) => st.snapshot?.multiplexFormat && st.snapshot.firstOrder && st.snapshot.firstOrder.ihc !== order.number) : [];
+    const optWarning = notFirst.length && request.estimateLines.some((l) => l.code === 'HP009002' && l.units >= 8)
+      ? `${notFirst.map((st) => st.snapshot.name).join(', ')} was first ordered on ${notFirst[0].snapshot.firstOrder.ihc}, so this order has no optimization run; if the estimate's HP009002 x 8 was for it, take it off.` : '';
     return { id: request.id, number: request.number, phls, ihcNumber: order?.number || null, followOf: follow?.root.number || null,
-      warning: otherPi ? `NAS# ${nas.number} is ${piName(nas.requester)}'s, not ${otherPi}'s; ${request.number} is charged to it and lists ${piName(nas.requester)} as its investigator.` : '' };
+      warning: [otherPi ? `NAS# ${nas.number} is ${piName(nas.requester)}'s, not ${otherPi}'s; ${request.number} is charged to it and lists ${piName(nas.requester)} as its investigator.` : '', optWarning].filter(Boolean).join(' ') };
   }
 
   // The same investigator: the same last name, and the same first name when both have one (a middle initial ignored).
@@ -1289,7 +1319,10 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   const matOfId = (id) => { const x = state.subjects.find((y) => y.id === id); return x ? mat(x) : null; };
   // Once an animal's necropsy has started (a draft or approved necropsy), only the lab manager or a pathologist may
   // change its details (open question 58).
-  const ROLES = { STAFF: 'Staff', LAB_MANAGER: 'Lab manager', PATHOLOGIST: 'Pathologist' };
+  // The lab's roles (open question 12). The pilot checks four of them, on trust: a lab manager or a pathologist changes an
+  // animal after necropsy; a pathologist signs out and amends cytology; IHC staff or the lab manager approve a new
+  // multiplex; the lab manager sees staff productivity.
+  const ROLES = { STAFF: 'Staff', IHC_STAFF: 'IHC staff', BILLING: 'Billing', PATHOLOGIST: 'Pathologist', LAB_MANAGER: 'Lab manager', ADMIN: 'Administrator' };
   const mayEditAfterNecropsy = () => ['LAB_MANAGER', 'PATHOLOGIST'].includes(state.settings.role);
   const necropsyStarted = (s) => !!state.necropsies[mat(s)];
   // A signed-out pathology report states the animal's group and sex, so changing them needs an amendment first
@@ -2450,7 +2483,47 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   }
 
   // Everything a printed necropsy or pathology report for one animal needs.
-  function animalReport({ params }) {
+  // The antibodies used on these animals, for the reports investigators get (open question 60): each antibody on an IHC
+  // order of theirs that is done (and on which the animal was not left out), with the clone, maker, catalog number and
+  // dilution as ordered (the stain's snapshot) and the RRID the catalog has now, ready for a methods section. A multiplex
+  // lists its protocols (as they are in the catalog); an antibody the investigator supplied is listed without an RRID.
+  // RNAscope probes and kits (TUNEL, beta-gal) are not antibodies, so they are left out.
+  const NOT_ANTIBODY = new Set(['RNAscope', 'TUNEL', 'β-gal']);
+  function antibodiesUsed(subjects) {
+    const lines = subjects.flatMap((s) => animalRows(s));
+    const out = new Map();
+    const add = (key, row) => { if (!out.has(key)) out.set(key, row); };
+    const fromAssay = (p, live) => {
+      if (!p || NOT_ANTIBODY.has(p.kind)) return null;
+      const host = p.host && p.host !== 'Not applicable' ? p.host : '';
+      return { name: p.name, target: live?.target && live.target !== 'N/A' ? live.target : '', clone: p.clone && !/^n\/?a$/i.test(p.clone) ? p.clone : '', host,
+        manufacturer: p.manufacturer || '', catalog: p.catalog || '', rrid: live && OUT.hasRrid(live) ? live.rrid : live?.rrid === 'N/A' ? 'N/A' : '', dilution: p.dilution || '' };
+    };
+    for (const r of state.requests) {
+      if (!r.webRequestId || r.status === 'Cancelled') continue;
+      const mine = lines.filter((x) => x.requestId === r.id);
+      if (!mine.length) continue;
+      const w = state.ihcRequests.find((x) => x.id === r.webRequestId);
+      if (!w || w.status !== 'Accepted' || (w.workStatus || 'Not started') !== 'Done') continue;
+      const left = ihcLeftOutIds(r);
+      if (mine.every((x) => left.has(x.id))) continue;
+      for (const st of w.stains || []) {
+        if (st.newAntibody) {
+          const n = st.newAntibody;
+          add(`new:${n.name}|${n.catalog}`, { name: n.name, target: '', clone: n.clone || '', host: n.host || '', manufacturer: n.manufacturer || '', catalog: n.catalog || '', rrid: '', dilution: '', supplied: !!n.supplied });
+          continue;
+        }
+        const live = st.assayId ? assayById(st.assayId) : null;
+        const snap = st.snapshot || live;
+        if (Array.isArray(snap?.components) && snap.components.length) {
+          for (const id of snap.components) { const c = assayById(id); const row = fromAssay(c, c); if (row) add(`a:${id}`, row); }
+        } else { const row = fromAssay(snap, live); if (row) add(`a:${st.assayId}`, row); }
+      }
+    }
+    return [...out.values()].sort((x, y) => x.name.localeCompare(y.name));
+  }
+
+  function animalReport({ params }, opts = {}) {
     const subject = getSubject(params[0]);
     const request = requestOf(subject);
     const study = studyOf(request);
@@ -2481,6 +2554,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
         causeOfDeath: cod.kind === 'NA' ? 'Not applicable (scheduled euthanasia)' : cod.kind === 'UNDETERMINED' ? 'Undetermined' : cod.kind === 'DIAGNOSIS' && dxById.get(cod.dxId) ? `${dxById.get(cod.dxId).organ}: ${PATH.dxText(dxById.get(cod.dxId))}` : '',
         causeOfDeathComment: cod.comment, comment: c.comment, slides: PATH.slidesRead(c),
         stainScores: (c.stainScores || []).filter((x) => x.score).map((x) => ({ stain: x.stain, tissue: x.tissue, method: x.method, score: x.score, text: PATH.scoreText(x), comment: x.comment })),
+        antibodies: opts.noAntibodies ? [] : antibodiesUsed([subject]),
       };
     }
     return {
@@ -2605,7 +2679,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   }
   const reagentAssumption = (uses) => {
     const missing = uses.filter((u) => u.cost == null).map((u) => u.name);
-    return `Antibodies are charged at cost (${STOCK.REAGENT_CODE}): ${DEFAULT_PER_SLIDE_UL} µL per slide at the catalog dilution, times the cost per µL on the antibody price sheet.${missing.length ? ` Not included (no cost on file or no dilution): ${[...new Set(missing)].join(', ')}.` : ''}`;
+    return `Antibodies are charged at cost (${STOCK.REAGENT_CODE}): ${DEFAULT_PER_SLIDE_UL} µL per slide at the catalog dilution for each block and ${STOCK.CONTROL_SLIDES_PER_STAIN} control slide per stain, plus ${STOCK.DEAD_VOLUME_PCT}% dead volume, times the cost per µL on the antibody price sheet.${missing.length ? ` Not included (no cost on file or no dilution): ${[...new Set(missing)].join(', ')}.` : ''}`;
   };
 
   function stockSummary() {
@@ -2679,11 +2753,16 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     // The same combination with the same dyes is used again rather than added to the catalog twice.
     const same = state.assays.find((x) => x.status === 'Active' && Array.isArray(x.components) && x.multiplexFormat === format && x.components.length === ids.length
       && x.components.every((id, i) => id === ids[i]) && JSON.stringify(x.fluors || null) === JSON.stringify(built.fluors || null));
-    if (same) return { id: same.id, existing: true, assay: assaySummary(same) };
+    // The IHC lead can approve it for ordering as it is built (open question 76).
+    const approve = body.approve === true && ['IHC_STAFF', 'LAB_MANAGER'].includes(state.settings.role);
+    if (same) {
+      if (approve && !same.approvedForOrder) { same.approvedForOrder = { by: by(), at: clock.now(), note: 'approved as it was built again' }; audit('ASSAY_MULTIPLEX_APPROVED', 'assay', same.id, `${same.name}: approved for ordering`); commit(); }
+      return { id: same.id, existing: true, assay: assaySummary(same) };
+    }
     const a = {
       ...loadAssays({ assays: [{}] })[0], id: Math.max(0, ...state.assays.map((x) => x.id)) + 1, ...built, visibility: 'Internal', result: 'Optimizing', status: 'Active',
       notes: `Built in the LIMS from ${comps.map((c) => `#${c.id} ${c.name}`).join(', ')}. A new combination: the IHC team marks it Works once it is validated.`,
-      builtFrom: { by: by(), at: clock.now() }, updatedAt: clock.now(),
+      builtFrom: { by: by(), at: clock.now() }, updatedAt: clock.now(), ...(approve ? { approvedForOrder: { by: by(), at: clock.now(), note: 'approved as it was built' } } : {}),
     };
     for (const c of comps) c.partOf = [...new Set([...(c.partOf || []), a.id])];
     state.assays.push(a);
@@ -2705,7 +2784,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       fixative: a.fixative, species: a.species, speciesTags: a.speciesTags, fixTags: a.fixTags, control: a.control, manufacturer: a.manufacturer,
       catalog: a.catalog, status: a.status, flags: a.flags, list: a.list, isDouble: !!a.components, chromogen: a.chromogen, platform: a.platform,
       antibody: IHC.antibodyInfo(a), ...coding(a), ...(fit ? { fit: IHC.assayFit(a, fit) } : {}), stock: stockShort(a), mix: a.mix || null,
-      components: a.components || null, fluors: a.fluors || null, multiplexFormat: a.multiplexFormat || '',
+      components: a.components || null, fluors: a.fluors || null, multiplexFormat: a.multiplexFormat || '', approvedForOrder: a.multiplexFormat ? !!a.approvedForOrder : true,
     };
   }
   // Every column, for the Excel download of the catalog.
@@ -2713,7 +2792,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const ab = IHC.antibodyInfo(a);
     return {
       ...assaySummary(a), digestion: a.digestion, notes: a.notes, updatedAt: a.updatedAt, sourceLine: a.sourceLine,
-      clone: a.clone || '', host: a.host || '', clonality: a.clonality || '', cloneShown: ab.several ? 'Several antibodies' : ab.cloneNotApplicable ? 'N/A' : ab.clone,
+      clone: a.clone || '', diluent: a.diluent || '', host: a.host || '', clonality: a.clonality || '', cloneShown: ab.several ? 'Several antibodies' : ab.cloneNotApplicable ? 'N/A' : ab.clone,
       hostShown: ab.host, clonalityShown: ab.clonality, isotype: ab.isotype, platformSet: a.platformSet || '', chromogenSet: a.chromogenSet || '',
       target: a.target || '', uniprot: a.uniprot || '', rrid: a.rrid || '', refCount: (a.refs || []).length,
       ...(() => { const st = stockShort(a); return { costPerUl: st.costPerUl, storage: st.antibodies === 1 ? st.storage : '', rack: st.antibodies === 1 ? st.rack : st.location, location2: st.location2 || '' }; })(),
@@ -2801,6 +2880,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       return v || dflt;
     };
     out.clone = body.clone === undefined ? (base.clone ?? '') : text(body.clone, 60);
+    out.diluent = body.diluent === undefined ? (base.diluent ?? '') : text(body.diluent, 120);
     out.host = pick('host', IHC.HOSTS_LIST);
     out.clonality = pick('clonality', IHC.CLONALITIES);
     out.platformSet = pick('platformSet', IHC.PLATFORMS);
@@ -2836,7 +2916,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     return { id: a.id };
   }
 
-  function editAssay({ params, body }) {
+  function editAssay({ params, body }, opts = {}) {
     const a = getAssay(params[0]);
     const fields = readAssayFields(body, a);
     if (a.components) fields.chromogenSet = '';   // a double stain's chromogen comes from its two protocols
@@ -2860,8 +2940,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     if (changed.some((c) => c.startsWith('Antibody:'))) a.flags = a.flags.filter((f) => f !== 'name-recovered');
     if (a.species) a.flags = a.flags.filter((f) => f !== 'species-blank');
     if (a.retrieval) a.flags = a.flags.filter((f) => f !== 'retrieval-blank');
-    audit('ASSAY_EDITED', 'assay', a.id, [...changed, ...(notesChanged ? ['Notes'] : [])].join('; '));
-    commit();
+    audit('ASSAY_EDITED', 'assay', a.id, `${[...changed, ...(notesChanged ? ['Notes'] : [])].join('; ')}${opts.why || ''}`);
+    if (!opts.noCommit) commit();
     return { id: a.id, changed: changed.length };
   }
 
@@ -2993,7 +3073,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       const t = targetSuggestions(a)[0] || null; const r = rridSuggestions(a)[0] || null;
       if (t || r) review.push({ id: a.id, name: a.name, catalog: a.catalog, manufacturer: a.manufacturer, target: a.target || '', rrid: a.rrid || '', targetSuggestion: t, rridSuggestion: r });
       const reg = registryOf(a);
-      if (reg?.toFill.length) registryFills++;
+      if (reg?.toFill.length && !reg.notPrimary) registryFills++;
       if (reg?.differs.length) registryDiffers++;
     }
     const h = state.outside.hpa;
@@ -3112,6 +3192,25 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     for (const [a, b] of byAssay) accepted += setIdentifiers(a, b, ' (accepted from the outside sources review)');
     if (accepted) commit();
     return { accepted, skipped };
+  }
+
+  // Fills in, in one go, the clones, hosts and clonalities the Antibody Registry gives where the catalog has none (open
+  // question 102). Only blanks are filled: a value read from the name or typed by staff is never replaced, and a registry
+  // row that is not a primary antibody (a kit, a secondary) is left out.
+  function acceptRegistryFills() {
+    let assays = 0; let fields = 0;
+    for (const a of state.assays) {
+      if (a.status !== 'Active' || !OUT.singleAntibody(a)) continue;
+      const reg = registryOf(a);
+      if (!reg || reg.notPrimary || !reg.toFill.length) continue;
+      const body = Object.fromEntries(reg.toFill.map((f) => [f.key, f.value]));
+      const res = editAssay({ params: [a.id], body }, { noCommit: true, why: ` (from the Antibody Registry, ${reg.rrid})` });
+      if (res.changed !== 0) { assays++; fields += reg.toFill.length; }
+    }
+    if (!assays) fail('Nothing to fill in: no protocol has a blank clone, host or clonality that the Antibody Registry gives.');
+    audit('ASSAY_REGISTRY_ACCEPTED', 'assay', 0, `${fields} clone, host and clonality values filled in on ${assays} protocols from the Antibody Registry`);
+    commit();
+    return { assays, fields };
   }
 
   // ---------- IHC requests ----------
@@ -3235,7 +3334,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       reagents: { perSlideUl: DEFAULT_PER_SLIDE_UL, code: STOCK.REAGENT_CODE, atCost: w.reagentAtCost !== false, uses: orderReagents(w).map(useView), charged: (w.reagentCharges || []).map((c) => ({ ...c, status: state.charges.find((x) => x.id === c.chargeId)?.status || 'VOID' })) },
     };
   }
-  const useView = (u) => ({ key: u.key, stain: u.stain, name: u.name, catalog: u.catalog, manufacturer: u.manufacturer, ulPerSlide: u.ulPerSlide, slides: u.slides, ul: u.ul,
+  const useView = (u) => ({ key: u.key, stain: u.stain, name: u.name, catalog: u.catalog, manufacturer: u.manufacturer, ulPerSlide: u.ulPerSlide, slides: u.slides, controlSlides: u.controlSlides ?? 0, deadPct: u.deadPct ?? 0, ul: u.ul,
     costPerUl: u.costPerUl, cost: u.cost, why: u.why, location: u.location, location2: u.stock?.location2 || '', note: u.stock?.note || '' });
 
   // Antibodies used on an IHC request, charged at cost (HP009003) on its LIMS request: one charge per antibody, the µL
@@ -3423,8 +3522,15 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       parts.push('Stains put in a new order');
     }
 
+    const notYet = unapprovedMultiplex(added);
+    if (notYet.length) fail(`${notYet.map((a) => `${a.name} (#${a.id})`).join(', ')}: a new multiplex is ordered once the IHC lead has approved it on its catalog page.`);
     const before = r ? ihcLinesOf(w, stainLookup(w), { addOn: !!w.addOn }) : null;
+    const hadIds = w.stains.map((x) => x.assayId).filter(Boolean);
     w.stains = next;
+    unmarkFirstOrders(w, hadIds);
+    // A multiplex added back to the order that is (again) its first is estimated with its optimization.
+    for (const st of added) { const a = st.assayId ? assayById(st.assayId) : null; if (a?.multiplexFormat && (!a.firstOrder || a.firstOrder.ihc === w.number) && st.snapshot) st.snapshot.firstOrder = null; }
+    markFirstOrders(w);
     const result = { ok: true, change: parts.join('; ') };
     if (r) reviseIhcEstimate(w, r, before, result, `a stain change on ${w.number}`, 'the stains were not changed');
     audit('IHC_STAINS_CHANGED', 'ihc', w.id, `${parts.join('; ')}${reason ? `. Reason: ${reason}` : ''}`);
@@ -3870,7 +3976,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       // A unit printed by the analyzer that is not the usual one (say glucose in mmol/L) is kept, and the lab's
       // range, which is in the usual unit, is not applied to it.
       const otherUnit = a.unit && info?.unit && BW.sameUnit(a.unit, info.unit) === false;
-      const range = otherUnit ? (a.range ? { ...a.range, source: 'instrument' } : null) : BW.rangeFor(a.code, species, BWS().ranges, a.range);
+      const range = otherUnit ? (a.range ? { ...a.range, source: 'instrument' } : null) : BW.rangeFor(a.code, species, BWS().ranges, a.range, subject?.sex || '');
       return { ...a, name: info?.name || a.code, unit: a.unit || info?.unit || '', range, labFlag: BW.flagFor(a.value, range), unitNote: otherUnit ? `Printed in ${a.unit}, not ${info.unit}` : '' };
     });
   }
@@ -4263,6 +4369,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function putRanges({ body }) {
     const species = text(body.species, 20);
     if (!SPECIES[species]) fail('Choose a species.');
+    if (body.sex != null && !['', 'F', 'M'].includes(body.sex)) fail('Ranges are for both sexes, females (F) or males (M).');
+    const sex = body.sex || '';
     const cleaned = {};
     for (const [code, r] of Object.entries(body.ranges || {})) {
       if (!BW.analyteInfo(code)) continue;
@@ -4272,8 +4380,9 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       if (low != null && high != null && low > high) fail(`${code}: the low end is above the high end.`);
       cleaned[code] = { low, high };
     }
-    BWS().ranges[species] = cleaned;
-    audit('RANGES_SET', 'bloodwork', 0, `${SPECIES[species].name}: ${Object.keys(cleaned).length} analytes`);
+    const key = BW.rangeKey(species, sex);
+    if (sex && !Object.keys(cleaned).length) delete BWS().ranges[key]; else BWS().ranges[key] = cleaned;
+    audit('RANGES_SET', 'bloodwork', 0, `${SPECIES[species].name}${sex ? `, ${sex === 'F' ? 'females' : 'males'}` : ''}: ${Object.keys(cleaned).length} analytes`);
     commit();
     return getRanges();
   }
@@ -4339,6 +4448,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const c = getCytology(params[0]);
     if (c.status === 'SIGNED') fail('This cytology report is already signed.');
     if (!c.interpretation) fail('Before signing: write the interpretation.');
+    // A pathologist signs out cytology; the technician releases bloodwork results (open question 32).
+    if (state.settings.role !== 'PATHOLOGIST') fail('Cytology is signed out by a pathologist. (In the pilot, choose your role under Settings.)');
     Object.assign(c, { status: 'SIGNED', signedBy: by(), signedAt: clock.now(), pathologist: by() });
     c.versions.push({ version: c.version, signedBy: c.signedBy, signedAt: c.signedAt, snapshot: { specimen: c.specimen, stain: c.stain, slides: c.slides || 1, counts: c.counts, rbc: c.rbc, nrbc: c.nrbc,
       platelets: c.platelets, description: c.description, interpretation: c.interpretation } });
@@ -4354,6 +4465,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
   function amendCytology({ params, body }) {
     const c = getCytology(params[0]);
     if (c.status !== 'SIGNED') fail('Only a signed report can be amended.');
+    if (state.settings.role !== 'PATHOLOGIST') fail('A pathologist amends a cytology report. (In the pilot, choose your role under Settings.)');
     const reason = text(body.reason, 300);
     if (!reason) fail('Give the reason for the amendment.');
     c.amendments.push({ fromVersion: c.version, reason, by: by(), at: clock.now() });
@@ -4504,7 +4616,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     }).sort((x, y) => x.organ.localeCompare(y.organ) || x.kind.localeCompare(y.kind) || x.term.localeCompare(y.term));
     const animals = base.animals.map((a) => {
       const c = state.pathology[mat(a)];
-      const rep = c?.status === 'SIGNED' ? animalReport({ params: [a.id] }).pathology : null;
+      const rep = c?.status === 'SIGNED' ? animalReport({ params: [a.id] }, { noAntibodies: true }).pathology : null;
       return { id: a.id, phl: a.phl, label: a.label, group: keyOf(a), sex: a.sex || '', status: c?.status || null, signedBy: c?.signedBy || '', signedAt: c?.signedAt || null,
         version: c?.version || null, causeOfDeath: rep?.causeOfDeath || '', comment: rep?.comment || '',
         findings: rep ? rep.tissues.flatMap((t) => t.diagnoses.map((x) => ({ organ: t.organ, text: x.text, neoplasm: x.neoplasm }))) : [],
@@ -4512,7 +4624,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
         notExamined: rep ? rep.tissues.filter((t) => ['NOT_EXAMINED', 'NOT_PRESENT'].includes(t.result)).map((t) => t.organ) : [] };
     });
     return { ...rest, keys, animals, signed: signed.length, pathologists: [...new Set(signed.map((a) => state.pathology[mat(a)].signedBy).filter(Boolean))],
-      incidence, neoplasmSummary: sum.neoplasms, neoplasms, tabulated: sum.tabulated, tabAnimals: sum.animals, notRead: sum.notRead };
+      incidence, neoplasmSummary: sum.neoplasms, neoplasms, tabulated: sum.tabulated, tabAnimals: sum.animals, notRead: sum.notRead, antibodies: antibodiesUsed(base.animals) };
   }
 
   function saveReportNotes({ params, body }) {
@@ -4543,9 +4655,49 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     });
   }
 
+  // A multiplex built in the LIMS is ordered only once the IHC lead has approved it (open question 76); its first order is
+  // estimated with optimization labor (HP009002 x 8, as for a new antibody) by the IHC rules, and is recorded on it.
+  const unapprovedMultiplex = (stains) => stains.map((s) => (s.assayId ? assayById(s.assayId) : null)).filter((a) => a?.multiplexFormat && !a.approvedForOrder);
+  function markFirstOrders(w) {
+    for (const s of w.stains) {
+      const a = s.assayId ? assayById(s.assayId) : null;
+      if (a?.multiplexFormat && !a.firstOrder) { a.firstOrder = { ihc: w.number, at: clock.now() }; audit('ASSAY_FIRST_ORDER', 'assay', a.id, `${a.name}: first ordered on ${w.number}, with optimization`); }
+    }
+  }
+  // A multiplex taken off the order that was its first: the first order is now the earliest other open order with it, or
+  // none (so the next order is estimated with the optimization again).
+  function unmarkFirstOrders(w, hadIds) {
+    const now = new Set(w.stains.map((x) => x.assayId).filter(Boolean));
+    for (const id of new Set(hadIds)) {
+      if (now.has(id)) continue;
+      const a = assayById(id);
+      if (!a?.multiplexFormat || a.firstOrder?.ihc !== w.number) continue;
+      const other = state.ihcRequests.filter((x) => x.id !== w.id && x.status === 'Accepted' && x.stains.some((st) => st.assayId === id)
+        && state.requests.find((r) => r.id === x.requestId)?.status !== 'Cancelled').sort((x, y) => x.id - y.id)[0];
+      if (other) a.firstOrder = { ihc: other.number, at: other.submittedAt || clock.now() }; else delete a.firstOrder;
+      audit('ASSAY_FIRST_ORDER', 'assay', a.id, `${a.name}: taken off ${w.number}; ${other ? `first ordered on ${other.number}` : 'not ordered now, so its next order carries the optimization'}`);
+    }
+  }
+  function approveMultiplex({ params, body }) {
+    const a = assayById(Number(params[0]));
+    if (!a) throw new HttpError(404, 'Assay not found.');
+    if (!a.multiplexFormat) fail(`${a.name} is not a multiplex built in the LIMS.`);
+    if (!['IHC_STAFF', 'LAB_MANAGER'].includes(state.settings.role)) fail('The IHC lead approves a new multiplex. (In the pilot, choose your role under Settings: IHC staff or Lab manager.)');
+    if (body.approve === false) { if (!a.approvedForOrder) fail(`${a.name} is not approved for ordering.`); delete a.approvedForOrder; audit('ASSAY_MULTIPLEX_UNAPPROVED', 'assay', a.id, `${a.name}: approval withdrawn`); }
+    else {
+      if (a.approvedForOrder) fail(`${a.name} is already approved for ordering.`);
+      a.approvedForOrder = { by: by(), at: clock.now(), note: text(body.note, 200) };
+      audit('ASSAY_MULTIPLEX_APPROVED', 'assay', a.id, `${a.name}: approved for ordering${a.approvedForOrder.note ? `. ${a.approvedForOrder.note}` : ''}`);
+    }
+    commit();
+    return assayDetail({ params });
+  }
+
   function attachIhcOrder(request, phls, ihc) {
     const { draft, problems } = ihcDraftForRequest({ pi: request.pi, project: request.project, species: request.species, fixative: request.fixative, priority: request.priority, n: phls.length, phls, ihc });
     if (problems.length) fail(problems.join(' '));
+    const notYet = unapprovedMultiplex(draft.stains);
+    if (notYet.length) fail(`${notYet.map((a) => `${a.name} (#${a.id})`).join(', ')}: a new multiplex is ordered once the IHC lead has approved it on its catalog page.`);
     if (!draft.stains.length && !draft.he.on && !draft.unstained.on) return null;
     const yy = clock.today().slice(2, 4);
     const w = {
@@ -4555,6 +4707,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     };
     state.ihcRequests.push(w);
     request.webRequestId = w.id;
+    markFirstOrders(w);
     audit('IHC_ORDERED', 'ihc', w.id, `${w.number} ordered with ${request.number}: ${IHC.summarize(w, stainLookup(w))}`);
     return w;
   }
@@ -4564,6 +4717,8 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     const n = Math.max(1, Math.min(500, parseInt(body.n, 10) || 1));
     const { draft, problems } = ihcDraftForRequest({ pi: { last: 'x', first: '', inst: '' }, project: '', species: text(body.species, 20), fixative: text(body.fixative, 20),
       priority: body.priority, n, ihc: body.ihc || {} });
+    const notYet = unapprovedMultiplex(draft.stains);
+    if (notYet.length) problems.push(`${notYet.map((a) => `${a.name} (#${a.id})`).join(', ')}: a new multiplex is ordered once the IHC lead has approved it on its catalog page.`);
     return { estimate: priceEstimate(draft, assayById, { addOn: !!body.ihc?.addOn }), warnings: IHC.requestWarnings(draft, assayById, clock.today()), problems, summary: IHC.summarize(draft, assayById) };
   }
 
@@ -4824,12 +4979,22 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       eml, emlName: MAIL.emlName(e), mailto: mailto?.url || null, mailtoShort: !!mailto?.short };
   }
 
-  function acceptEstimate({ params }) {
+  // Until investigators can accept estimates in the investigator portal (Phase 4; open question 50), staff record how the
+  // acceptance came: usually a reply to the estimate email, with who sent it and when.
+  const ACCEPTED_VIA = ['Email reply', 'Phone', 'In person', 'Other'];
+  function acceptEstimate({ params, body = {} }) {
     const e = getEstimate(params[0]);
     if (e.status !== 'SENT') fail(`Only a sent estimate can be accepted; ${ESTX.estimateLabel(e)} is ${ESTX.STATUS_LABEL[e.status].toLowerCase()}.`);
-    if (ESTX.displayStatus(e, clock.today()) === 'EXPIRED') fail(`${ESTX.estimateLabel(e)} expired on ${e.validUntil}. Revise it, which checks the prices again, and send the revision.`);
-    Object.assign(e, { status: 'ACCEPTED', decidedBy: by(), decidedOn: clock.today() });
-    audit('ESTIMATE_ACCEPTED', 'estimate', e.id, ESTX.estimateLabel(e));
+    const via = body.via == null || body.via === '' ? 'Email reply' : text(body.via, 20);
+    if (!ACCEPTED_VIA.includes(via)) fail(`How it was accepted: ${ACCEPTED_VIA.join(', ')}.`);
+    const on = body.on ? text(body.on, 10) : clock.today();
+    if (!isDate(on) || on > clock.today()) fail('The date it was accepted is not valid (or is in the future).');
+    if (e.sentOn && on < e.sentOn) fail('The date it was accepted is before the estimate was sent.');
+    // An acceptance that came while the estimate was valid can be recorded later; one after it expired cannot.
+    if (e.validUntil && on > e.validUntil) fail(`${ESTX.estimateLabel(e)} expired on ${e.validUntil}. Revise it, which checks the prices again, and send the revision.`);
+    const acceptance = { via, on, from: text(body.from, 120), note: text(body.note, 300) };
+    Object.assign(e, { status: 'ACCEPTED', decidedBy: by(), decidedOn: clock.today(), acceptance });
+    audit('ESTIMATE_ACCEPTED', 'estimate', e.id, `${ESTX.estimateLabel(e)}: ${via.toLowerCase()} on ${on}${acceptance.from ? ` from ${acceptance.from}` : ''}${acceptance.note ? `. ${acceptance.note}` : ''}`);
     commit();
     return { ok: true };
   }
@@ -5081,7 +5246,32 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
       }) })),
       warnings: XEN.panelWarnings(x, subs.map((s) => s.species)), staff: staffInitials(),
       history: state.audit.filter((a) => a.entity === 'xenium' && a.entityId === x.id).reverse(),
+      labor: state.charges.filter((c) => c.xeniumRunId === x.id && c.status !== 'VOID').map((c) => ({ ...chargeView(c), requestNumber: state.requests.find((r) => r.id === c.requestId)?.number || '' })),
     };
+  }
+  // Xenium labor (open questions 6 and 54): the price list has no Xenium code, so until finance gives one a run is
+  // charged as labor (HP009002, per quarter hour) to each request on it, with a note.
+  function xeniumLabor({ params, body }) {
+    const x = getRun(params[0]);
+    const onRun = new Set(runSubjects(x).map((s) => s.requestId));
+    const items = (Array.isArray(body.items) ? body.items : []).map((it) => ({ requestId: Number(it?.requestId), units: Number(it?.units) })).filter((it) => it.units);
+    if (!items.length) fail('Enter the quarter hours to charge.');
+    const note = text(body.note, 160);
+    const made = items.map((it) => {
+      if (!onRun.has(it.requestId)) fail('That request has no MHL number on this run.');
+      if (!Number.isInteger(it.units) || it.units < 1 || it.units > 400) fail('Quarter hours are a whole number from 1 to 400.');
+      const r = getRequest(it.requestId);
+      if (r.chargeType !== 'C') fail(`Request ${r.number} is not charged (charge type ${r.chargeType}).`);
+      if (r.status === 'Cancelled') fail(`Request ${r.number} is cancelled.`);
+      return newCharge(r, { section: 'STAIN', code: 'HP009002', units: it.units, date: clock.today(),
+        note: `Xenium run ${x.number}${note ? `: ${note}` : ''} (labor until the price list has a Xenium code)` }, 'MANUAL', { xeniumRunId: x.id });
+    });
+    const already = made.filter((c) => state.charges.some((o) => o.id !== c.id && o.xeniumRunId === x.id && o.requestId === c.requestId && o.status !== 'VOID'));
+    audit('XENIUM_LABOR', 'xenium', x.id, `${x.number}: ${made.map((c) => `${state.requests.find((r) => r.id === c.requestId).number} HP009002 x ${c.units}`).join(', ')}`);
+    for (const c of made) audit('CHARGE_ADDED', 'request', c.requestId, `HP009002 x ${c.units}: Xenium run ${x.number} labor`);
+    commit();
+    return { charges: made.map((c) => ({ ...chargeView(c), requestNumber: state.requests.find((r) => r.id === c.requestId)?.number || '' })),
+      warning: already.length ? `Labor was already charged for this run on ${[...new Set(already.map((c) => state.requests.find((r) => r.id === c.requestId).number))].join(', ')}; void one if it was entered twice.` : '' };
   }
   function updateRun({ params, body }) {
     const x = getRun(params[0]);
@@ -5454,12 +5644,32 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     // block apart (B2 H&E, B2 CD8); with neither, the image counts on its own.
     const slideKey = (x) => (x.slide ? `${x.subjectId}|${String(x.block || '').toUpperCase()}|${String(x.slide).replace(/^0+/, '')}`
       : x.block && x.stain ? `${x.subjectId}|${String(x.block).toUpperCase()}|stain:${String(x.stain).toUpperCase()}` : `img${x.id}`);
-    return SCAN_CODES.map((code) => {
+    // A slide is charged once however many times it was scanned: one scanned at 20x and at 40x is charged once, at 40x
+    // (the lab, December 2026). Fluorescence scanning (HP001009) is another service, so it counts on its own.
+    const price = (code) => codeInfo(code)?.price ?? 0;
+    const family = (code) => (code === 'HP001009' ? 'FL' : 'BF');
+    const best = new Map();
+    for (const x of imgs) {
+      const code = WSIX.scanCharge(x.scannerId, x).code;
+      const k = `${slideKey(x)}|${family(code)}`;
+      if (!best.has(k) || price(code) > price(best.get(k))) best.set(k, code);
+    }
+    const rows = SCAN_CODES.map((code) => {
       const mine = imgs.filter((x) => WSIX.scanCharge(x.scannerId, x).code === code);
-      const slides = new Set(mine.map(slideKey)).size;
+      const slides = [...best.values()].filter((c) => c === code).length;
       const done = charged.filter((c) => c.code === code).reduce((n, c) => n + Number(c.units || 0), 0);
-      return { code, description: codeInfo(code)?.description || '', images: mine.length, slides, charged: done, proposed: Math.max(0, slides - done) };
-    }).filter((x) => x.images || x.charged);
+      return { code, description: codeInfo(code)?.description || '', images: mine.length, slides, charged: done, proposed: Math.max(0, slides - done), upgraded: 0 };
+    });
+    // Charges at a cheaper code beyond its slides are for slides later scanned at a dearer one (a 20x scan charged, then
+    // a 40x scan): those slides are charged already, so the dearer code's proposal comes down by as many, and the row
+    // says so (void the cheaper charge and add the dearer one if it should be charged at 40x).
+    for (const fam of ['BF', 'FL']) {
+      const inFam = rows.filter((x) => family(x.code) === fam).sort((x, y) => price(y.code) - price(x.code));
+      let excess = inFam.reduce((n, x) => n + Math.max(0, x.charged - x.slides), 0);
+      for (const x of inFam) { if (x.charged > x.slides) x.upgraded = x.charged - x.slides; }
+      for (const x of inFam) { const take = Math.min(excess, x.proposed); x.proposed -= take; excess -= take; }
+    }
+    return rows.filter((x) => x.images || x.charged);
   }
 
   // Scan charges proposed from the slide images (open question 78): one per slide imaged with each scan code, less what
@@ -5783,11 +5993,12 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
 
   function reset() {
     if (!reseed) fail('Reset is not available.');
-    const keep = state.settings.initials;
+    const keep = state.settings.initials; const role = state.settings.role;
     const fresh = reseed();
     for (const k of Object.keys(state)) delete state[k];
     Object.assign(state, fresh);
     state.settings.initials = keep;
+    if (role) state.settings.role = role;
     commit();
     return { ok: true };
   }
@@ -5882,12 +6093,14 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['POST', /^\/api\/ihc\/assays\/(\d+)\/restore$/, setAssayStatus('Active')],
     ['PUT', /^\/api\/ihc\/assays\/(\d+)\/identifiers$/, saveIdentifiers],
     ['POST', /^\/api\/ihc\/assays\/(\d+)\/refs$/, addReference],
+    ['POST', /^\/api\/ihc\/assays\/(\d+)\/approve-multiplex$/, approveMultiplex],
     ['POST', /^\/api\/ihc\/assays\/(\d+)\/refs\/(\d+)\/remove$/, removeReference],
     ['GET', /^\/api\/ihc\/outside$/, outsideSummary],
     ['POST', /^\/api\/ihc\/outside\/hpa$/, importHpa],
     ['POST', /^\/api\/ihc\/outside\/registry$/, importRegistry],
     ['POST', /^\/api\/ihc\/outside\/clear$/, clearOutside],
     ['POST', /^\/api\/ihc\/outside\/accept$/, acceptSuggestions],
+    ['POST', /^\/api\/ihc\/outside\/accept-registry$/, acceptRegistryFills],
     ['GET', /^\/api\/ihc\/requests$/, listIhc],
     ['POST', /^\/api\/ihc\/requests\/(\d+)\/reagent-charges$/, chargeReagents],
     ['GET', /^\/api\/ihc\/stock$/, () => stockSummary()],
@@ -5906,6 +6119,7 @@ export function createCore({ state, priceList, ihcCatalog = null, clock, save = 
     ['POST', /^\/api\/xenium\/runs\/(\d+)\/advance$/, advanceRun],
     ['POST', /^\/api\/xenium\/runs\/(\d+)\/back$/, stepBackRun],
     ['POST', /^\/api\/xenium\/runs\/(\d+)\/end$/, endRun],
+    ['POST', /^\/api\/xenium\/runs\/(\d+)\/labor$/, xeniumLabor],
     ['GET', /^\/api\/requests\/(\d+)\/ihc$/, ihcWorksheet],
     ['GET', /^\/api\/requests\/(\d+)\/necropsy$/, requestNecropsy],
     ['POST', /^\/api\/requests\/(\d+)\/nas$/, linkNas],

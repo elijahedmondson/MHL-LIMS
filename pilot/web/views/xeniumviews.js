@@ -1,6 +1,6 @@
 // Molecular > Xenium: MHL numbers waiting in the Xenium work area, planning a run (two Xenium slides), assigning it, and
 // following it step by step to data delivery. Rules and lists are in core/xenium.mjs.
-import { $, $$, api, esc, fmtDate, fmtDateTime, getMeta, act, pageTop, options, navigate } from '../ui.js';
+import { $, $$, api, esc, fmtDate, fmtDateTime, getMeta, act, pageTop, options, navigate, toast } from '../ui.js';
 import * as XEN from '../lib/xenium.mjs';
 import { ihcTabs } from './ihcviews.js';
 
@@ -19,7 +19,7 @@ export async function renderXenium(app) {
   const runs = d.runs.filter((r) => listState.runs === 'all' || r.active);
   app.innerHTML = `
     ${ihcTabs('xenium', meta)}
-    <p class="muted" style="max-width:900px">10x Genomics Xenium runs. MHL numbers moved to the Xenium work area wait here. Plan a run of up to ${XEN.SLIDES_PER_RUN} Xenium slides, assign it, and record each step; when the data are delivered the MHL numbers move on to their next work area. The CY2027 price list has no Xenium charge code, so runs make no charges in the pilot.</p>
+    <p class="muted" style="max-width:900px">10x Genomics Xenium runs. MHL numbers moved to the Xenium work area wait here. Plan a run of up to ${XEN.SLIDES_PER_RUN} Xenium slides, assign it, and record each step; when the data are delivered the MHL numbers move on to their next work area. The CY2027 price list has no Xenium charge code, so until finance gives one a run is charged as labor (HP009002) from its page.</p>
     <h2 class="section">Waiting for a run <span class="small muted" style="font-weight:400">${d.queue.length} MHL number${d.queue.length === 1 ? '' : 's'}</span></h2>
     ${d.queue.length ? `<table class="t">
       <thead><tr><th><input type="checkbox" id="all" aria-label="Select all"></th><th>MHL#</th><th>Sample</th><th>Request</th><th>Investigator</th><th>Material</th><th>In Xenium since</th><th>Due</th></tr></thead>
@@ -164,6 +164,12 @@ export async function renderXeniumRun(app, id) {
         </form>
         <p class="small muted">From the run summary Xenium Onboard Analysis writes, and where the output folder was copied for the investigator.</p>
         <div class="actions noprint"><button class="btn quiet" type="button" id="print">Print run sheet</button></div>
+        <h2 class="section noprint">Labor</h2>
+        <p class="small muted noprint">The price list has no Xenium code yet, so a run is charged as labor (HP009002, per quarter hour) to each request on it, with a note, until finance gives one.</p>
+        ${(() => { const reqs = [...new Map(d.slides.flatMap((sl) => sl.sections).filter((s) => s.requestId).map((s) => [s.requestId, s])).values()];
+          return `<table class="t noprint"><thead><tr><th>Request</th><th>Quarter hours</th></tr></thead><tbody>${reqs.map((s) => `<tr><td><a class="idtxt" href="#/request/${s.requestId}">${esc(s.requestNumber)}</a> <span class="small muted">${esc(s.investigator)}</span></td><td><input class="inp" type="number" min="1" max="400" style="width:6em" data-xlab="${s.requestId}" aria-label="Quarter hours for ${esc(s.requestNumber)}"></td></tr>`).join('')}</tbody></table>
+            <div class="row noprint" style="margin-top:6px"><input id="xlabnote" class="inp" maxlength="160" style="flex:1;min-width:200px" placeholder="What the time was for (optional)"><button class="btn small" type="button" id="xlabgo">Charge labor</button></div>`; })()}
+        ${d.labor.length ? `<ul class="small noprint">${d.labor.map((c) => `<li>${fmtDate(c.date)}: HP009002 x ${c.units} on <a href="#/request/${c.requestId}">${esc(c.requestNumber)}</a> (${esc(c.status.toLowerCase())})</li>`).join('')}</ul>` : ''}
         <h2 class="section">History</h2>
         <table class="t"><tbody>${d.history.map((h) => `<tr><td class="small">${fmtDateTime(h.at)}<br>${esc(h.by)}</td><td class="small">${esc(h.detail)}</td></tr>`).join('')}</tbody></table>
       </div>
@@ -171,6 +177,13 @@ export async function renderXeniumRun(app, id) {
   pageTop(app);
   const reload = () => renderXeniumRun(app, id);
   $('#print').addEventListener('click', () => window.print());
+  $('#xlabgo')?.addEventListener('click', (e) => act(e.currentTarget, async () => {
+    const items = $$('[data-xlab]', app).filter((i) => i.value !== '').map((i) => ({ requestId: Number(i.dataset.xlab), units: Number(i.value) }));
+    const res = await api('POST', `/api/xenium/runs/${id}/labor`, { items, note: $('#xlabnote').value });
+    if (res.warning) toast(res.warning, 'warn');
+    await reload();
+    return res;
+  }, (res) => `Labor charged: ${res.charges.map((c) => `HP009002 x ${c.units}`).join(', ')}`));
   $('#advance')?.addEventListener('submit', (e) => {
     e.preventDefault();
     act(e.submitter, async () => { const r = await api('POST', `/api/xenium/runs/${id}/advance`, { date: $('#adate').value, note: $('#anote').value, moveOn: $('#amove') ? $('#amove').checked : undefined }); await reload(); return r; },
