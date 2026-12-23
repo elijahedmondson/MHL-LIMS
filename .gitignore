@@ -25,3 +25,6 @@ Thumbs.db
 # Migration: connection settings and snapshots of legacy schemas/counts stay local
 migration/config/sources.psd1
 migration/out/
+
+# Build and test output (tools/dev/Invoke-LimsBuild.ps1)
+/out/

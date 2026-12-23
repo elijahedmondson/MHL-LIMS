@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Checks against a real SQL Server database built by db\deploy_all.sql. Every test here only READS.
+    The tests are skipped unless the environment variable MHL_LIMS_TEST_DB holds a connection string
+    (tools\dev\Invoke-LimsBuild.ps1 -Database <name> sets it for you).
+  -->
+  <PropertyGroup>
+    <RootNamespace>MhlLims.Integration.Tests</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\MhlLims.Infrastructure\MhlLims.Infrastructure.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <Using Include="Xunit.Abstractions" />
+  </ItemGroup>
+</Project>

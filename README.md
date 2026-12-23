@@ -4,16 +4,16 @@ This is the first slice of the in-house LIMS described in the MHL LIMS roadmap (
 
 > **Want to try it?** The working pilot is in `pilot/`. Double-click `pilot/Start MHL LIMS pilot.cmd` (needs Node.js 18+), or open `pilot/dist/MHL-LIMS-pilot-standalone.html` in Edge or Chrome. See `pilot/README.md` for a 30-minute walkthrough.
 
-> **Read this first: the C# has not been compiled yet.** It was written in an environment without the .NET SDK. Expect a handful of small compile fixes on the first build. The business rules were checked another way. The price list and charge rules are also implemented in JavaScript (`tools/rules-reference/rules.mjs`), and 12 Node.js tests covering the same cases as the xUnit tests pass. The IHC and pathology rules were ported from the pilot, and `tools/rules-reference/make_golden.mjs` recorded the pilot's answers for about 1,500 cases in `tools/rules-reference/golden/ihc-pathology-golden.json`; the xUnit tests in `tests/MhlLims.Domain.Tests/Golden` replay them against the C#. A review that simulated the C# logic against those cases found no differences, but only a real `dotnet test` proves it. The SQL scripts have not been run against SQL Server yet either.
+> **Read this first: the C# has not been compiled yet.** It was written in an environment without the .NET SDK. Expect a handful of small compile fixes on the first build. The business rules were checked another way. The price list and charge rules are also implemented in JavaScript (`tools/rules-reference/rules.mjs`), and 12 Node.js tests covering the same cases as the xUnit tests pass. The IHC and pathology rules were ported from the pilot, and `tools/rules-reference/make_golden.mjs` recorded the pilot's answers for about 1,500 cases in `tools/rules-reference/golden/ihc-pathology-golden.json`; the xUnit tests in `tests/MhlLims.Domain.Tests/Golden` replay them against the C#. A review that simulated the C# logic against those cases found no differences, but only a real `dotnet test` proves it. The SQL scripts have been run: in December 2026 `db/deploy_all.sql` built the schema on the development server with no errors, and the migration loaded rehearsal data into it. `tools/dev/Invoke-LimsBuild.ps1` does the first build (see Getting started).
 
 ## What is here
 
 | Path | What it is | How it was checked |
 |---|---|---|
-| `db/` | SQL Server schema (schemas, reference data, core records, tracking, billing, audit, legacy crosswalk) and seed data, including the real CY2027 price list | Reviewed by hand; not yet executed |
-| `db/060_ihc.sql` | IHC assay catalog (temporal), double-stain components, species and fixative tags, review flags; IHC requests with samples and stains; the request queue view | Reviewed by hand; not yet executed |
-| `db/070_necropsy_and_pathology.sql` | Organ and diagnosis dictionaries; necropsy protocols, necropsies, organs, gross findings and procedures; pathology cases, tissues, diagnoses, gross-to-micro correlation, report versions and amendments, with triggers that lock signed cases; charge links; the pathology worklist view | Reviewed by hand; not yet executed |
-| `db/120_…`, `db/130_…` | Seeds for the pathology dictionaries and the full IHC assay catalog, generated from the pilot by `tools/seed-sql` | Generated; not yet executed |
+| `db/` | SQL Server schema (schemas, reference data, core records, tracking, billing, audit, legacy crosswalk) and seed data, including the real CY2027 price list | Run on SQL Server (development server, December 2026) |
+| `db/060_ihc.sql` | IHC assay catalog (temporal), double-stain components, species and fixative tags, review flags; IHC requests with samples and stains; the request queue view | Run on SQL Server (development server, December 2026) |
+| `db/070_necropsy_and_pathology.sql` | Organ and diagnosis dictionaries; necropsy protocols, necropsies, organs, gross findings and procedures; pathology cases, tissues, diagnoses, gross-to-micro correlation, report versions and amendments, with triggers that lock signed cases; charge links; the pathology worklist view | Run on SQL Server (development server, December 2026) |
+| `db/120_…`, `db/130_…` | Seeds for the pathology dictionaries and the full IHC assay catalog, generated from the pilot by `tools/seed-sql` | Generated; run on SQL Server (December 2026) |
 | `src/MhlLims.Domain/` | Business rules with no database or web dependencies: price lists, charges, estimates, billing batches, STAT and WSI rules, the Rpt080 extract, MHL and request numbers, barcodes, completion rule | Same rules pass in the JavaScript reference |
 | `src/MhlLims.Domain/Ihc/` | IHC catalog rules (Excel dilution and date repair, species and fixative tags, assay kind and plex), IHC request estimate, warnings and summary, accept and decline | Golden cases from the pilot |
 | `src/MhlLims.Domain/Pathology/` | Necropsy approval checks and charges; pathology sign-out checks, sign-out and amendment, sign-out charges (bills only the difference after an amendment), diagnosis text and dictionary, study incidence and neoplasm summaries | Golden cases from the pilot |
@@ -24,7 +24,7 @@ This is the first slice of the in-house LIMS described in the MHL LIMS roadmap (
 | `docs/` | Decision records, the price list review, the IHC catalog review, open questions | — |
 | `pilot/` | Working single-user pilot in Node.js with no dependencies: lookup, intake from NAS, Zaphod-style necropsy and pathology with printable animal reports and study summaries, the IHC assay catalog and IHC requests (from phlrequest), charges, billing QC and Rpt080 batches. It uses the same rules module as the reference tests. Version 4 adds Zaphod-style protocols, the INHAND/SEND terminology library, bloodwork with instrument imports, and IHC stains in New request; version 5 adds whole-slide imaging, the antibody dilution calculator and billing in Lookup; version 6 adds request numbers entered by hand and the printable MHL Request Tracking Form; version 7 adds the Estimates tab (cost estimates for possible new projects, emailed through Outlook and linked to NAS when accepted); version 8 lets one NAS request fund several requests, renames IHC to Molecular (IHC work assigned there, Xenium runs tracked), gives every request the same tabs (with Necropsy), and adds printable study necropsy and pathology reports; version 9 fills new requests from investigators' animal lists (Excel or CSV, one line per animal); version 10 answers the IHC department's comments (assay coding, clone and host fields, drop-down lists, platform and chromogen set by hand, Excel download of the catalog, changing stains on IHC requests, MHL numbers); version 11 links each antibody to outside IHC sources (Human Protein Atlas and Antibody Registry data imported, Antibodypedia, CiteAb, NordiQC and ImmunoQuery linked; see `docs/outside-ihc-sources.md`) | 197 pilot tests plus the 12 rules tests pass |
 | `src/SeedData/ihc-assays.json` | The IHC department's assay database (756 protocols), converted from its CSV export with Excel damage repaired | Generated by `tools/ihc-import`; facts checked in the pilot tests |
-| `migration/` | Moving the legacy PHL.exe and Zaphod data in: read-only extract scripts, staging, loaders, reconciliation checks and the field-by-field mapping. Written from the legacy source code; not yet run against a real database. See `migration/README.md` | Static checks only |
+| `migration/` | Moving the legacy PHL.exe and Zaphod data in: read-only extract scripts, staging, loaders, reconciliation checks and the field-by-field mapping. Written from the legacy source code and rehearsed on the development server in December 2026 (17,685 requests reconciled exactly). See `migration/README.md` | Static checks only |
 | `tools/` | Price list converter, IHC catalog converter, JavaScript reference rules and tests, the golden-case recorder (`rules-reference/make_golden.mjs`) and the seed script generator (`seed-sql`) | Run |
 | `tools/outside-samples/make_outside_samples.py` | Writes sample HPA and Antibody Registry files (real layout, made-up values) for the pilot's Outside sources page | Run; read by the pilot tests |
 | `tools/wsi-samples/make_wsi_samples.mjs` | Writes small stand-in scanner files (.svs, .afi, .qptiff) for the pilot's WSI import | Run; checked with Pillow |
@@ -32,15 +32,24 @@ This is the first slice of the in-house LIMS described in the MHL LIMS roadmap (
 
 ## Getting started
 
-Prerequisites: .NET 10 SDK, SQL Server 2019 or later (LocalDB is fine for development), and Visual Studio 2022 17.14+ / Visual Studio 2026 or VS Code with C# Dev Kit.
+Prerequisites: the .NET 10 SDK (x64), Windows PowerShell, and access to the development SQL Server named under `Stage` in `migration/config/sources.psd1`. For editing: Visual Studio 2026, or VS Code with the C# Dev Kit. No SQL Server tools are needed; the scripts connect with your Windows sign-in.
 
-1. **Create a development database** and run the scripts in SQLCMD mode from the `db` folder:
-   `sqlcmd -S "(localdb)\MSSQLLocalDB" -d MhlLims_Dev -E -I -f 65001 -i deploy_all.sql`
-   (Create the empty database first. `-I` matters: filtered indexes need QUOTED_IDENTIFIER on. `-f 65001` reads the seed scripts as UTF-8, so names such as "β-gal" load correctly. In SSMS, turn on Query > SQLCMD Mode and set `DbPath` at the top of `deploy_all.sql` to the folder's full path.)
-2. **Restore and build:** `dotnet build MhlLims.slnx`. If your Visual Studio cannot open `.slnx` files, create a classic solution with `dotnet new sln -n MhlLims` and `dotnet sln add` each project.
-3. **Run the tests:** `dotnet test`.
-4. **Run the web app:** set the connection string with user secrets (`dotnet user-secrets set ConnectionStrings:Lims "<connection string>" --project src/MhlLims.Web`), then `dotnet run --project src/MhlLims.Web`. The CY2027 price list loads as DRAFT, so approve it (see `docs/price-list-review-CY2027.md`) before charges can be priced.
-5. **Check the JavaScript reference** at any time: `node --test tools/rules-reference/rules.test.mjs`.
+There are two development databases on the same server:
+
+| Database | What it holds | Rebuilt by |
+|---|---|---|
+| `MhlLims_App` | The schema and seed data only. Build and try features here; break it freely. | `Initialize-StageDatabase.ps1 -Database MhlLims_App -Recreate` (a minute) |
+| `MhlLims_Dev` | The migration's copy of the real PHL.exe and Zaphod data. Use it read-only, to see screens and checks against real records. | Every migration rehearsal drops and reloads it (`migration/README.md`) |
+
+1. **Create the build database** (once, and again with `-Recreate` after a schema script is added), from `migration\scripts`:
+   `powershell -ExecutionPolicy Bypass -File .\Initialize-StageDatabase.ps1 -ConfigPath ..\config\sources.psd1 -Database MhlLims_App`
+2. **Build and test**, from the repository folder:
+   `powershell -ExecutionPolicy Bypass -File .\tools\dev\Invoke-LimsBuild.ps1 -Database MhlLims_App -SetAppConnection`
+   It checks the SDK, restores, builds, runs the unit tests and the read-only database checks (`tests/MhlLims.Integration.Tests`: every EF mapping read against the real schema, stored codes against the C# enums, and a list of tables the C# does not map yet), and points the web app at the database through user secrets. Everything it prints is saved in `out\build\<time>\`, starting with `summary.txt`. Run it with `-Database MhlLims_Dev` to check the mapping against real migrated rows.
+3. **Run the web app:** `dotnet run --project src/MhlLims.Web`, then open the address it prints. It signs you in with your Windows account. The CY2027 price list loads as DRAFT, so approve it (see `docs/price-list-review-CY2027.md`) before charges can be priced.
+4. **Check the JavaScript reference** at any time: `node --test tools/rules-reference/rules.test.mjs`.
+
+Without the scripts: `dotnet build MhlLims.slnx`, `dotnet test` (the database checks are skipped unless `MHL_LIMS_TEST_DB` holds a connection string), and `dotnet user-secrets set ConnectionStrings:Lims "<connection string>" --project src/MhlLims.Web`.
 
 ## Working conventions
 

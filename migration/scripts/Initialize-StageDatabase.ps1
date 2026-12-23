@@ -18,15 +18,22 @@
 
 .PARAMETER ConfigPath  migration\config\sources.psd1
 .PARAMETER Recreate    Drop and rebuild the development database (asks for confirmation).
+.PARAMETER Database    Use this database name instead of Stage.Database, on the same Stage server. For the application
+                       build database, e.g. -Database MhlLims_App: it gets the LIMS schema and seed data only (no
+                       migration support objects from 000_support.sql, no legacy copies). The same safety checks apply
+                       to the name.
 
 .EXAMPLE
   cd "C:\Users\<you>\Desktop\MHL LIMS\migration\scripts"
   powershell -ExecutionPolicy Bypass -File .\Initialize-StageDatabase.ps1 -ConfigPath ..\config\sources.psd1
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\Initialize-StageDatabase.ps1 -ConfigPath ..\config\sources.psd1 -Database MhlLims_App
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $ConfigPath,
-    [switch] $Recreate
+    [switch] $Recreate,
+    [string] $Database
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -37,6 +44,11 @@ if (-not $here) { $here = (Get-Location).Path }
 . (Join-Path $here 'MigrationCommon.ps1')
 
 $config = Import-PowerShellDataFile -Path $ConfigPath
+$forMigration = $true
+if ($Database -and $config.ContainsKey('Stage') -and $config.Stage) {
+    $forMigration = ($Database -ieq [string]$config.Stage['Database'])
+    $config.Stage['Database'] = $Database
+}
 $target = Get-StageTarget $config
 $db = $target.Database                       # validated: letters, digits, underscore only
 $deployFile = (Resolve-Path -LiteralPath (Join-Path $here '..\..\db\deploy_all.sql')).Path
@@ -131,7 +143,8 @@ try {
         [void]$mk.ExecuteNonQuery()
         Write-Host '   LIMS schema built' -ForegroundColor Green
     }
-    Invoke-SqlcmdScript $cn $supportFile (New-RunDirectory $outRoot $supportFile) 20
+    if ($forMigration) { Invoke-SqlcmdScript $cn $supportFile (New-RunDirectory $outRoot $supportFile) 20 }
+    else { Write-Host '   build database: migration support objects (000_support.sql) left out' }
 
     $cmd = $cn.CreateCommand()
     $cmd.CommandText = "SELECT s.name AS SchemaName, COUNT(*) AS Tables FROM sys.tables AS t JOIN sys.schemas AS s ON s.schema_id = t.schema_id WHERE t.is_ms_shipped = 0 GROUP BY s.name ORDER BY s.name"
@@ -143,4 +156,5 @@ try {
 }
 finally { $cn.Dispose() }
 
-Write-Host "Done. Next: Copy-LegacyToStage.ps1 (see migration\README.md)." -ForegroundColor Green
+if (-not $forMigration) { Write-Host "Done. $db has the LIMS schema and seed data. Next: tools\dev\Invoke-LimsBuild.ps1 -Database $db (see README.md)." -ForegroundColor Green }
+else { Write-Host "Done. Next: Copy-LegacyToStage.ps1 (see migration\README.md)." -ForegroundColor Green }
