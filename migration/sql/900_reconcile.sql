@@ -99,26 +99,40 @@ FROM legacy.LoadIssue GROUP BY SourceSystem, SourceTable, IssueCode, Severity
 ORDER BY CASE Severity WHEN N'SKIPPED' THEN 1 WHEN N'REVIEW' THEN 2 WHEN N'CORRECTED' THEN 3 ELSE 4 END, SourceTable, IssueCode;
 
 /* ---- E. Request-level differences (first 50). Subject counts should match; charge totals should match for
-         requests whose charges all loaded. Use these for the side-by-side spot check with the old applications. ---- */
-SELECT TOP (50) r.RequestNumber, rs.LegacyLab, rs.LegacyReqId,
-       (SELECT COUNT(*) FROM stage.vPhlNo p WHERE p.LabCode = rs.LegacyLab AND p.ReqId = rs.LegacyReqId) AS LegacySubjects,
-       (SELECT COUNT(*) FROM lims.Subject s WHERE s.RequestId = r.RequestId) AS MigratedSubjects,
-       (SELECT CAST(SUM(ROUND(c.Units * COALESCE(c.UnitPrice, 0), 2)) AS decimal(14,2)) FROM stage.vCharge c WHERE c.LabCode = rs.LegacyLab AND c.ReqId = rs.LegacyReqId) AS LegacyCharges,
-       (SELECT CAST(SUM(cl.Amount) AS decimal(14,2)) FROM billing.ChargeLine cl WHERE cl.RequestId = r.RequestId AND cl.SourceType IN (N'MIGRATED', N'ADJUSTMENT')) AS MigratedCharges
-FROM lims.Request AS r JOIN legacy.RequestSource AS rs ON rs.RequestId = r.RequestId
-WHERE (SELECT COUNT(*) FROM stage.vPhlNo p WHERE p.LabCode = rs.LegacyLab AND p.ReqId = rs.LegacyReqId) <> (SELECT COUNT(*) FROM lims.Subject s WHERE s.RequestId = r.RequestId)
-   OR COALESCE((SELECT SUM(ROUND(c.Units * COALESCE(c.UnitPrice, 0), 2)) FROM stage.vCharge c WHERE c.LabCode = rs.LegacyLab AND c.ReqId = rs.LegacyReqId), 0)
-      <> COALESCE((SELECT SUM(cl.Amount) FROM billing.ChargeLine cl WHERE cl.RequestId = r.RequestId AND cl.SourceType IN (N'MIGRATED', N'ADJUSTMENT')), 0)
-ORDER BY r.RequestNumber;
+         requests whose charges all loaded. Use these for the side-by-side spot check with the old applications.
+         Totals are grouped once per table and then joined (a per-request subquery over the stage views was far too
+         slow beyond a few thousand requests: second rehearsal, December 2026). ---- */
+SELECT LabCode, ReqId, COUNT(*) AS N INTO #legacySubj FROM stage.vPhlNo GROUP BY LabCode, ReqId;
+SELECT LabCode, ReqId, CAST(SUM(ROUND(Units * COALESCE(UnitPrice, 0), 2)) AS decimal(14,2)) AS Amount INTO #legacyChg FROM stage.vCharge GROUP BY LabCode, ReqId;
+SELECT RequestId, COUNT(*) AS N INTO #migSubj FROM lims.Subject GROUP BY RequestId;
+SELECT RequestId, CAST(SUM(Amount) AS decimal(14,2)) AS Amount INTO #migChg
+FROM billing.ChargeLine WHERE SourceType IN (N'MIGRATED', N'ADJUSTMENT') GROUP BY RequestId;
+CREATE CLUSTERED INDEX IX_ls ON #legacySubj (LabCode, ReqId);
+CREATE CLUSTERED INDEX IX_lc ON #legacyChg (LabCode, ReqId);
 
-/* ---- F. Random sample of 25 migrated requests for a hand check against PHL.exe ---- */
-SELECT TOP (25) r.RequestNumber, rs.LegacyLab, i.LastName AS Investigator, r.ReceivedDate, r.CompletedDate, r.Status,
-       (SELECT COUNT(*) FROM lims.Subject s WHERE s.RequestId = r.RequestId) AS Subjects,
-       (SELECT CAST(SUM(Amount) AS decimal(14,2)) FROM billing.ChargeLine cl WHERE cl.RequestId = r.RequestId) AS Charges
+SELECT TOP (50) r.RequestNumber, rs.LegacyLab, rs.LegacyReqId,
+       COALESCE(ls.N, 0) AS LegacySubjects, COALESCE(ms.N, 0) AS MigratedSubjects,
+       lc.Amount AS LegacyCharges, mc.Amount AS MigratedCharges
 FROM lims.Request AS r
 JOIN legacy.RequestSource AS rs ON rs.RequestId = r.RequestId
+LEFT JOIN #legacySubj AS ls ON ls.LabCode = rs.LegacyLab AND ls.ReqId = rs.LegacyReqId
+LEFT JOIN #legacyChg  AS lc ON lc.LabCode = rs.LegacyLab AND lc.ReqId = rs.LegacyReqId
+LEFT JOIN #migSubj    AS ms ON ms.RequestId = r.RequestId
+LEFT JOIN #migChg     AS mc ON mc.RequestId = r.RequestId
+WHERE COALESCE(ls.N, 0) <> COALESCE(ms.N, 0)
+   OR COALESCE(lc.Amount, 0) <> COALESCE(mc.Amount, 0)
+ORDER BY r.RequestNumber;
+DROP TABLE #legacySubj, #legacyChg, #migSubj, #migChg;
+
+/* ---- F. Random sample of 25 migrated requests for a hand check against PHL.exe ---- */
+SELECT r.RequestNumber, rs.LegacyLab, i.LastName AS Investigator, r.ReceivedDate, r.CompletedDate, r.Status,
+       (SELECT COUNT(*) FROM lims.Subject s WHERE s.RequestId = r.RequestId) AS Subjects,
+       (SELECT CAST(SUM(Amount) AS decimal(14,2)) FROM billing.ChargeLine cl WHERE cl.RequestId = r.RequestId) AS Charges
+FROM (SELECT TOP (25) RequestId FROM lims.Request WHERE IsLegacy = 1 ORDER BY NEWID()) AS pick
+JOIN lims.Request AS r ON r.RequestId = pick.RequestId
+JOIN legacy.RequestSource AS rs ON rs.RequestId = r.RequestId
 JOIN lims.Investigator AS i ON i.InvestigatorId = r.InvestigatorId
-ORDER BY NEWID();
+ORDER BY r.RequestNumber;
 
 /* ---- G. For information: PHL numbers used on more than one request (PHL allowed this; new numbers may not) ---- */
 SELECT COUNT(*) AS PhlNumbersOnSeveralRequests

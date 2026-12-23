@@ -91,6 +91,10 @@ CREATE TABLE legacy.RequestSource (
 );
 GO
 
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_RequestSource_LegacyReqId' AND object_id = OBJECT_ID(N'legacy.RequestSource'))
+    CREATE INDEX IX_RequestSource_LegacyReqId ON legacy.RequestSource (LegacyReqId) INCLUDE (LegacyLab);
+GO
+
 /* Legacy PHL-number columns with no column in lims.Subject. */
 IF OBJECT_ID(N'legacy.SubjectSource') IS NULL
 CREATE TABLE legacy.SubjectSource (
@@ -235,6 +239,11 @@ USING (VALUES
   (N'TISSUE_FINDING_LABEL', N'tb',  N'In block but not evaluated', N'Zaphod legend'),
   (N'TISSUE_FINDING_LABEL', N'tnc', N'Tissue not collected', N'Zaphod legend'),
   (N'TISSUE_FINDING_LABEL', N'r',   N'Recut requested', N'Zaphod legend'),
+  -- Zaphod organ ids with no organ name -> the LIMS organ they load as (stage.vZapOrgan, 200). Zaphod's organ 0 has no
+  -- name; Zaphod offers organ-0 diagnoses in its cause-of-death list (Pathology.vb), and necropsy rows on it are entries
+  -- not tied to one organ (second rehearsal: 211 necropsy rows on 210 animals). Guess (open question 118).
+  -- An index for the follow-on and PA-copy lookups in 110 and the animal matching in 210 is created above.
+  (N'ZAPHOD_ORGAN', N'0', N'General (no organ)', N'guess: Zaphod organ id 0, which has no name'),
   -- Zaphod cause of death that is not a diagnosis recorded on the animal: its diagnosis text, else its organ name
   -- (Zaphod uses pseudo-organs such as "Euthanasia" and "N/A") -> path.PathologyCase.CauseOfDeathKind. Anything not
   -- listed is kept as text in the cause-of-death comment ("Zaphod cause of death: ..."). Guesses (open question 116).

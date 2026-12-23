@@ -12,6 +12,7 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 |---|---|---|---|
 | `r_lab`, `r_req_id` | `LabCode`, `RequestNumber`, crosswalk key `lab|req` | Request number = legacy id; second lab with the same id gets `-<lab>` (new numbers have no lab code for either lab, so the two labs share one series) | Known (rule: open questions 8, 85) |
 | `r_req_id` with a letter (270333A) | `FollowOfRequestId` | 6 digits + one letter: points at the request with the same six digits in the same lab, when that request is loaded. Re-running `110` links roots loaded later and re-points follow-on lines to the first line, except a line that already holds the animal's Zaphod records (logged FOLLOW_ON_LINE_HOLDS_ANIMAL; the cutover loads into an empty database) | Known (rule: pilot follow-ons, open question 91) |
+| `r_lab` = PA with the id of an HP request | `RequestNumber` `<id>-PA`, `FollowOfRequestId` = the HP request | PHL.exe's copy of the HP request into the pathology lab; its MHL-number lines point at the HP lines (`OriginSubjectId`), so Zaphod animals and their records sit on the HP line | Known (PHL source; open question 85) |
 | `r_inves_no` | `InvestigatorId` | via `lims.Investigator.LegacySsgInvesNo`; none → placeholder investigator | Known |
 | `r_inves_last/first_mi/title/institute` | `legacy.RequestSource.InvestigatorNameAsEntered`; creates the investigator when missing from the registry | | Known |
 | `r_inves_disp` | `TissueDisposition` | code kept as is | Known |
@@ -72,7 +73,7 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 
 | Legacy | Target | Rule | Basis |
 |---|---|---|---|
-| `tblOrgans` | `ref.Organ` | name is the code; `OrganID` → `LegacyZaphodOrganId`; paired-organ flag not loaded | Assumed columns |
+| `tblOrgans` | `ref.Organ` | name is the code; `OrganID` → `LegacyZaphodOrganId`; paired-organ flag not loaded. Organ 0 has no name: it loads as inactive "General (no organ)" (`legacy.MapValue` `ZAPHOD_ORGAN`, view `stage.vZapOrgan`) | Known; organ 0 name **Guess** (open question 118) |
 | `tblDiagnosis` | `ref.Diagnosis`, `ref.DiagnosisOrgan` | one row per term; neoplasm = Code `Np`, `HN` (the animal's hematopoietic neoplasm: lymphoma, leukemia, histiocytic sarcoma) or `Hx` ("Hematopoietic neoplasm" in each organ it involves, which stays a hematopoietic neoplasm). `Gr` takes severity + distribution | Columns confirmed by the December 2026 snapshot; codes **Known** from Zaphod source and lookups 16, 17, 25; neoplasm rule **Decided** by the lab (open questions 21, 28) |
 | `tblSite/Morphology/Shape/Color/Consistency/Fate/Condition/Distribution/PairedOrgans` | `ref.DictionaryTerm` | terms added if missing | Assumed columns |
 | `tblNecropsyProtocols`, `tblNecropsyProtocolSteps` | `path.NecropsyProtocol`, `path.NecropsyProtocolOrgan` | fixative, freeze, measure-organ, trim protocols stay in stage | Known |

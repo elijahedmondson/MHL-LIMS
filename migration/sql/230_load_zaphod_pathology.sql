@@ -34,11 +34,12 @@ GO
 
 DECLARE @run int;
 DECLARE @cCase int = 0, @cTissue int = 0, @cDiag int = 0, @cCorr int = 0, @cCod int = 0;
+DECLARE @t0 datetime2(0) = SYSDATETIME(), @msg nvarchar(400);   -- progress lines (RAISERROR ... WITH NOWAIT shows them at once)
 INSERT INTO legacy.LoadRun (SourceSystem, Notes) VALUES (N'ZAPHOD', N'230_load_zaphod_pathology.sql');
 SET @run = SCOPE_IDENTITY();
 
 BEGIN TRY
-    DROP TABLE IF EXISTS #P, #T, #MapT, #D, #MapD, #Sig, #Corr, #CodElsewhere;
+    DROP TABLE IF EXISTS #P, #T, #MapT, #D, #MapD, #Sig, #Corr, #CodElsewhere, #AnimalDone, #LoadedFinding;
     IF COL_LENGTH(N'path.PathologyCase', N'CauseOfDeathComment') < 4000
         THROW 50230, N'path.PathologyCase.CauseOfDeathComment is shorter than 2000 characters: this database was built from an older db\070 script. Rebuild it with Initialize-StageDatabase.ps1 -Recreate.', 1;
     BEGIN TRANSACTION;
@@ -75,6 +76,12 @@ BEGIN TRY
     SELECT p.SubjectId, c.PathologyCaseId, p.CODOrganID, p.CauseOfDeathID, p.PhlNo
     INTO #Sig
     FROM #P AS p JOIN path.PathologyCase AS c ON c.SubjectId = p.SubjectId;
+    SET @msg = CONCAT(N'   230: cases loaded (', DATEDIFF(second, @t0, SYSDATETIME()), N' s)'); RAISERROR(@msg, 0, 1) WITH NOWAIT;
+
+    -- Zaphod's "pathology complete" flag per animal, worked out once (legacy.fnBit is a scalar function)
+    SELECT CAST(UPPER(LTRIM(RTRIM(PHLNbr))) AS nvarchar(200)) AS PhlKey, MAX(CASE WHEN legacy.fnBit(PathologyComplete) = 1 THEN 1 ELSE 0 END) AS Complete
+    INTO #AnimalDone FROM stage.ZAP_tblAnimals GROUP BY UPPER(LTRIM(RTRIM(PHLNbr)));
+    CREATE UNIQUE CLUSTERED INDEX IX_AnimalDone ON #AnimalDone (PhlKey);
 
     /* ---- tissues ---- */
     SELECT CAST(o.PathologyOrganID AS int) AS PathologyOrganID, cx.TargetId AS PathologyCaseId, og.OrganCode,
@@ -86,10 +93,9 @@ BEGIN TRY
     INTO #T
     FROM stage.ZAP_tblPathologyOrgans AS o
     JOIN legacy.IdCrosswalk AS cx ON cx.SourceSystem = N'ZAPHOD' AND cx.SourceTable = N'tblPathologyHeaders' AND cx.SourceKey = UPPER(LTRIM(RTRIM(o.PHLNbr)))
-    JOIN (SELECT zo.OrganID, ro.OrganCode FROM stage.ZAP_tblOrgans AS zo JOIN ref.Organ AS ro ON ro.OrganCode = LEFT(NULLIF(LTRIM(RTRIM(zo.Organ)), N''), 40)) AS og ON og.OrganID = o.OrganID
+    JOIN (SELECT zo.OrganID, ro.OrganCode FROM stage.vZapOrgan AS zo JOIN ref.Organ AS ro ON ro.OrganCode = zo.OrganCode) AS og ON og.OrganID = o.OrganID
     LEFT JOIN legacy.IdCrosswalk AS nox ON nox.SourceSystem = N'ZAPHOD' AND nox.SourceTable = N'tblNecropsyOrgans' AND nox.SourceKey = CAST(o.NecropsyOrganID AS nvarchar(20))
-    LEFT JOIN (SELECT UPPER(LTRIM(RTRIM(PHLNbr))) AS PhlNo, MAX(CASE WHEN legacy.fnBit(PathologyComplete) = 1 THEN 1 ELSE 0 END) AS Complete
-               FROM stage.ZAP_tblAnimals GROUP BY UPPER(LTRIM(RTRIM(PHLNbr)))) AS an ON an.PhlNo = UPPER(LTRIM(RTRIM(o.PHLNbr)))
+    LEFT JOIN #AnimalDone AS an ON an.PhlKey = cx.SourceKey
     WHERE cx.TargetId IN (SELECT PathologyCaseId FROM #Sig)
       AND NOT EXISTS (SELECT 1 FROM legacy.IdCrosswalk AS x WHERE x.SourceSystem = N'ZAPHOD' AND x.SourceTable = N'tblPathologyOrgans' AND x.SourceKey = CAST(o.PathologyOrganID AS nvarchar(20)));
 
@@ -129,6 +135,7 @@ BEGIN TRY
 
     INSERT INTO legacy.IdCrosswalk (SourceSystem, SourceTable, SourceKey, TargetTable, TargetId, LoadRunId)
     SELECT N'ZAPHOD', N'tblPathologyOrgans', CAST(PathologyOrganID AS nvarchar(20)), N'path.PathologyTissue', PathologyTissueId, @run FROM #MapT;
+    SET @msg = CONCAT(N'   230: tissues loaded (', DATEDIFF(second, @t0, SYSDATETIME()), N' s)'); RAISERROR(@msg, 0, 1) WITH NOWAIT;
 
     INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)
     SELECT DISTINCT @run, N'ZAPHOD', N'tblPathologyOrgans', t.Finding, N'REVIEW', N'TISSUE_FINDING_TEXT_UNMAPPED',
@@ -199,6 +206,7 @@ BEGIN TRY
 
     INSERT INTO legacy.IdCrosswalk (SourceSystem, SourceTable, SourceKey, TargetTable, TargetId, LoadRunId)
     SELECT N'ZAPHOD', N'tblPathologyDiagnoses', CAST(PathologyDiagnosisID AS nvarchar(20)), N'path.PathologyDiagnosis', DiagnosisEntryId, @run FROM #MapD;
+    SET @msg = CONCAT(N'   230: diagnoses loaded (', DATEDIFF(second, @t0, SYSDATETIME()), N' s)'); RAISERROR(@msg, 0, 1) WITH NOWAIT;
 
     /* ---- gross-to-micro correlation (Zaphod links a PATHOLOGY finding, which is a copy of a necropsy finding) ---- */
     SELECT dd.DiagnosisEntryId, nf.TargetId AS NecropsyFindingId, cr.PathologyDiagnosisID,
@@ -222,15 +230,25 @@ BEGIN TRY
     SET @cCorr = @@ROWCOUNT;
     DROP TABLE #Corr;
 
-    -- correlations with a diagnosis or finding that was not loaded
+    SET @msg = CONCAT(N'   230: correlations loaded (', DATEDIFF(second, @t0, SYSDATETIME()), N' s)'); RAISERROR(@msg, 0, 1) WITH NOWAIT;
+
+    -- correlations with a diagnosis or finding that was not loaded (pathology findings whose necropsy finding loaded are
+    -- listed once, then joined: a per-correlation search of the stage tables was far too slow on larger loads)
+    SELECT DISTINCT CAST(pf.PathologyFindingID AS int) AS PathologyFindingID
+    INTO #LoadedFinding
+    FROM stage.ZAP_tblPathologyFindings AS pf
+    JOIN legacy.IdCrosswalk AS nf ON nf.SourceSystem = N'ZAPHOD' AND nf.SourceTable = N'tblNecropsyFindings' AND nf.SourceKey = CAST(pf.NecropsyFindingID AS nvarchar(20));
+    CREATE UNIQUE CLUSTERED INDEX IX_LoadedFinding ON #LoadedFinding (PathologyFindingID);
+
     INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)
     SELECT @run, N'ZAPHOD', N'tblPathologyCorrelation', CAST(cr.PathologyDiagnosisID AS nvarchar(20)), N'SKIPPED', N'CORRELATION_NOT_LOADED',
            N'The correlated diagnosis or necropsy finding was not loaded.'
     FROM stage.ZAP_tblPathologyCorrelation AS cr
+    LEFT JOIN legacy.IdCrosswalk AS dx ON dx.SourceSystem = N'ZAPHOD' AND dx.SourceTable = N'tblPathologyDiagnoses' AND dx.SourceKey = CAST(cr.PathologyDiagnosisID AS nvarchar(20))
+    LEFT JOIN #LoadedFinding AS lf ON lf.PathologyFindingID = CAST(cr.PathologyFindingId AS int)
     WHERE EXISTS (SELECT 1 FROM #Sig)                                    -- only meaningful when cases were loaded in this run
-      AND (NOT EXISTS (SELECT 1 FROM legacy.IdCrosswalk AS dx WHERE dx.SourceSystem = N'ZAPHOD' AND dx.SourceTable = N'tblPathologyDiagnoses' AND dx.SourceKey = CAST(cr.PathologyDiagnosisID AS nvarchar(20)))
-           OR NOT EXISTS (SELECT 1 FROM stage.ZAP_tblPathologyFindings AS pf JOIN legacy.IdCrosswalk AS nf ON nf.SourceSystem = N'ZAPHOD' AND nf.SourceTable = N'tblNecropsyFindings' AND nf.SourceKey = CAST(pf.NecropsyFindingID AS nvarchar(20))
-                          WHERE pf.PathologyFindingID = cr.PathologyFindingId));
+      AND (dx.SourceKey IS NULL OR lf.PathologyFindingID IS NULL);
+    DROP TABLE #LoadedFinding;
 
     /* ---- cause of death: 1. link when the case has that diagnosis in that organ (organ matched by name) ---- */
     UPDATE pc SET CauseOfDeathKind = N'DIAGNOSIS', CauseOfDeathDiagnosisEntryId = hit.DiagnosisEntryId
@@ -262,6 +280,7 @@ BEGIN TRY
                  ORDER BY d.DiagnosisEntryId) AS hit
     WHERE sg.CauseOfDeathID IS NOT NULL AND pc.CauseOfDeathDiagnosisEntryId IS NULL;
     SET @cCod = @cCod + @@ROWCOUNT;
+    SET @msg = CONCAT(N'   230: cause of death linked (', DATEDIFF(second, @t0, SYSDATETIME()), N' s)'); RAISERROR(@msg, 0, 1) WITH NOWAIT;
 
     -- 3. not a recorded diagnosis: the kind from COD_KIND (diagnosis text first, then the organ name), and in every
     --    such case Zaphod's words in front of the comment, so they are not lost
@@ -305,7 +324,7 @@ BEGIN TRY
             N'Zaphod fields with no column in the new schema were not loaded: diagnosis HN code and quantity/observations, tissue Code. They stay in the stage tables.');
 
     COMMIT TRANSACTION;
-    DROP TABLE IF EXISTS #P, #T, #MapT, #D, #MapD, #Sig, #Corr;
+    DROP TABLE IF EXISTS #P, #T, #MapT, #D, #MapD, #Sig, #Corr, #AnimalDone;
 
     UPDATE legacy.LoadRun SET Status = N'SUCCEEDED', FinishedAt = sysutcdatetime(),
            RowCountsJson = CONCAT(N'{"cases":', @cCase, N',"tissues":', @cTissue, N',"diagnoses":', @cDiag, N',"correlations":', @cCorr, N',"causeOfDeathLinked":', @cCod, N'}')

@@ -3,8 +3,8 @@
    Explains what the last load left behind, so the loaders and translation tables can be fixed before the next
    rehearsal. Nothing is changed. Run after run_all.sql with:
      Invoke-SqlFile.ps1 -ConfigPath ..\config\sources.psd1 -File ..\sql\920_review_rehearsal.sql
-   Output (migration\out\runs\<date-time>-920_review_rehearsal\) holds codes, counts, MHL and request numbers and
-   Zaphod vocabulary words only: no investigator or animal-owner names.
+   Output (migration\out\runs\<date-time>-920_review_rehearsal\) holds codes, counts, MHL and request numbers,
+   Zaphod vocabulary words and protocol-step wording shared by five or more protocols: no investigator or owner names.
    ============================================================================= */
 SET NOCOUNT ON;
 
@@ -75,6 +75,12 @@ FROM (SELECT CASE WHEN h.CauseOfDeathID IS NULL THEN N'NULL'
 GROUP BY q.CauseOfDeathID, q.CODOrganID
 ORDER BY Headers DESC;
 
+-- (each animal's Zaphod diagnoses, grouped once: a per-case search of the stage tables was too slow on larger loads)
+SELECT DISTINCT CAST(UPPER(LTRIM(RTRIM(o.PHLNbr))) AS nvarchar(200)) AS PhlKey, CAST(d.DiagnosisID AS int) AS DiagnosisID, CAST(o.OrganID AS int) AS OrganID
+INTO #AnimalDx
+FROM stage.ZAP_tblPathologyOrgans AS o JOIN stage.ZAP_tblPathologyDiagnoses AS d ON d.PathologyOrganID = o.PathologyOrganID;
+CREATE CLUSTERED INDEX IX_AnimalDx ON #AnimalDx (PhlKey, DiagnosisID, OrganID);
+
 SELECT TOP (40) zo.Organ AS CodOrgan, zd.Diagnosis AS CodDiagnosis, COUNT(*) AS UnlinkedCases,
        SUM(f.DxOnAnimal) AS DiagnosisRecordedOnTheAnimal, SUM(f.DxOnOrgan) AS DiagnosisRecordedOnThatOrgan
 FROM path.PathologyCase AS pc
@@ -83,12 +89,11 @@ JOIN stage.ZAP_tblPathologyHeaders AS h ON UPPER(LTRIM(RTRIM(h.PHLNbr))) = cx.So
 LEFT JOIN stage.ZAP_tblOrgans AS zo ON zo.OrganID = h.CODOrganID
 LEFT JOIN stage.ZAP_tblDiagnosis AS zd ON zd.DiagnosisID = h.CauseOfDeathID
 CROSS APPLY (SELECT
-    CASE WHEN EXISTS (SELECT 1 FROM stage.ZAP_tblPathologyOrgans AS o JOIN stage.ZAP_tblPathologyDiagnoses AS d ON d.PathologyOrganID = o.PathologyOrganID
-                      WHERE UPPER(LTRIM(RTRIM(o.PHLNbr))) = cx.SourceKey AND d.DiagnosisID = h.CauseOfDeathID) THEN 1 ELSE 0 END AS DxOnAnimal,
-    CASE WHEN EXISTS (SELECT 1 FROM stage.ZAP_tblPathologyOrgans AS o JOIN stage.ZAP_tblPathologyDiagnoses AS d ON d.PathologyOrganID = o.PathologyOrganID
-                      WHERE UPPER(LTRIM(RTRIM(o.PHLNbr))) = cx.SourceKey AND d.DiagnosisID = h.CauseOfDeathID AND o.OrganID = h.CODOrganID) THEN 1 ELSE 0 END AS DxOnOrgan) AS f
+    CASE WHEN EXISTS (SELECT 1 FROM #AnimalDx AS x WHERE x.PhlKey = cx.SourceKey AND x.DiagnosisID = h.CauseOfDeathID) THEN 1 ELSE 0 END AS DxOnAnimal,
+    CASE WHEN EXISTS (SELECT 1 FROM #AnimalDx AS x WHERE x.PhlKey = cx.SourceKey AND x.DiagnosisID = h.CauseOfDeathID AND x.OrganID = h.CODOrganID) THEN 1 ELSE 0 END AS DxOnOrgan) AS f
 WHERE h.CauseOfDeathID > 0 AND pc.CauseOfDeathDiagnosisEntryId IS NULL          -- Zaphod stores 0 for none
 GROUP BY zo.Organ, zd.Diagnosis ORDER BY UnlinkedCases DESC;
+DROP TABLE #AnimalDx;
 
 SELECT COALESCE(pc.CauseOfDeathKind, N'(no kind)') AS CauseOfDeathKind,
        CASE WHEN pc.CauseOfDeathComment LIKE N'Zaphod cause of death:%' THEN N'Zaphod words kept in comment' ELSE N'-' END AS Words,
@@ -99,14 +104,16 @@ GROUP BY COALESCE(pc.CauseOfDeathKind, N'(no kind)'),
 ORDER BY Cases DESC;
 
 /* ---- F. tissues and diagnoses of loaded cases that did not load ---- */
-SELECT zo.Organ AS ZaphodOrgan, CASE WHEN ro.OrganCode IS NULL THEN N'organ name not in ref.Organ' ELSE N'organ known' END AS OrganState, COUNT(*) AS Tissues
+SELECT o.OrganID AS ZaphodOrganID, zo.OrganCode AS LoadedAs,
+       CASE WHEN zo.OrganID IS NULL THEN N'id not in tblOrgans' WHEN ro.OrganCode IS NULL THEN N'no organ name (no ZAPHOD_ORGAN row)' ELSE N'organ known' END AS OrganState,
+       COUNT(*) AS Tissues
 FROM stage.ZAP_tblPathologyOrgans AS o
 JOIN legacy.IdCrosswalk AS cx ON cx.SourceSystem = N'ZAPHOD' AND cx.SourceTable = N'tblPathologyHeaders' AND cx.SourceKey = UPPER(LTRIM(RTRIM(o.PHLNbr)))
 LEFT JOIN legacy.IdCrosswalk AS tx ON tx.SourceSystem = N'ZAPHOD' AND tx.SourceTable = N'tblPathologyOrgans' AND tx.SourceKey = CAST(o.PathologyOrganID AS nvarchar(20))
-LEFT JOIN stage.ZAP_tblOrgans AS zo ON zo.OrganID = o.OrganID
-LEFT JOIN ref.Organ AS ro ON ro.OrganCode = LEFT(NULLIF(LTRIM(RTRIM(zo.Organ)), N''), 40)
+LEFT JOIN stage.vZapOrgan AS zo ON zo.OrganID = o.OrganID
+LEFT JOIN ref.Organ AS ro ON ro.OrganCode = zo.OrganCode
 WHERE tx.TargetId IS NULL
-GROUP BY zo.Organ, CASE WHEN ro.OrganCode IS NULL THEN N'organ name not in ref.Organ' ELSE N'organ known' END
+GROUP BY o.OrganID, zo.OrganCode, CASE WHEN zo.OrganID IS NULL THEN N'id not in tblOrgans' WHEN ro.OrganCode IS NULL THEN N'no organ name (no ZAPHOD_ORGAN row)' ELSE N'organ known' END
 ORDER BY Tissues DESC;
 
 SELECT TOP (40) zd.Diagnosis AS ZaphodDiagnosis, zd.Code AS ZaphodCode,
@@ -171,8 +178,8 @@ SELECT CASE WHEN nx.TargetId IS NULL THEN N'animal has no migrated necropsy (not
 FROM stage.ZAP_tblNecropsyOrgans AS o
 LEFT JOIN legacy.IdCrosswalk AS c ON c.SourceSystem = N'ZAPHOD' AND c.SourceTable = N'tblNecropsyOrgans' AND c.SourceKey = CAST(o.NecropsyOrganID AS nvarchar(20))
 LEFT JOIN legacy.IdCrosswalk AS nx ON nx.SourceSystem = N'ZAPHOD' AND nx.SourceTable = N'tblNecropsyHeaders' AND nx.SourceKey = UPPER(LTRIM(RTRIM(o.PHLNbr)))
-LEFT JOIN stage.ZAP_tblOrgans AS zo ON zo.OrganID = o.OrganID
-LEFT JOIN ref.Organ AS ro ON ro.OrganCode = LEFT(NULLIF(LTRIM(RTRIM(zo.Organ)), N''), 40)
+LEFT JOIN stage.vZapOrgan AS zo ON zo.OrganID = o.OrganID
+LEFT JOIN ref.Organ AS ro ON ro.OrganCode = zo.OrganCode
 WHERE c.TargetId IS NULL
 GROUP BY CASE WHEN nx.TargetId IS NULL THEN N'animal has no migrated necropsy (not matched)'
               WHEN ro.OrganCode IS NULL THEN N'organ name not in ref.Organ'
@@ -204,7 +211,76 @@ SELECT Item, N FROM (
     UNION ALL SELECT 4, N'MHL numbers on several unrelated requests (not linked)',
            (SELECT COUNT(*) FROM (SELECT PhlNumber FROM lims.Subject WHERE IsLegacy = 1 AND OriginSubjectId IS NULL
                                   GROUP BY PhlNumber HAVING COUNT(*) > 1) AS d)
+    UNION ALL SELECT 5, N'PA-lab requests linked to the HP request they copy',
+           (SELECT COUNT(*) FROM lims.Request AS q JOIN legacy.RequestSource AS rs ON rs.RequestId = q.RequestId
+            JOIN legacy.RequestSource AS hs ON hs.RequestId = q.FollowOfRequestId
+            WHERE q.IsLegacy = 1 AND rs.LegacyLab = N'PA' AND hs.LegacyLab = N'HP')
+    UNION ALL SELECT 6, N'PA-lab lines pointing at an HP line',
+           (SELECT COUNT(*) FROM lims.Subject AS s JOIN lims.Request AS q ON q.RequestId = s.RequestId
+            JOIN lims.Subject AS o ON o.SubjectId = s.OriginSubjectId JOIN lims.Request AS oq ON oq.RequestId = o.RequestId
+            WHERE s.IsLegacy = 1 AND q.LabCode = N'PA' AND oq.LabCode = N'HP')
+    UNION ALL SELECT 7, N'Zaphod animals loaded on a PA-lab line',
+           (SELECT COUNT(*) FROM legacy.AnimalSource AS a JOIN lims.Subject AS s ON s.SubjectId = a.SubjectId
+            JOIN lims.Request AS q ON q.RequestId = s.RequestId WHERE q.LabCode = N'PA')
 ) AS x ORDER BY k;
+
+/* ---- K. Zaphod organ 0 (no name): what its necropsy rows and protocol steps hold (for open question 118) ---- */
+SELECT COALESCE(NULLIF(LTRIM(RTRIM(o.Code)), N''), N'(blank)') AS NecropsyOrganCode,
+       COUNT(*) AS NecropsyRows,
+       SUM(CASE WHEN NULLIF(LTRIM(RTRIM(o.BlockNbr)), N'') IS NOT NULL THEN 1 ELSE 0 END) AS WithBlock,
+       SUM(CASE WHEN NULLIF(LTRIM(RTRIM(o.Observations)), N'') IS NOT NULL THEN 1 ELSE 0 END) AS WithObservations,
+       SUM(CASE WHEN f.NecropsyOrganID IS NOT NULL THEN 1 ELSE 0 END) AS WithFindings,
+       SUM(CASE WHEN p.NecropsyOrganID IS NOT NULL THEN 1 ELSE 0 END) AS ReadInPathology
+FROM stage.ZAP_tblNecropsyOrgans AS o
+LEFT JOIN (SELECT DISTINCT NecropsyOrganID FROM stage.ZAP_tblNecropsyFindings) AS f ON f.NecropsyOrganID = o.NecropsyOrganID
+LEFT JOIN (SELECT DISTINCT NecropsyOrganID FROM stage.ZAP_tblPathologyOrgans) AS p ON p.NecropsyOrganID = o.NecropsyOrganID
+WHERE o.OrganID = 0
+GROUP BY COALESCE(NULLIF(LTRIM(RTRIM(o.Code)), N''), N'(blank)');
+
+SELECT COUNT(*) AS ProtocolStepsOnOrgan0, COUNT(DISTINCT s.ProtocolID) AS Protocols,
+       SUM(CASE WHEN NULLIF(LTRIM(RTRIM(s.Description)), N'') IS NULL THEN 1 ELSE 0 END) AS WithoutWording
+FROM stage.ZAP_tblNecropsyProtocolSteps AS s WHERE s.OrganID = 0;
+
+-- wording only when five or more protocols share it (generic instructions, never one study's notes)
+SELECT TOP (25) LEFT(LTRIM(RTRIM(s.Description)), 80) AS StepWording, COUNT(*) AS ProtocolSteps,
+       COUNT(DISTINCT s.ProtocolID) AS Protocols
+FROM stage.ZAP_tblNecropsyProtocolSteps AS s
+WHERE s.OrganID = 0 AND NULLIF(LTRIM(RTRIM(s.Description)), N'') IS NOT NULL
+GROUP BY LEFT(LTRIM(RTRIM(s.Description)), 80)
+HAVING COUNT(DISTINCT s.ProtocolID) >= 5
+ORDER BY ProtocolSteps DESC;
+
+SELECT COUNT(*) AS OrganMeasurementRowsOnOrgan0, SUM(CASE WHEN TRY_CAST(OrganWeight AS decimal(9,4)) > 0 THEN 1 ELSE 0 END) AS WithWeight
+FROM stage.ZAP_tblOrganMeasurements WHERE OrganID = 0;
+
+SELECT TOP (25) zd.Diagnosis AS GeneralDiagnosisInZaphod, zd.Code
+FROM stage.ZAP_tblDiagnosis AS zd WHERE zd.OrganID = 0 AND NULLIF(LTRIM(RTRIM(zd.Diagnosis)), N'') IS NOT NULL
+ORDER BY zd.Diagnosis;
+
+/* ---- L. necropsy findings that did not load, and why ---- */
+SELECT q.Problem, q.SourceCode, COUNT(*) AS Findings,
+       SUM(q.AnimalHasThatOrgan) AS AnimalHasThatOrganLoaded, SUM(q.InPathology) AS CopiedToPathology
+FROM (
+    SELECT CASE WHEN f.NecropsyOrganID IS NULL THEN N'no necropsy organ id'
+                WHEN f.NecropsyOrganID = 0 THEN N'necropsy organ id 0'
+                WHEN so.NecropsyOrganID IS NULL THEN N'its organ row is not in the copy (deleted in Zaphod?)'
+                WHEN UPPER(LTRIM(RTRIM(so.PHLNbr))) <> UPPER(LTRIM(RTRIM(f.PHLNbr))) THEN N'its organ row belongs to another MHL number'
+                ELSE N'organ row copied but not loaded' END AS Problem,
+           COALESCE(NULLIF(LTRIM(RTRIM(f.SourceCode)), N''), N'(blank)') AS SourceCode,
+           CASE WHEN alt.PhlKey IS NOT NULL THEN 1 ELSE 0 END AS AnimalHasThatOrgan,
+           CASE WHEN pf.NecropsyFindingID IS NOT NULL THEN 1 ELSE 0 END AS InPathology
+    FROM stage.ZAP_tblNecropsyFindings AS f
+    LEFT JOIN legacy.IdCrosswalk AS x ON x.SourceSystem = N'ZAPHOD' AND x.SourceTable = N'tblNecropsyFindings' AND x.SourceKey = CAST(f.NecropsyFindingID AS nvarchar(20))
+    LEFT JOIN stage.ZAP_tblNecropsyOrgans AS so ON so.NecropsyOrganID = f.NecropsyOrganID
+    LEFT JOIN (SELECT DISTINCT UPPER(LTRIM(RTRIM(o.PHLNbr))) AS PhlKey, o.OrganID
+               FROM stage.ZAP_tblNecropsyOrgans AS o
+               JOIN legacy.IdCrosswalk AS xo ON xo.SourceSystem = N'ZAPHOD' AND xo.SourceTable = N'tblNecropsyOrgans' AND xo.SourceKey = CAST(o.NecropsyOrganID AS nvarchar(20))) AS alt
+           ON alt.PhlKey = UPPER(LTRIM(RTRIM(f.PHLNbr))) AND alt.OrganID = f.OrganID
+    LEFT JOIN (SELECT DISTINCT NecropsyFindingID FROM stage.ZAP_tblPathologyFindings) AS pf ON pf.NecropsyFindingID = f.NecropsyFindingID
+    WHERE x.SourceKey IS NULL
+) AS q
+GROUP BY q.Problem, q.SourceCode
+ORDER BY Findings DESC;
 
 /* ---- I. every other issue, in full ---- */
 SELECT TOP (200) SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail

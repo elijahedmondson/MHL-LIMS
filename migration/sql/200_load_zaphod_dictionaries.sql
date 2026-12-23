@@ -11,12 +11,27 @@
        laterality): terms are added if missing, never changed.
      * Trim protocols and the extra columns of necropsy protocol steps (fixative, freeze, measure organ) have no
        table in the new schema yet; they stay in the stage tables.
+     * Zaphod organ ids with no name (organ 0) get a name from legacy.MapValue ZAPHOD_ORGAN (stage.vZapOrgan, used by
+       200, 220 and 230), loaded as an inactive organ. Zaphod offers organ-0 diagnoses only in its cause-of-death list
+       (Pathology.vb LoadCauseOfDeathCombobox), so they are tied to that placeholder organ, not made general.
+       Protocol steps on organ 0 are not loaded (their wording has no column yet; counted in PROTOCOL_STEP_WITHOUT_ORGAN).
    Needs: 100_load_reference.sql, Zaphod stage tables.
    ============================================================================= */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
+GO
+
+-- Zaphod organ id -> LIMS organ name: Zaphod's own name, else the ZAPHOD_ORGAN map (for organ 0, which has no name).
+CREATE OR ALTER VIEW stage.vZapOrgan
+AS
+SELECT CAST(z.OrganID AS int) AS OrganID,
+       COALESCE(LEFT(NULLIF(LTRIM(RTRIM(z.Organ)), N''), 40),
+                (SELECT LEFT(m.TargetValue, 40) FROM legacy.MapValue AS m
+                 WHERE m.MapName = N'ZAPHOD_ORGAN' AND m.SourceValue = CAST(CAST(z.OrganID AS int) AS nvarchar(20)))) AS OrganCode,
+       CAST(CASE WHEN NULLIF(LTRIM(RTRIM(z.Organ)), N'') IS NULL THEN 1 ELSE 0 END AS bit) AS NameFromMap
+FROM stage.ZAP_tblOrgans AS z;
 GO
 
 DECLARE @run int;
@@ -30,16 +45,25 @@ BEGIN TRY
     /* ---- organs ---- */
     UPDATE o SET LegacyZaphodOrganId = z.OrganID
     FROM ref.Organ AS o
-    JOIN (SELECT LEFT(NULLIF(LTRIM(RTRIM(Organ)), N''), 40) AS Name, MIN(CAST(OrganID AS int)) AS OrganID FROM stage.ZAP_tblOrgans GROUP BY LEFT(NULLIF(LTRIM(RTRIM(Organ)), N''), 40)) AS z
+    JOIN (SELECT OrganCode AS Name, MIN(OrganID) AS OrganID FROM stage.vZapOrgan WHERE OrganCode IS NOT NULL GROUP BY OrganCode) AS z
       ON z.Name = o.OrganCode
     WHERE o.LegacyZaphodOrganId IS NULL;
 
     INSERT INTO ref.Organ (OrganCode, IsPaired, SortOrder, LegacyZaphodOrganId, IsActive)
-    SELECT z.Name, 0, 0, z.OrganID, 1                       -- IsPaired unknown: set from the paired-organ list in the admin screen
-    FROM (SELECT LEFT(NULLIF(LTRIM(RTRIM(Organ)), N''), 40) AS Name, MIN(CAST(OrganID AS int)) AS OrganID
-          FROM stage.ZAP_tblOrgans GROUP BY LEFT(NULLIF(LTRIM(RTRIM(Organ)), N''), 40)) AS z
-    WHERE z.Name IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ref.Organ AS o WHERE o.OrganCode = z.Name);
+    SELECT z.Name, 0, 0, z.OrganID, z.IsActive              -- IsPaired unknown: set from the paired-organ list in the admin screen
+    FROM (SELECT OrganCode AS Name, MIN(OrganID) AS OrganID,
+                 MAX(CASE WHEN NameFromMap = 1 THEN 0 ELSE 1 END) AS IsActive          -- a mapped placeholder (organ 0) is inactive
+          FROM stage.vZapOrgan WHERE OrganCode IS NOT NULL GROUP BY OrganCode) AS z
+    WHERE NOT EXISTS (SELECT 1 FROM ref.Organ AS o WHERE o.OrganCode = z.Name);
     SET @cOrgan = @@ROWCOUNT;
+
+    DELETE FROM legacy.LoadIssue WHERE SourceSystem = N'ZAPHOD' AND IssueCode = N'ORGAN_WITHOUT_NAME';
+    INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)
+    SELECT @run, N'ZAPHOD', N'tblOrgans', CAST(v.OrganID AS nvarchar(20)),
+           CASE WHEN v.OrganCode IS NULL THEN N'SKIPPED' ELSE N'REVIEW' END, N'ORGAN_WITHOUT_NAME',
+           CASE WHEN v.OrganCode IS NULL THEN N'Zaphod organ with no name and no ZAPHOD_ORGAN map row; necropsy and pathology rows on it are not loaded.'
+                ELSE CONCAT(N'Zaphod organ with no name, loaded as "', v.OrganCode, N'" (legacy.MapValue ZAPHOD_ORGAN; open question 118).') END
+    FROM stage.vZapOrgan AS v WHERE v.NameFromMap = 1;
 
     /* ---- diagnoses: one per term; organs through ref.DiagnosisOrgan ----
        tblDiagnosis.Code (char(2)) is what Zaphod asks for when the diagnosis is entered (Organs.vb ValidateCode,
@@ -82,8 +106,8 @@ BEGIN TRY
     SELECT DISTINCT d.DiagnosisId, o.OrganCode
     FROM stage.ZAP_tblDiagnosis AS z
     JOIN ref.Diagnosis AS d ON d.Term = LEFT(NULLIF(LTRIM(RTRIM(z.Diagnosis)), N''), 120)
-    JOIN stage.ZAP_tblOrgans AS zo ON zo.OrganID = z.OrganID
-    JOIN ref.Organ AS o ON o.OrganCode = LEFT(NULLIF(LTRIM(RTRIM(zo.Organ)), N''), 40)
+    JOIN stage.vZapOrgan AS zo ON zo.OrganID = z.OrganID
+    JOIN ref.Organ AS o ON o.OrganCode = zo.OrganCode
     WHERE NOT EXISTS (SELECT 1 FROM ref.DiagnosisOrgan AS x WHERE x.DiagnosisId = d.DiagnosisId AND x.OrganCode = o.OrganCode);
     SET @cDiagOrgan = @@ROWCOUNT;
 
@@ -145,11 +169,19 @@ BEGIN TRY
                  ROW_NUMBER() OVER (PARTITION BY s.ProtocolID ORDER BY s.Sequence, s.OrganID) AS Seq
           FROM stage.ZAP_tblNecropsyProtocolSteps AS s) AS st
     JOIN legacy.IdCrosswalk AS x ON x.SourceSystem = N'ZAPHOD' AND x.SourceTable = N'tblNecropsyProtocols' AND x.SourceKey = CAST(st.ProtocolID AS nvarchar(20))
-    JOIN stage.ZAP_tblOrgans AS zo ON zo.OrganID = st.OrganID
-    JOIN ref.Organ AS o ON o.OrganCode = LEFT(NULLIF(LTRIM(RTRIM(zo.Organ)), N''), 40)
+    JOIN stage.vZapOrgan AS zo ON zo.OrganID = st.OrganID AND zo.NameFromMap = 0       -- steps on nameless organ 0: not loaded
+    JOIN ref.Organ AS o ON o.OrganCode = zo.OrganCode
     WHERE NOT EXISTS (SELECT 1 FROM path.NecropsyProtocolOrgan AS e WHERE e.ProtocolId = x.TargetId)    -- never touch a protocol that already has steps
       AND x.TargetId IN (SELECT ProtocolId FROM path.NecropsyProtocol WHERE LegacyZaphodProtocolId = CAST(st.ProtocolID AS int));
     SET @cStep = @@ROWCOUNT;
+
+    DELETE FROM legacy.LoadIssue WHERE SourceSystem = N'ZAPHOD' AND IssueCode = N'PROTOCOL_STEP_WITHOUT_ORGAN';
+    INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, Severity, IssueCode, Detail)
+    SELECT @run, N'ZAPHOD', N'tblNecropsyProtocolSteps', N'INFO', N'PROTOCOL_STEP_WITHOUT_ORGAN',
+           CONCAT(COUNT(*), N' necropsy protocol steps on Zaphod organ 0 (no organ) were not loaded: the LIMS protocol has organs only, and the step wording has no column yet. They stay in the stage table.')
+    FROM stage.ZAP_tblNecropsyProtocolSteps AS s
+    JOIN stage.vZapOrgan AS zo ON zo.OrganID = s.OrganID AND zo.NameFromMap = 1
+    HAVING COUNT(*) > 0;
 
     COMMIT TRANSACTION;
 

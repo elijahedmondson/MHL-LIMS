@@ -28,11 +28,12 @@ GO
 
 DECLARE @run int;
 DECLARE @cSigned int = 0, @cBlocked int = 0;
+DECLARE @t0 datetime2(0) = SYSDATETIME(), @msg nvarchar(400);   -- progress lines (RAISERROR ... WITH NOWAIT shows them at once)
 INSERT INTO legacy.LoadRun (SourceSystem, Notes) VALUES (N'ZAPHOD', N'235_sign_pathology_cases.sql');
 SET @run = SCOPE_IDENTITY();
 
 BEGIN TRY
-    DROP TABLE IF EXISTS #C;
+    DROP TABLE IF EXISTS #C, #StT, #StD, #StC, #Unm, #LdT, #LdD, #LdC, #AnimalDone;
     BEGIN TRANSACTION;
 
     DECLARE @mig int = (SELECT UserId FROM sec.AppUser WHERE AdAccount = N'LEGACY\MIGRATION');
@@ -40,6 +41,55 @@ BEGIN TRY
 
     -- these issues describe the current state, so earlier rows are replaced
     DELETE FROM legacy.LoadIssue WHERE SourceSystem = N'ZAPHOD' AND IssueCode = N'SIGN_BLOCKED';
+
+    -- counts grouped once per table (per-case subqueries over the stage tables do not scale to the full load)
+    SELECT CAST(UPPER(LTRIM(RTRIM(o.PHLNbr))) AS nvarchar(200)) AS PhlKey, COUNT(*) AS N
+    INTO #StT FROM stage.ZAP_tblPathologyOrgans AS o GROUP BY UPPER(LTRIM(RTRIM(o.PHLNbr)));
+    SELECT CAST(UPPER(LTRIM(RTRIM(o.PHLNbr))) AS nvarchar(200)) AS PhlKey, COUNT(*) AS N
+    INTO #StD FROM stage.ZAP_tblPathologyOrgans AS o JOIN stage.ZAP_tblPathologyDiagnoses AS d ON d.PathologyOrganID = o.PathologyOrganID
+    GROUP BY UPPER(LTRIM(RTRIM(o.PHLNbr)));
+    -- correlated gross findings; a correlation whose finding row is missing (or has no necropsy finding) counts on its own, so it blocks
+    SELECT CAST(UPPER(LTRIM(RTRIM(o.PHLNbr))) AS nvarchar(200)) AS PhlKey,
+           COUNT(DISTINCT COALESCE(CAST(pf.NecropsyFindingID AS nvarchar(30)), CONCAT(N'missing:', cr.PathologyFindingId))) AS N
+    INTO #StC
+    FROM stage.ZAP_tblPathologyOrgans AS o JOIN stage.ZAP_tblPathologyDiagnoses AS d ON d.PathologyOrganID = o.PathologyOrganID
+      JOIN stage.ZAP_tblPathologyCorrelation AS cr ON cr.PathologyDiagnosisID = d.PathologyDiagnosisID
+      LEFT JOIN stage.ZAP_tblPathologyFindings AS pf ON pf.PathologyFindingID = cr.PathologyFindingId
+    GROUP BY UPPER(LTRIM(RTRIM(o.PHLNbr)));
+    SELECT CAST(UPPER(LTRIM(RTRIM(o.PHLNbr))) AS nvarchar(200)) AS PhlKey, COUNT(*) AS N
+    INTO #Unm
+    FROM stage.ZAP_tblPathologyOrgans AS o
+    JOIN stage.ZAP_tblPathologyDiagnoses AS d ON d.PathologyOrganID = o.PathologyOrganID
+    JOIN legacy.IdCrosswalk AS dc ON dc.SourceSystem = N'ZAPHOD' AND dc.SourceTable = N'tblPathologyDiagnoses' AND dc.SourceKey = CAST(d.PathologyDiagnosisID AS nvarchar(20))
+    JOIN path.PathologyDiagnosis AS p ON p.DiagnosisEntryId = dc.TargetId
+    LEFT JOIN stage.ZAP_tblNeoplasm AS ne ON ne.NeoplasmID = d.NeoplasmID
+    LEFT JOIN legacy.MapValue AS nm ON nm.MapName = N'NEOPLASM' AND nm.SourceValue = LTRIM(RTRIM(ne.Neoplasm))
+    LEFT JOIN stage.ZAP_tblSeverity AS sv ON sv.SeverityID = d.SeverityID
+    LEFT JOIN legacy.MapValue AS sm ON sm.MapName = N'SEVERITY' AND sm.SourceValue = LTRIM(RTRIM(sv.Severity))
+    WHERE (NULLIF(LTRIM(RTRIM(ne.Neoplasm)), N'') IS NOT NULL AND nm.TargetValue IS NULL)
+       OR (p.IsNeoplasm = 0 AND NULLIF(LTRIM(RTRIM(sv.Severity)), N'') IS NOT NULL AND sm.TargetValue IS NULL)
+    GROUP BY UPPER(LTRIM(RTRIM(o.PHLNbr)));
+    SELECT t.PathologyCaseId, COUNT(*) AS Tissues,
+           SUM(CASE WHEN t.Result IN (N'NSL', N'LESIONS') THEN 1 ELSE 0 END) AS ReadT,
+           SUM(CASE WHEN t.Result = N'PENDING' THEN 1 ELSE 0 END) AS PendingT
+    INTO #LdT FROM path.PathologyTissue AS t GROUP BY t.PathologyCaseId;
+    SELECT t.PathologyCaseId, COUNT(*) AS N
+    INTO #LdD FROM path.PathologyDiagnosis AS d JOIN path.PathologyTissue AS t ON t.PathologyTissueId = d.PathologyTissueId GROUP BY t.PathologyCaseId;
+    SELECT t2.PathologyCaseId, COUNT(*) AS N
+    INTO #LdC FROM path.PathologyCorrelation AS c2 JOIN path.PathologyDiagnosis AS d2 ON d2.DiagnosisEntryId = c2.DiagnosisEntryId
+      JOIN path.PathologyTissue AS t2 ON t2.PathologyTissueId = d2.PathologyTissueId GROUP BY t2.PathologyCaseId;
+    CREATE CLUSTERED INDEX IX_StT ON #StT (PhlKey);
+    CREATE CLUSTERED INDEX IX_StD ON #StD (PhlKey);
+    CREATE CLUSTERED INDEX IX_StC ON #StC (PhlKey);
+    CREATE CLUSTERED INDEX IX_Unm ON #Unm (PhlKey);
+    CREATE CLUSTERED INDEX IX_LdT ON #LdT (PathologyCaseId);
+    CREATE CLUSTERED INDEX IX_LdD ON #LdD (PathologyCaseId);
+    CREATE CLUSTERED INDEX IX_LdC ON #LdC (PathologyCaseId);
+    -- Zaphod's "pathology complete" flag per animal, worked out once (legacy.fnBit is a scalar function)
+    SELECT CAST(UPPER(LTRIM(RTRIM(PHLNbr))) AS nvarchar(200)) AS PhlKey, MAX(CASE WHEN legacy.fnBit(PathologyComplete) = 1 THEN 1 ELSE 0 END) AS PathologyComplete
+    INTO #AnimalDone FROM stage.ZAP_tblAnimals GROUP BY UPPER(LTRIM(RTRIM(PHLNbr)));
+    CREATE UNIQUE CLUSTERED INDEX IX_AnimalDone ON #AnimalDone (PhlKey);
+    SET @msg = CONCAT(N'   235: counts ready (', DATEDIFF(second, @t0, SYSDATETIME()), N' s)'); RAISERROR(@msg, 0, 1) WITH NOWAIT;
 
     SELECT x.PathologyCaseId, x.PhlNo, x.CompletedAt, x.ZaphodComplete,
            x.StageTissues, x.LoadedTissues, x.StageDiagnoses, x.LoadedDiagnoses, x.StageCorrelations, x.LoadedCorrelations, x.CodUnlinked, x.PendingTissues, x.UnmappedDiagnoses,
@@ -53,43 +103,31 @@ BEGIN TRY
         SELECT pc.PathologyCaseId, cx.SourceKey AS PhlNo,
                CASE WHEN h.DateCompleted >= '1990-01-01' AND h.DateCompleted <= SYSDATETIME() THEN CAST(h.DateCompleted AS datetime2(0)) END AS CompletedAt,
                COALESCE(an.PathologyComplete, 0) AS ZaphodComplete,
-               (SELECT COUNT(*) FROM stage.ZAP_tblPathologyOrgans AS o WHERE UPPER(LTRIM(RTRIM(o.PHLNbr))) = cx.SourceKey) AS StageTissues,
-               (SELECT COUNT(*) FROM path.PathologyTissue AS t WHERE t.PathologyCaseId = pc.PathologyCaseId) AS LoadedTissues,
-               (SELECT COUNT(*) FROM path.PathologyTissue AS t WHERE t.PathologyCaseId = pc.PathologyCaseId AND t.Result IN (N'NSL', N'LESIONS')) AS ReadTissues,
-               (SELECT COUNT(*) FROM stage.ZAP_tblPathologyOrgans AS o JOIN stage.ZAP_tblPathologyDiagnoses AS d ON d.PathologyOrganID = o.PathologyOrganID
-                 WHERE UPPER(LTRIM(RTRIM(o.PHLNbr))) = cx.SourceKey) AS StageDiagnoses,
-               (SELECT COUNT(*) FROM path.PathologyDiagnosis AS d JOIN path.PathologyTissue AS t ON t.PathologyTissueId = d.PathologyTissueId WHERE t.PathologyCaseId = pc.PathologyCaseId) AS LoadedDiagnoses,
-               -- a correlation whose finding row is missing (or has no necropsy finding) counts on its own, so it blocks
-               (SELECT COUNT(DISTINCT COALESCE(CAST(pf.NecropsyFindingID AS nvarchar(30)), CONCAT(N'missing:', cr.PathologyFindingId)))
-                FROM stage.ZAP_tblPathologyOrgans AS o JOIN stage.ZAP_tblPathologyDiagnoses AS d ON d.PathologyOrganID = o.PathologyOrganID
-                  JOIN stage.ZAP_tblPathologyCorrelation AS cr ON cr.PathologyDiagnosisID = d.PathologyDiagnosisID
-                  LEFT JOIN stage.ZAP_tblPathologyFindings AS pf ON pf.PathologyFindingID = cr.PathologyFindingId
-                 WHERE UPPER(LTRIM(RTRIM(o.PHLNbr))) = cx.SourceKey) AS StageCorrelations,   -- correlated gross findings
-               (SELECT COUNT(*) FROM path.PathologyCorrelation AS c2 JOIN path.PathologyDiagnosis AS d2 ON d2.DiagnosisEntryId = c2.DiagnosisEntryId
-                  JOIN path.PathologyTissue AS t2 ON t2.PathologyTissueId = d2.PathologyTissueId WHERE t2.PathologyCaseId = pc.PathologyCaseId) AS LoadedCorrelations,
+               COALESCE(st.N, 0) AS StageTissues,
+               COALESCE(lt.Tissues, 0) AS LoadedTissues,
+               COALESCE(lt.ReadT, 0) AS ReadTissues,
+               COALESCE(sd.N, 0) AS StageDiagnoses,
+               COALESCE(ld.N, 0) AS LoadedDiagnoses,
+               COALESCE(sc.N, 0) AS StageCorrelations,
+               COALESCE(lc.N, 0) AS LoadedCorrelations,
                CAST(CASE WHEN (h.CauseOfDeathID > 0 OR h.CODOrganID > 0)                 -- Zaphod stores 0 for none
                           AND pc.CauseOfDeathDiagnosisEntryId IS NULL AND pc.CauseOfDeathKind IS NULL
                           AND (pc.CauseOfDeathComment IS NULL OR pc.CauseOfDeathComment NOT LIKE N'Zaphod cause of death:%')
                          THEN 1 ELSE 0 END AS bit) AS CodUnlinked,
-               (SELECT COUNT(*) FROM path.PathologyTissue AS t WHERE t.PathologyCaseId = pc.PathologyCaseId AND t.Result = N'PENDING') AS PendingTissues,
-               (SELECT COUNT(*)
-                FROM stage.ZAP_tblPathologyOrgans AS o
-                JOIN stage.ZAP_tblPathologyDiagnoses AS d ON d.PathologyOrganID = o.PathologyOrganID
-                JOIN legacy.IdCrosswalk AS dc ON dc.SourceSystem = N'ZAPHOD' AND dc.SourceTable = N'tblPathologyDiagnoses' AND dc.SourceKey = CAST(d.PathologyDiagnosisID AS nvarchar(20))
-                JOIN path.PathologyDiagnosis AS p ON p.DiagnosisEntryId = dc.TargetId
-                LEFT JOIN stage.ZAP_tblNeoplasm AS ne ON ne.NeoplasmID = d.NeoplasmID
-                LEFT JOIN legacy.MapValue AS nm ON nm.MapName = N'NEOPLASM' AND nm.SourceValue = LTRIM(RTRIM(ne.Neoplasm))
-                LEFT JOIN stage.ZAP_tblSeverity AS sv ON sv.SeverityID = d.SeverityID
-                LEFT JOIN legacy.MapValue AS sm ON sm.MapName = N'SEVERITY' AND sm.SourceValue = LTRIM(RTRIM(sv.Severity))
-                WHERE UPPER(LTRIM(RTRIM(o.PHLNbr))) = cx.SourceKey
-                  AND ((NULLIF(LTRIM(RTRIM(ne.Neoplasm)), N'') IS NOT NULL AND nm.TargetValue IS NULL)
-                       OR (p.IsNeoplasm = 0 AND NULLIF(LTRIM(RTRIM(sv.Severity)), N'') IS NOT NULL AND sm.TargetValue IS NULL))) AS UnmappedDiagnoses
+               COALESCE(lt.PendingT, 0) AS PendingTissues,
+               COALESCE(um.N, 0) AS UnmappedDiagnoses
         FROM path.PathologyCase AS pc
         JOIN legacy.IdCrosswalk AS cx ON cx.SourceSystem = N'ZAPHOD' AND cx.SourceTable = N'tblPathologyHeaders' AND cx.TargetId = pc.PathologyCaseId
         JOIN (SELECT hh.*, ROW_NUMBER() OVER (PARTITION BY UPPER(LTRIM(RTRIM(hh.PHLNbr))) ORDER BY hh.DateUpdated DESC, hh.PHLNbr) AS rn
               FROM stage.ZAP_tblPathologyHeaders AS hh) AS h ON UPPER(LTRIM(RTRIM(h.PHLNbr))) = cx.SourceKey AND h.rn = 1
-        LEFT JOIN (SELECT UPPER(LTRIM(RTRIM(PHLNbr))) AS PhlNo, MAX(CASE WHEN legacy.fnBit(PathologyComplete) = 1 THEN 1 ELSE 0 END) AS PathologyComplete
-                   FROM stage.ZAP_tblAnimals GROUP BY UPPER(LTRIM(RTRIM(PHLNbr)))) AS an ON an.PhlNo = cx.SourceKey
+        LEFT JOIN #AnimalDone AS an ON an.PhlKey = cx.SourceKey
+        LEFT JOIN #StT AS st ON st.PhlKey = cx.SourceKey
+        LEFT JOIN #StD AS sd ON sd.PhlKey = cx.SourceKey
+        LEFT JOIN #StC AS sc ON sc.PhlKey = cx.SourceKey
+        LEFT JOIN #Unm AS um ON um.PhlKey = cx.SourceKey
+        LEFT JOIN #LdT AS lt ON lt.PathologyCaseId = pc.PathologyCaseId
+        LEFT JOIN #LdD AS ld ON ld.PathologyCaseId = pc.PathologyCaseId
+        LEFT JOIN #LdC AS lc ON lc.PathologyCaseId = pc.PathologyCaseId
         WHERE pc.Status = N'DRAFT'
     ) AS x
     WHERE x.ZaphodComplete = 1;      -- only cases Zaphod itself had completed are candidates
@@ -108,6 +146,7 @@ BEGIN TRY
                      CASE WHEN c.UnmappedDiagnoses > 0 THEN CONCAT(c.UnmappedDiagnoses, N' diagnosis(es) with an unmapped neoplasm or severity word') END)
     FROM #C AS c WHERE c.Eligible = 0;
     SET @cBlocked = @@ROWCOUNT;
+    SET @msg = CONCAT(N'   235: cases checked (', DATEDIFF(second, @t0, SYSDATETIME()), N' s)'); RAISERROR(@msg, 0, 1) WITH NOWAIT;
 
     -- frozen report snapshot, then the status change (children first: signed cases are locked by triggers)
     INSERT INTO path.PathologyReportVersion (PathologyCaseId, Version, SignedByUserId, SignedAt, ReportJson)
@@ -153,7 +192,7 @@ BEGIN TRY
     WHERE q.Cases > 0;
 
     COMMIT TRANSACTION;
-    DROP TABLE IF EXISTS #C;
+    DROP TABLE IF EXISTS #C, #StT, #StD, #StC, #Unm, #LdT, #LdD, #LdC, #AnimalDone;
 
     UPDATE legacy.LoadRun SET Status = N'SUCCEEDED', FinishedAt = sysutcdatetime(),
            RowCountsJson = CONCAT(N'{"signed":', @cSigned, N',"blocked":', @cBlocked, N'}')

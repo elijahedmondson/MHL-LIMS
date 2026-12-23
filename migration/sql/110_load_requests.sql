@@ -11,10 +11,12 @@
      * Requests in a lab that is not in ref.Lab are skipped and logged.
      * Legacy fields with no column in lims.Request are kept in legacy.RequestSource.
      * Follow-on requests (the pilot's model, December 2026): a request numbered 6 digits + one letter (270214A) is
-       linked to the request with the same 6 digits in the same lab (FollowOfRequestId), and each of its MHL-number
-       lines that repeats a line of an earlier request of the same family (the 6-digit one first, then A, B, ...)
-       points at that first line (OriginSubjectId). The animal's necropsy and pathology then load once, on the first
-       line, as in the LIMS. MHL numbers repeated on unrelated requests are not linked (counted in legacy.LoadIssue).
+       linked to the request with the same 6 digits (FollowOfRequestId), and each of its MHL-number lines that
+       repeats a line of an earlier request of the same family (the 6-digit one first, then A, B, ...) points at
+       that first line (OriginSubjectId). The animal's necropsy and pathology then load once, on the first line, as
+       in the LIMS. A PA-lab request with the number of an HP request (PHL.exe's copy into the pathology lab, which
+       is no longer used) joins the HP request's family the same way, after the HP request; it keeps its "-PA"
+       number. MHL numbers repeated on unrelated requests are not linked (counted in legacy.LoadIssue).
    Needs: 100_load_reference.sql.
    ============================================================================= */
 SET NOCOUNT ON;
@@ -29,7 +31,7 @@ INSERT INTO legacy.LoadRun (SourceSystem, Notes) VALUES (N'PHL', N'110_load_requ
 SET @run = SCOPE_IDENTITY();
 
 BEGIN TRY
-    DROP TABLE IF EXISTS #Req, #Phl;
+    DROP TABLE IF EXISTS #Req, #Phl, #Fam;
     BEGIN TRANSACTION;
 
     IF NOT EXISTS (SELECT 1 FROM ref.RequestType WHERE RequestTypeCode = N'LEGACY-UNKNOWN')
@@ -181,43 +183,67 @@ BEGIN TRY
     JOIN lims.Subject AS s ON s.RequestId = h.RequestId AND s.PhlNumber = LEFT(h.PhlNo, 12) AND s.IsLegacy = 1
     WHERE NOT EXISTS (SELECT 1 FROM legacy.SubjectSource AS ss WHERE ss.SubjectId = s.SubjectId);
 
-    /* ---------- follow-on requests (all legacy rows not linked yet, so a later run links newly loaded roots) ---------- */
-    UPDATE f SET FollowOfRequestId = rs.RequestId
+    /* ---------- follow-on requests and pathology-lab copies ----------
+       A request numbered 6 digits + a letter follows the 6-digit request (its root). A PA-lab request whose number is
+       also an HP request is PHL.exe's copy of that HP request into the pathology lab (open question 85; the PA lab is
+       no longer used): it is linked to the HP request the same way. The root is always the HP request when there is
+       one. Re-running re-points a request whose root has since been loaded. */
+    UPDATE f SET FollowOfRequestId = root.RequestId
     FROM lims.Request AS f
     JOIN legacy.RequestSource AS fs ON fs.RequestId = f.RequestId
-    JOIN legacy.RequestSource AS rs ON rs.LegacyLab = fs.LegacyLab AND rs.LegacyReqId = LEFT(fs.LegacyReqId, 6)
-    WHERE f.IsLegacy = 1 AND f.FollowOfRequestId IS NULL
-      AND LEN(fs.LegacyReqId) = 7 AND fs.LegacyReqId LIKE N'[0-9][0-9][0-9][0-9][0-9][0-9][A-Za-z]';
+    CROSS APPLY (SELECT TOP (1) rs.RequestId
+                 FROM legacy.RequestSource AS rs
+                 WHERE rs.RequestId <> f.RequestId
+                   AND (   (rs.LegacyReqId = LEFT(fs.LegacyReqId, 6) AND (rs.LegacyLab = fs.LegacyLab OR (fs.LegacyLab = N'PA' AND rs.LegacyLab = N'HP')))
+                        -- a PA copy of a lettered HP request whose 6-digit request is not loaded: the HP request it copies
+                        OR (fs.LegacyLab = N'PA' AND rs.LegacyLab = N'HP' AND rs.LegacyReqId = fs.LegacyReqId))
+                 ORDER BY CASE WHEN rs.LegacyLab = N'HP' AND rs.LegacyReqId = LEFT(fs.LegacyReqId, 6) THEN 0
+                               WHEN rs.LegacyLab = N'HP' THEN 1 ELSE 2 END) AS root
+    WHERE f.IsLegacy = 1
+      AND (   (LEN(fs.LegacyReqId) = 7 AND fs.LegacyReqId LIKE N'[0-9][0-9][0-9][0-9][0-9][0-9][A-Za-z]')
+           OR (fs.LegacyLab = N'PA' AND LEN(fs.LegacyReqId) = 6 AND fs.LegacyReqId LIKE N'[0-9][0-9][0-9][0-9][0-9][0-9]'))
+      AND (f.FollowOfRequestId IS NULL OR f.FollowOfRequestId <> root.RequestId);
     SET @cFollow = @@ROWCOUNT;
 
-    ;WITH fam AS (
-        SELECT s.SubjectId, s.PhlNumber, s.OriginSubjectId, rs.LegacyLab, LEFT(rs.LegacyReqId, 6) AS Base,
-               CASE WHEN LEN(rs.LegacyReqId) = 6 THEN N'' ELSE UPPER(SUBSTRING(rs.LegacyReqId, 7, 1)) END AS Letter
-        FROM lims.Subject AS s
-        JOIN legacy.RequestSource AS rs ON rs.RequestId = s.RequestId
-        WHERE s.IsLegacy = 1
-          AND (   (LEN(rs.LegacyReqId) = 6 AND rs.LegacyReqId LIKE N'[0-9][0-9][0-9][0-9][0-9][0-9]')
-               OR (LEN(rs.LegacyReqId) = 7 AND rs.LegacyReqId LIKE N'[0-9][0-9][0-9][0-9][0-9][0-9][A-Za-z]'))
-    )
+    -- every legacy line of a numbered request, with its family: lab + 6 digits, where a PA copy of an HP request belongs
+    -- to the HP family. Order inside a family: the 6-digit request, then A, B, ...; at each step HP before its PA copy.
+    DROP TABLE IF EXISTS #Fam;
+    SELECT s.SubjectId, s.PhlNumber, s.OriginSubjectId, rs.LegacyLab, rs.LegacyReqId, LEFT(rs.LegacyReqId, 6) AS Base,
+           CASE WHEN rs.LegacyLab = N'PA'
+                 AND EXISTS (SELECT 1 FROM legacy.RequestSource AS h WHERE h.LegacyLab = N'HP' AND LEFT(h.LegacyReqId, 6) = LEFT(rs.LegacyReqId, 6))
+                THEN N'HP' ELSE rs.LegacyLab END AS FamLab,
+           CASE WHEN LEN(rs.LegacyReqId) = 6 THEN N'' ELSE UPPER(SUBSTRING(rs.LegacyReqId, 7, 1)) END AS Letter,
+           CASE WHEN rs.LegacyLab = N'HP' THEN 0 ELSE 1 END AS LabRank,
+           CASE WHEN EXISTS (SELECT 1 FROM legacy.AnimalSource AS a WHERE a.SubjectId = s.SubjectId)
+                  OR EXISTS (SELECT 1 FROM path.Necropsy AS nk WHERE nk.SubjectId = s.SubjectId)
+                  OR EXISTS (SELECT 1 FROM path.PathologyCase AS pk WHERE pk.SubjectId = s.SubjectId) THEN 1 ELSE 0 END AS HoldsAnimal
+    INTO #Fam
+    FROM lims.Subject AS s
+    JOIN legacy.RequestSource AS rs ON rs.RequestId = s.RequestId
+    WHERE s.IsLegacy = 1
+      AND (   (LEN(rs.LegacyReqId) = 6 AND rs.LegacyReqId LIKE N'[0-9][0-9][0-9][0-9][0-9][0-9]')
+           OR (LEN(rs.LegacyReqId) = 7 AND rs.LegacyReqId LIKE N'[0-9][0-9][0-9][0-9][0-9][0-9][A-Za-z]'));
+    CREATE INDEX IX_Fam ON #Fam (FamLab, Base, PhlNumber);
+
+    -- a line whose MHL number is on an earlier member of its family points at the first such line (preferring one that
+    -- already holds the animal's records); the first line of a family is never re-pointed, nor a line holding records
     UPDATE s SET OriginSubjectId = o.SubjectId
     FROM lims.Subject AS s
-    JOIN fam AS me ON me.SubjectId = s.SubjectId
+    JOIN #Fam AS me ON me.SubjectId = s.SubjectId
     CROSS APPLY (SELECT TOP (1) e.SubjectId
-                 FROM fam AS e
-                 WHERE e.LegacyLab = me.LegacyLab AND e.Base = me.Base AND e.PhlNumber = me.PhlNumber
-                   AND e.Letter < me.Letter AND e.OriginSubjectId IS NULL
-                 ORDER BY e.Letter, e.SubjectId) AS o
-    WHERE me.Letter <> N'' AND s.OriginSubjectId IS NULL
-      -- a line that already holds the animal's records (an earlier run, before its first line was loaded) is not re-pointed
-      AND NOT EXISTS (SELECT 1 FROM legacy.AnimalSource AS a WHERE a.SubjectId = s.SubjectId)
-      AND NOT EXISTS (SELECT 1 FROM path.Necropsy AS nk WHERE nk.SubjectId = s.SubjectId)
-      AND NOT EXISTS (SELECT 1 FROM path.PathologyCase AS pk WHERE pk.SubjectId = s.SubjectId);
+                 FROM #Fam AS e
+                 WHERE e.FamLab = me.FamLab AND e.Base = me.Base AND e.PhlNumber = me.PhlNumber AND e.OriginSubjectId IS NULL
+                   AND (e.Letter < me.Letter OR (e.Letter = me.Letter AND e.LabRank < me.LabRank))
+                   AND (me.LabRank = 1 OR e.LabRank = 0)          -- an HP line never points at a PA copy's line
+                 ORDER BY e.HoldsAnimal DESC, e.Letter, e.LabRank, e.SubjectId) AS o
+    WHERE s.OriginSubjectId IS NULL AND me.HoldsAnimal = 0
+      AND (me.Letter <> N'' OR me.LabRank = 1);
     SET @cOrigin = @@ROWCOUNT;
 
     -- a line linked in an earlier run to a line that has now been linked further points at the first line too
     -- (the LIMS follows OriginSubjectId one step only)
     DECLARE @hop int = 0;
-    WHILE @hop < 30                               -- links only go to an earlier letter, so this ends within 26 steps
+    WHILE @hop < 60                               -- links only go to an earlier family member, so this ends quickly
     BEGIN
         UPDATE s SET OriginSubjectId = o.OriginSubjectId
         FROM lims.Subject AS s
@@ -229,19 +255,16 @@ BEGIN TRY
 
     DELETE FROM legacy.LoadIssue WHERE SourceSystem = N'PHL' AND IssueCode = N'FOLLOW_ON_LINE_HOLDS_ANIMAL';
     INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)
-    SELECT @run, N'PHL', N'phl_phl_no', CONCAT(rs.LegacyLab, N'|', rs.LegacyReqId, N'|', s.PhlNumber), N'REVIEW', N'FOLLOW_ON_LINE_HOLDS_ANIMAL',
-           N'This follow-on line holds the animal''s Zaphod records (loaded before its first line was), so it was not linked to the first line. For the real cutover load into an empty database.'
-    FROM lims.Subject AS s
-    JOIN legacy.RequestSource AS rs ON rs.RequestId = s.RequestId
-    WHERE s.IsLegacy = 1 AND s.OriginSubjectId IS NULL
-      AND LEN(rs.LegacyReqId) = 7 AND rs.LegacyReqId LIKE N'[0-9][0-9][0-9][0-9][0-9][0-9][A-Za-z]'
-      AND EXISTS (SELECT 1 FROM lims.Subject AS e JOIN legacy.RequestSource AS ers ON ers.RequestId = e.RequestId
-                  WHERE e.IsLegacy = 1 AND e.PhlNumber = s.PhlNumber AND e.SubjectId <> s.SubjectId AND ers.LegacyLab = rs.LegacyLab
-                    AND (ers.LegacyReqId = LEFT(rs.LegacyReqId, 6)
-                         OR (LEN(ers.LegacyReqId) = 7 AND LEFT(ers.LegacyReqId, 6) = LEFT(rs.LegacyReqId, 6) AND ers.LegacyReqId < rs.LegacyReqId)))
-      AND (EXISTS (SELECT 1 FROM legacy.AnimalSource AS a WHERE a.SubjectId = s.SubjectId)
-           OR EXISTS (SELECT 1 FROM path.Necropsy AS nk WHERE nk.SubjectId = s.SubjectId)
-           OR EXISTS (SELECT 1 FROM path.PathologyCase AS pk WHERE pk.SubjectId = s.SubjectId));
+    SELECT @run, N'PHL', N'phl_phl_no', CONCAT(me.LegacyLab, N'|', me.LegacyReqId, N'|', me.PhlNumber), N'REVIEW', N'FOLLOW_ON_LINE_HOLDS_ANIMAL',
+           N'This follow-on (or PA copy) line holds the animal''s Zaphod records (loaded before its first line was), so it was not linked to the first line. For the real cutover load into an empty database.'
+    FROM #Fam AS me
+    JOIN lims.Subject AS s ON s.SubjectId = me.SubjectId
+    WHERE me.HoldsAnimal = 1 AND s.OriginSubjectId IS NULL AND (me.Letter <> N'' OR me.LabRank = 1)
+      AND EXISTS (SELECT 1 FROM #Fam AS e
+                  WHERE e.FamLab = me.FamLab AND e.Base = me.Base AND e.PhlNumber = me.PhlNumber AND e.SubjectId <> me.SubjectId
+                    AND (e.Letter < me.Letter OR (e.Letter = me.Letter AND e.LabRank < me.LabRank))
+                    AND (me.LabRank = 1 OR e.LabRank = 0));
+    DROP TABLE #Fam;
 
     -- these two describe the current state, so earlier rows are replaced
     DELETE FROM legacy.LoadIssue WHERE SourceSystem = N'PHL' AND IssueCode IN (N'PHL_NUMBER_ON_UNRELATED_REQUESTS', N'NAS_NUMBER_NOT_IN_FEED');

@@ -112,7 +112,7 @@ BEGIN TRY
     INTO #O
     FROM stage.ZAP_tblNecropsyOrgans AS o
     JOIN legacy.IdCrosswalk AS nx ON nx.SourceSystem = N'ZAPHOD' AND nx.SourceTable = N'tblNecropsyHeaders' AND nx.SourceKey = UPPER(LTRIM(RTRIM(o.PHLNbr)))
-    JOIN (SELECT zo.OrganID, ro.OrganCode FROM stage.ZAP_tblOrgans AS zo JOIN ref.Organ AS ro ON ro.OrganCode = LEFT(NULLIF(LTRIM(RTRIM(zo.Organ)), N''), 40)) AS og ON og.OrganID = o.OrganID
+    JOIN (SELECT zo.OrganID, ro.OrganCode FROM stage.vZapOrgan AS zo JOIN ref.Organ AS ro ON ro.OrganCode = zo.OrganCode) AS og ON og.OrganID = o.OrganID
     WHERE NOT EXISTS (SELECT 1 FROM legacy.IdCrosswalk AS x WHERE x.SourceSystem = N'ZAPHOD' AND x.SourceTable = N'tblNecropsyOrgans' AND x.SourceKey = CAST(o.NecropsyOrganID AS nvarchar(20)))
       AND NOT EXISTS (SELECT 1 FROM path.NecropsyOrgan AS e WHERE e.NecropsyId = nx.TargetId);   -- re-run safety: a necropsy that already has organs is left alone
 
