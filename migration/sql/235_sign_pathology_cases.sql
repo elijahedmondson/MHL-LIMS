@@ -5,10 +5,13 @@
    have been fixed. A case is signed only when ALL of these hold:
      1. Zaphod's PathologyComplete flag is set for the animal;
      2. Zaphod recorded a completion date (tblPathologyHeaders.DateCompleted);
-     3. everything loaded: tissue, diagnosis and correlation counts equal the Zaphod counts, no tissue is still
-        PENDING, no diagnosis has a neoplasm or severity word that legacy.MapValue could not translate, a cause of
-        death that Zaphod recorded is linked, the case has at least one tissue, and the completion date is
-        plausible (1990 or later, not in the future).
+     3. everything loaded: tissue and diagnosis counts equal the Zaphod counts, every gross finding Zaphod
+        correlated is correlated (Zaphod may tie one finding to several diagnoses; the LIMS keeps one, so findings
+        are counted, not pairs), no tissue is still PENDING, no diagnosis has a neoplasm or severity word that
+        legacy.MapValue could not translate, a cause of death that Zaphod recorded was carried over (linked to a
+        diagnosis, given a kind, or kept as words in the comment by 230), the case has at least one tissue and at
+        least one tissue read (no significant lesions, or lesions: the LIMS refuses to sign a case with none), and the
+        completion date is plausible (1990 or later, not in the future).
    Whatever Zaphod did not record is NOT invented:
      * Signed by = the LEGACY\MIGRATION user (Zaphod keeps no signer per case); the study's pathologist stays on the
        case as its pathologist. The report snapshot says so ("signerBasis").
@@ -40,8 +43,9 @@ BEGIN TRY
 
     SELECT x.PathologyCaseId, x.PhlNo, x.CompletedAt, x.ZaphodComplete,
            x.StageTissues, x.LoadedTissues, x.StageDiagnoses, x.LoadedDiagnoses, x.StageCorrelations, x.LoadedCorrelations, x.CodUnlinked, x.PendingTissues, x.UnmappedDiagnoses,
+           x.ReadTissues,
            CAST(CASE WHEN x.ZaphodComplete = 1 AND x.CompletedAt IS NOT NULL
-                      AND x.StageTissues = x.LoadedTissues AND x.LoadedTissues > 0 AND x.StageDiagnoses = x.LoadedDiagnoses
+                      AND x.StageTissues = x.LoadedTissues AND x.LoadedTissues > 0 AND x.ReadTissues > 0 AND x.StageDiagnoses = x.LoadedDiagnoses
                       AND x.StageCorrelations = x.LoadedCorrelations AND x.CodUnlinked = 0
                       AND x.PendingTissues = 0 AND x.UnmappedDiagnoses = 0 THEN 1 ELSE 0 END AS bit) AS Eligible
     INTO #C
@@ -51,15 +55,22 @@ BEGIN TRY
                COALESCE(an.PathologyComplete, 0) AS ZaphodComplete,
                (SELECT COUNT(*) FROM stage.ZAP_tblPathologyOrgans AS o WHERE UPPER(LTRIM(RTRIM(o.PHLNbr))) = cx.SourceKey) AS StageTissues,
                (SELECT COUNT(*) FROM path.PathologyTissue AS t WHERE t.PathologyCaseId = pc.PathologyCaseId) AS LoadedTissues,
+               (SELECT COUNT(*) FROM path.PathologyTissue AS t WHERE t.PathologyCaseId = pc.PathologyCaseId AND t.Result IN (N'NSL', N'LESIONS')) AS ReadTissues,
                (SELECT COUNT(*) FROM stage.ZAP_tblPathologyOrgans AS o JOIN stage.ZAP_tblPathologyDiagnoses AS d ON d.PathologyOrganID = o.PathologyOrganID
                  WHERE UPPER(LTRIM(RTRIM(o.PHLNbr))) = cx.SourceKey) AS StageDiagnoses,
                (SELECT COUNT(*) FROM path.PathologyDiagnosis AS d JOIN path.PathologyTissue AS t ON t.PathologyTissueId = d.PathologyTissueId WHERE t.PathologyCaseId = pc.PathologyCaseId) AS LoadedDiagnoses,
-               (SELECT COUNT(*) FROM stage.ZAP_tblPathologyOrgans AS o JOIN stage.ZAP_tblPathologyDiagnoses AS d ON d.PathologyOrganID = o.PathologyOrganID
+               -- a correlation whose finding row is missing (or has no necropsy finding) counts on its own, so it blocks
+               (SELECT COUNT(DISTINCT COALESCE(CAST(pf.NecropsyFindingID AS nvarchar(30)), CONCAT(N'missing:', cr.PathologyFindingId)))
+                FROM stage.ZAP_tblPathologyOrgans AS o JOIN stage.ZAP_tblPathologyDiagnoses AS d ON d.PathologyOrganID = o.PathologyOrganID
                   JOIN stage.ZAP_tblPathologyCorrelation AS cr ON cr.PathologyDiagnosisID = d.PathologyDiagnosisID
-                 WHERE UPPER(LTRIM(RTRIM(o.PHLNbr))) = cx.SourceKey) AS StageCorrelations,
+                  LEFT JOIN stage.ZAP_tblPathologyFindings AS pf ON pf.PathologyFindingID = cr.PathologyFindingId
+                 WHERE UPPER(LTRIM(RTRIM(o.PHLNbr))) = cx.SourceKey) AS StageCorrelations,   -- correlated gross findings
                (SELECT COUNT(*) FROM path.PathologyCorrelation AS c2 JOIN path.PathologyDiagnosis AS d2 ON d2.DiagnosisEntryId = c2.DiagnosisEntryId
                   JOIN path.PathologyTissue AS t2 ON t2.PathologyTissueId = d2.PathologyTissueId WHERE t2.PathologyCaseId = pc.PathologyCaseId) AS LoadedCorrelations,
-               CAST(CASE WHEN h.CauseOfDeathID IS NOT NULL AND pc.CauseOfDeathDiagnosisEntryId IS NULL THEN 1 ELSE 0 END AS bit) AS CodUnlinked,
+               CAST(CASE WHEN (h.CauseOfDeathID > 0 OR h.CODOrganID > 0)                 -- Zaphod stores 0 for none
+                          AND pc.CauseOfDeathDiagnosisEntryId IS NULL AND pc.CauseOfDeathKind IS NULL
+                          AND (pc.CauseOfDeathComment IS NULL OR pc.CauseOfDeathComment NOT LIKE N'Zaphod cause of death:%')
+                         THEN 1 ELSE 0 END AS bit) AS CodUnlinked,
                (SELECT COUNT(*) FROM path.PathologyTissue AS t WHERE t.PathologyCaseId = pc.PathologyCaseId AND t.Result = N'PENDING') AS PendingTissues,
                (SELECT COUNT(*)
                 FROM stage.ZAP_tblPathologyOrgans AS o
@@ -88,10 +99,11 @@ BEGIN TRY
            CONCAT_WS(N'; ',
                      CASE WHEN c.CompletedAt IS NULL THEN N'Zaphod has no usable completion date (missing, before 1990, or in the future)' END,
                      CASE WHEN c.LoadedTissues = 0 THEN N'no tissues loaded' END,
+                     CASE WHEN c.LoadedTissues > 0 AND c.ReadTissues = 0 THEN N'no tissue read (every tissue not examined, not present or pending)' END,
                      CASE WHEN c.StageTissues <> c.LoadedTissues THEN CONCAT(N'tissues loaded ', c.LoadedTissues, N' of ', c.StageTissues) END,
                      CASE WHEN c.StageDiagnoses <> c.LoadedDiagnoses THEN CONCAT(N'diagnoses loaded ', c.LoadedDiagnoses, N' of ', c.StageDiagnoses) END,
-                     CASE WHEN c.StageCorrelations <> c.LoadedCorrelations THEN CONCAT(N'correlations loaded ', c.LoadedCorrelations, N' of ', c.StageCorrelations) END,
-                     CASE WHEN c.CodUnlinked = 1 THEN N'cause of death recorded in Zaphod but not linked to a diagnosis' END,
+                     CASE WHEN c.StageCorrelations <> c.LoadedCorrelations THEN CONCAT(N'correlated findings loaded ', c.LoadedCorrelations, N' of ', c.StageCorrelations) END,
+                     CASE WHEN c.CodUnlinked = 1 THEN N'cause of death recorded in Zaphod but not carried over' END,
                      CASE WHEN c.PendingTissues > 0 THEN CONCAT(c.PendingTissues, N' tissue(s) still PENDING (finding text not mapped?)') END,
                      CASE WHEN c.UnmappedDiagnoses > 0 THEN CONCAT(c.UnmappedDiagnoses, N' diagnosis(es) with an unmapped neoplasm or severity word') END)
     FROM #C AS c WHERE c.Eligible = 0;
@@ -104,7 +116,9 @@ BEGIN TRY
                    N'LEGACY\MIGRATION; Zaphod does not record who signed each case' AS signerBasis,
                    CONVERT(nvarchar(30), c.CompletedAt, 126) AS completedInZaphodAt,
                    su.PhlNumber AS phlNumber, st.ZapNumber AS zapNumber, pu.DisplayName AS studyPathologist,
-                   pc.PathologistComment AS pathologistComment, pc.CauseOfDeathComment AS causeOfDeathComment,
+                   pc.PathologistComment AS pathologistComment, pc.CauseOfDeathKind AS causeOfDeathKind,
+                   (SELECT cd.Term FROM path.PathologyDiagnosis AS cd WHERE cd.DiagnosisEntryId = pc.CauseOfDeathDiagnosisEntryId) AS causeOfDeathDiagnosis,
+                   pc.CauseOfDeathComment AS causeOfDeathComment,
                    (SELECT t.OrganCode AS organ, t.BlockCode AS block, t.Result AS result, t.Comment AS comment,
                            (SELECT d.Term AS term, d.IsNeoplasm AS isNeoplasm, d.Severity AS severity, d.Behavior AS behavior, d.Origin AS origin,
                                    d.Distribution AS distribution, d.Laterality AS laterality
@@ -124,6 +138,19 @@ BEGIN TRY
     JOIN #C AS c ON c.PathologyCaseId = pc.PathologyCaseId
     WHERE c.Eligible = 1 AND pc.Status = N'DRAFT';
     SET @cSigned = @@ROWCOUNT;
+
+    -- Zaphod asked for a grade only for some diagnoses; the LIMS asks for one on every non-neoplasm (and a behaviour on
+    -- every neoplasm). Migrated cases are signed as Zaphod signed them; count those the LIMS would have refused.
+    DELETE FROM legacy.LoadIssue WHERE SourceSystem = N'ZAPHOD' AND IssueCode = N'SIGNED_WITHOUT_GRADE';
+    INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, Severity, IssueCode, Detail)
+    SELECT @run, N'ZAPHOD', N'tblPathologyDiagnoses', N'INFO', N'SIGNED_WITHOUT_GRADE',
+           CONCAT(q.Cases, N' migrated signed cases have a non-neoplastic diagnosis without a severity grade or a neoplasm without a behaviour (Zaphod did not ask for one). They stay as Zaphod signed them.')
+    FROM (SELECT COUNT(DISTINCT t.PathologyCaseId) AS Cases
+          FROM path.PathologyDiagnosis AS d
+          JOIN path.PathologyTissue AS t ON t.PathologyTissueId = d.PathologyTissueId
+          JOIN path.PathologyCase AS pc ON pc.PathologyCaseId = t.PathologyCaseId AND pc.Status = N'SIGNED' AND pc.SignedByUserId = @mig
+          WHERE (d.IsNeoplasm = 0 AND d.Severity IS NULL) OR (d.IsNeoplasm = 1 AND d.Behavior IS NULL)) AS q
+    WHERE q.Cases > 0;
 
     COMMIT TRANSACTION;
     DROP TABLE IF EXISTS #C;

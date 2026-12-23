@@ -8,7 +8,11 @@
    matched to a subject in this order (recorded in legacy.AnimalSource.MatchBasis):
        1. PHL number + Zaphod's own request number (ReqNbr) equal to the legacy request id   -> 'PHL+REQ'
        2. PHL number + the ZAPNbr that PHL staff typed in the PHL# comment field            -> 'PHL+ZAP'
-       3. the PHL number occurs only once among migrated subjects                            -> 'PHL_UNIQUE'
+       3. the PHL number belongs to only one migrated line (counting a request family as one) -> 'PHL_UNIQUE'
+   A line on a follow-on request (270214A) counts as the earlier line it repeats (OriginSubjectId, set by 110), so the
+   animal goes to the first line of its request family and the follow-on lines share it, as in the LIMS (and get its
+   study and group). A PHL_UNIQUE match whose request family is not the one Zaphod recorded (ReqNbr) is loaded but
+   listed for review (ANIMAL_MATCHED_TO_OTHER_REQUEST): Zaphod's own request is not among the migrated requests.
    Animals that match nothing, or that match several subjects equally well, are NOT loaded; they are listed in
    legacy.LoadIssue (ANIMAL_NO_PHL_MATCH, ANIMAL_AMBIGUOUS) and counted in 900_reconcile.sql. The usual cause of
    "no match" is a request that is only in the PHL archive database: load that first, then re-run this script.
@@ -116,24 +120,31 @@ BEGIN TRY
 
     -- request numbers are compared ignoring case, spaces and dashes (the format Zaphod stored in ReqNbr is confirmed
     -- by the MatchBasis counts in 910_reconcile_zaphod.sql: almost every animal should be 'PHL+REQ')
-    SELECT a.PhlNo, s.SubjectId,
-           CASE WHEN a.ReqNbr IS NOT NULL AND UPPER(REPLACE(REPLACE(rs.LegacyReqId, N' ', N''), N'-', N'')) = UPPER(REPLACE(REPLACE(a.ReqNbr, N' ', N''), N'-', N'')) THEN 1
-                WHEN a.ZapNbr IS NOT NULL AND ss.ZapNbrAsEntered = a.ZapNbr THEN 2 ELSE 3 END AS Rnk
+    -- A follow-on request's line repeats the animal of an earlier line (OriginSubjectId, set by 110): it counts as that
+    -- first line, so an animal whose MHL number is on 270214 and 270214A is matched once, to the 270214 line.
+    SELECT a.PhlNo, COALESCE(s.OriginSubjectId, s.SubjectId) AS SubjectId,
+           MIN(CASE WHEN a.ReqNbr IS NOT NULL AND UPPER(REPLACE(REPLACE(rs.LegacyReqId, N' ', N''), N'-', N'')) = UPPER(REPLACE(REPLACE(a.ReqNbr, N' ', N''), N'-', N'')) THEN 1
+                    WHEN a.ZapNbr IS NOT NULL AND ss.ZapNbrAsEntered = a.ZapNbr THEN 2 ELSE 3 END) AS Rnk,
+           -- 1 when Zaphod recorded no request number, or this line's request family is the one it recorded
+           MAX(CASE WHEN a.ReqNbr IS NULL
+                      OR LEFT(UPPER(REPLACE(REPLACE(rs.LegacyReqId, N' ', N''), N'-', N'')), 6) = LEFT(UPPER(REPLACE(REPLACE(a.ReqNbr, N' ', N''), N'-', N'')), 6)
+                    THEN 1 ELSE 0 END) AS FamOk
     INTO #Cand
     FROM #A AS a
     JOIN lims.Subject AS s ON s.PhlNumber = a.PhlNo AND s.IsLegacy = 1
     LEFT JOIN legacy.RequestSource AS rs ON rs.RequestId = s.RequestId
-    LEFT JOIN legacy.SubjectSource AS ss ON ss.SubjectId = s.SubjectId;
+    LEFT JOIN legacy.SubjectSource AS ss ON ss.SubjectId = s.SubjectId
+    GROUP BY a.PhlNo, COALESCE(s.OriginSubjectId, s.SubjectId);
 
     -- best rank per animal, and how many subjects share it
-    SELECT c.PhlNo, c.Rnk, COUNT(*) AS N, MIN(c.SubjectId) AS SubjectId,
+    SELECT c.PhlNo, c.Rnk, COUNT(*) AS N, MIN(c.SubjectId) AS SubjectId, MAX(c.FamOk) AS FamOk,
            (SELECT COUNT(*) FROM #Cand AS t WHERE t.PhlNo = c.PhlNo) AS TotalCand
     INTO #Pick
     FROM #Cand AS c
     WHERE c.Rnk = (SELECT MIN(m.Rnk) FROM #Cand AS m WHERE m.PhlNo = c.PhlNo)
     GROUP BY c.PhlNo, c.Rnk;
 
-    SELECT a.*, p.SubjectId,
+    SELECT a.*, p.SubjectId, p.FamOk,
            CASE p.Rnk WHEN 1 THEN N'PHL+REQ' WHEN 2 THEN N'PHL+ZAP' ELSE N'PHL_UNIQUE' END AS MatchBasis
     INTO #Final
     FROM #A AS a
@@ -178,6 +189,17 @@ BEGIN TRY
     CROSS APPLY (SELECT b.NewBirth,
                         CASE WHEN s.DeathDate IS NOT NULL THEN s.DeathDate
                              WHEN f.DateOfDeath IS NOT NULL AND (b.NewBirth IS NULL OR CAST(f.DateOfDeath AS date) >= b.NewBirth) THEN CAST(f.DateOfDeath AS date) END AS NewDeath) AS d;
+
+    -- follow-on lines share their first line's animal: give them its study and group (the pilot does the same)
+    UPDATE c SET StudyId = o.StudyId, GroupId = COALESCE(c.GroupId, o.GroupId)
+    FROM lims.Subject AS c
+    JOIN lims.Subject AS o ON o.SubjectId = c.OriginSubjectId
+    WHERE c.IsLegacy = 1 AND c.StudyId IS NULL AND o.StudyId IS NOT NULL;
+
+    INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)
+    SELECT @run, N'ZAPHOD', N'tblAnimals', f.PhlNo, N'REVIEW', N'ANIMAL_MATCHED_TO_OTHER_REQUEST',
+           CONCAT(N'Zaphod records request ', f.ReqNbr, N' for this animal, which is not among the migrated requests holding its MHL number; it was matched to the only line (or request family) that holds it.')
+    FROM #Final AS f WHERE f.MatchBasis = N'PHL_UNIQUE' AND f.FamOk = 0;
 
     -- a death date earlier than the birth date is not stored; say so
     INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)

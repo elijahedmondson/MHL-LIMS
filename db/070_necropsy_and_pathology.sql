@@ -176,7 +176,7 @@ CREATE TABLE path.PathologyCase (
     AssignedToUserId       int           NULL CONSTRAINT FK_PathologyCase_AssignedTo REFERENCES sec.AppUser (UserId),
     CauseOfDeathKind       nvarchar(14)  NULL CONSTRAINT CK_PathologyCase_CodKind CHECK (CauseOfDeathKind IN (N'NOT_APPLICABLE', N'UNDETERMINED', N'DIAGNOSIS')),
     CauseOfDeathDiagnosisEntryId int     NULL,          -- FK added below (circular reference)
-    CauseOfDeathComment    nvarchar(300) NULL,
+    CauseOfDeathComment    nvarchar(2000) NULL,     -- Zaphod's CODComments run to 1,024 characters (migration, December 2026)
     PathologistComment     nvarchar(4000) NULL,
     ExtraQuarterHours      int           NOT NULL CONSTRAINT DF_PathologyCase_ExtraTime DEFAULT (0) CONSTRAINT CK_PathologyCase_ExtraTime CHECK (ExtraQuarterHours <= 40),
     ExtraTimeNote          nvarchar(200) NULL,

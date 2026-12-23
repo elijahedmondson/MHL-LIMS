@@ -117,22 +117,44 @@ BEGIN TRY
       AND NOT EXISTS (SELECT 1 FROM lims.Project AS p WHERE p.CostpointProjectId = LEFT(v.CenterNo, 30));
     SET @cProj = @@ROWCOUNT;
 
-    /* ---- 3. NAS requests (one row per NAS id; the feed has one row per service area) ---- */
-    ;WITH n AS (
-        SELECT s.*,
-               ROW_NUMBER() OVER (PARTITION BY s.NasRequestId
-                                  ORDER BY CASE WHEN s.ServiceAreaName LIKE N'%path%' OR s.ServiceAreaName LIKE N'%histo%' OR s.ServiceAreaName LIKE N'%MHL%' THEN 0 ELSE 1 END,
-                                           s.DateRequestSubmitted DESC) AS rn
+    /* ---- 3. NAS requests ----
+       FASDATA's nas_information has one row per NAS request and service area, and its NasRequestId column is EMPTY
+       (first rehearsal, December 2026: 0 of 21,665 rows). So the CS number (RequestDisplayId, e.g. CS042523) is the key
+       and its digits become lims.NasRequest.NasRequestId (42523); a real NasRequestId is used if one is ever present.
+       Only NAS requests that concern MHL are loaded: those with an MHL service-area row (service area 18, or a name
+       containing "Histopath" or "MHL") and those named on a migrated request (r_apo_no). Other facilities' NAS requests
+       stay in the stage table. For each NAS request the MHL row is kept (else a pathology/histology row, else the latest).
+       The feed repeats every service-area row once per service area's authorization (lookup 14), so among the MHL rows
+       the one whose AuthorizedAmount equals MHL's own estimate is preferred; ties left are logged (NAS_AUTHORIZED_UNCERTAIN).
+       TotalEstimatedCost stays the whole NAS request's estimate. */
+    ;WITH s0 AS (
+        SELECT s.*, LTRIM(RTRIM(s.RequestDisplayId)) AS DisplayId,
+               COALESCE(CASE WHEN TRY_CAST(s.NasRequestId AS int) > 0 THEN TRY_CAST(s.NasRequestId AS int) END,
+                        CASE WHEN LTRIM(RTRIM(s.RequestDisplayId)) LIKE N'CS[0-9]%' THEN TRY_CAST(SUBSTRING(LTRIM(RTRIM(s.RequestDisplayId)), 3, 20) AS int) END) AS NasKey,
+               CASE WHEN s.ServiceAreaId = 18 OR s.ServiceAreaName LIKE N'%Histopath%' OR s.ServiceAreaName LIKE N'%MHL%' THEN 1 ELSE 0 END AS IsMhlRow
         FROM stage.PHL_nas_information AS s
-        WHERE TRY_CAST(s.NasRequestId AS int) > 0 AND NULLIF(LTRIM(RTRIM(s.RequestDisplayId)), N'') IS NOT NULL
+        WHERE NULLIF(LTRIM(RTRIM(s.RequestDisplayId)), N'') IS NOT NULL
+    ), wanted AS (
+        SELECT DisplayId FROM s0 WHERE IsMhlRow = 1
+        UNION
+        SELECT v.ApoNo FROM stage.vRequest AS v WHERE v.ApoNo IS NOT NULL
+    ), n AS (
+        SELECT s0.*,
+               ROW_NUMBER() OVER (PARTITION BY s0.DisplayId
+                                  ORDER BY s0.IsMhlRow DESC,
+                                           CASE WHEN s0.AuthorizedAmount = COALESCE(NULLIF(s0.ServiceAreaEstimatedCostAdjusted, 0), s0.ServiceAreaEstimatedCost) THEN 0 ELSE 1 END,
+                                           CASE WHEN s0.ServiceAreaName LIKE N'%path%' OR s0.ServiceAreaName LIKE N'%histo%' THEN 0 ELSE 1 END,
+                                           s0.DateRequestSubmitted DESC, s0.AuthorizedAmount) AS rn
+        FROM s0
+        WHERE s0.NasKey > 0 AND s0.DisplayId IN (SELECT DisplayId FROM wanted)
     ), n2 AS (
-        SELECT n.*, ROW_NUMBER() OVER (PARTITION BY LTRIM(RTRIM(n.RequestDisplayId)) ORDER BY n.NasRequestId) AS rn2
+        SELECT n.*, ROW_NUMBER() OVER (PARTITION BY n.NasKey ORDER BY n.DisplayId) AS rn2
         FROM n WHERE n.rn = 1
     )
     INSERT INTO lims.NasRequest (NasRequestId, RequestDisplayId, RequesterLastName, RequesterFirstName, RequesterEmail,
                                  ServiceAreaName, CostpointProjectId, Description, TotalEstimatedCost, AuthorizedAmount,
                                  RequestStatus, DateSubmitted, DateAuthorized, DateWorkStarted, DateWorkCompleted, DateWorkCancelled)
-    SELECT CAST(n2.NasRequestId AS int), LTRIM(RTRIM(n2.RequestDisplayId)),
+    SELECT n2.NasKey, LEFT(n2.DisplayId, 30),
            LEFT(NULLIF(LTRIM(RTRIM(n2.RequesterLastName)), N''), 100), LEFT(NULLIF(LTRIM(RTRIM(n2.RequesterFirstName)), N''), 100),
            LEFT(NULLIF(LTRIM(RTRIM(n2.RequesterEmail)), N''), 256), LEFT(NULLIF(LTRIM(RTRIM(n2.ServiceAreaName)), N''), 200),
            LEFT(NULLIF(LTRIM(RTRIM(n2.ProjectId)), N''), 30), n2.RequestDescription,
@@ -140,14 +162,49 @@ BEGIN TRY
            n2.DateRequestSubmitted, n2.DateFullyReviewedAndAuthorized, n2.DateWorkStarted, n2.DateWorkCompleted, n2.DateWorkCancelled
     FROM n2
     WHERE n2.rn2 = 1
-      AND NOT EXISTS (SELECT 1 FROM lims.NasRequest AS x WHERE x.NasRequestId = CAST(n2.NasRequestId AS int) OR x.RequestDisplayId = LTRIM(RTRIM(n2.RequestDisplayId)));
+      AND NOT EXISTS (SELECT 1 FROM lims.NasRequest AS x WHERE x.NasRequestId = n2.NasKey OR x.RequestDisplayId = LEFT(n2.DisplayId, 30));
     SET @cNas = @@ROWCOUNT;
 
-    SELECT @n = COUNT(*) FROM (SELECT NasRequestId FROM stage.PHL_nas_information GROUP BY NasRequestId HAVING COUNT(*) > 1) AS d;
+    -- what the choice above could not settle, and what it loaded that is not MHL's
+    DELETE FROM legacy.LoadIssue WHERE SourceSystem = N'PHL' AND IssueCode IN (N'NAS_AUTHORIZED_UNCERTAIN', N'NAS_WITHOUT_MHL_ROW', N'NAS_KEY_COLLISION', N'NAS_MULTI_SERVICE_AREA', N'NAS_NO_KEY');
+    INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)
+    SELECT @run, N'PHL', N'nas_information', d.DisplayId, N'REVIEW', N'NAS_AUTHORIZED_UNCERTAIN',
+           CONCAT(N'The MHL rows of this NAS request carry ', d.Amounts, N' different authorized amounts and none equals MHL''s estimate; the loaded amount may be another service area''s. Check it in NAS.')
+    FROM (SELECT LTRIM(RTRIM(m.RequestDisplayId)) AS DisplayId, COUNT(DISTINCT m.AuthorizedAmount) AS Amounts,
+                 SUM(CASE WHEN m.AuthorizedAmount = COALESCE(NULLIF(m.ServiceAreaEstimatedCostAdjusted, 0), m.ServiceAreaEstimatedCost) THEN 1 ELSE 0 END) AS Matching
+          FROM stage.PHL_nas_information AS m
+          WHERE m.ServiceAreaId = 18 OR m.ServiceAreaName LIKE N'%Histopath%' OR m.ServiceAreaName LIKE N'%MHL%'
+          GROUP BY LTRIM(RTRIM(m.RequestDisplayId))) AS d
+    WHERE d.Amounts > 1 AND d.Matching = 0
+      AND EXISTS (SELECT 1 FROM lims.NasRequest AS x WHERE x.RequestDisplayId = LEFT(d.DisplayId, 30));
+    SELECT @n = COUNT(*) FROM lims.NasRequest AS x
+    WHERE NOT EXISTS (SELECT 1 FROM stage.PHL_nas_information AS m
+                      WHERE LTRIM(RTRIM(m.RequestDisplayId)) = x.RequestDisplayId
+                        AND (m.ServiceAreaId = 18 OR m.ServiceAreaName LIKE N'%Histopath%' OR m.ServiceAreaName LIKE N'%MHL%'));
     IF @n > 0
         INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, Severity, IssueCode, Detail)
-        VALUES (@run, N'PHL', N'nas_information', N'REVIEW', N'NAS_MULTI_SERVICE_AREA',
-                CONCAT(@n, N' NAS requests have several service-area rows; the pathology/histology/MHL row was kept, else the latest. Check that this picks the MHL estimate.'));
+        VALUES (@run, N'PHL', N'nas_information', N'INFO', N'NAS_WITHOUT_MHL_ROW',
+                CONCAT(@n, N' NAS requests named on PHL requests have no MHL service-area row in the feed; they were loaded with another service area''s row and amounts.'));
+    SELECT @n = COUNT(*) FROM (
+        SELECT COALESCE(CASE WHEN TRY_CAST(s.NasRequestId AS int) > 0 THEN TRY_CAST(s.NasRequestId AS int) END,
+                        CASE WHEN LTRIM(RTRIM(s.RequestDisplayId)) LIKE N'CS[0-9]%' THEN TRY_CAST(SUBSTRING(LTRIM(RTRIM(s.RequestDisplayId)), 3, 20) AS int) END) AS NasKey
+        FROM stage.PHL_nas_information AS s WHERE NULLIF(LTRIM(RTRIM(s.RequestDisplayId)), N'') IS NOT NULL
+        GROUP BY COALESCE(CASE WHEN TRY_CAST(s.NasRequestId AS int) > 0 THEN TRY_CAST(s.NasRequestId AS int) END,
+                          CASE WHEN LTRIM(RTRIM(s.RequestDisplayId)) LIKE N'CS[0-9]%' THEN TRY_CAST(SUBSTRING(LTRIM(RTRIM(s.RequestDisplayId)), 3, 20) AS int) END)
+        HAVING COUNT(DISTINCT LTRIM(RTRIM(s.RequestDisplayId))) > 1) AS k
+    WHERE k.NasKey IS NOT NULL;
+    IF @n > 0
+        INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, Severity, IssueCode, Detail)
+        VALUES (@run, N'PHL', N'nas_information', N'REVIEW', N'NAS_KEY_COLLISION',
+                CONCAT(@n, N' NAS keys are shared by two display ids (a real NasRequestId equal to another request''s CS digits); only the first display id of each was loaded.'));
+    SELECT @n = COUNT(DISTINCT LTRIM(RTRIM(s.RequestDisplayId))) FROM stage.PHL_nas_information AS s
+    WHERE NULLIF(LTRIM(RTRIM(s.RequestDisplayId)), N'') IS NOT NULL
+      AND COALESCE(TRY_CAST(s.NasRequestId AS int), 0) <= 0
+      AND NOT (LTRIM(RTRIM(s.RequestDisplayId)) LIKE N'CS[0-9]%' AND COALESCE(TRY_CAST(SUBSTRING(LTRIM(RTRIM(s.RequestDisplayId)), 3, 20) AS int), 0) > 0);
+    IF @n > 0
+        INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, Severity, IssueCode, Detail)
+        VALUES (@run, N'PHL', N'nas_information', N'REVIEW', N'NAS_NO_KEY',
+                CONCAT(@n, N' NAS display ids are not CS + digits and have no NasRequestId, so they could not be keyed; not loaded.'));
 
     /* ---- 4. reference codes used by requests but missing from the new reference tables ---- */
     INSERT INTO ref.RequestType (RequestTypeCode, Name, LabCode, StartAreaCode, SortOrder, IsActive)

@@ -11,6 +11,11 @@ SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
 GO
 
+-- The loaders need the current LIMS schema (db\070 widened the cause-of-death comment to 2,000 characters in December 2026).
+IF COL_LENGTH(N'path.PathologyCase', N'CauseOfDeathComment') < 4000
+    THROW 50000, N'This database was built from an older db\070 script (cause-of-death comment shorter than 2,000 characters). Rebuild it: Initialize-StageDatabase.ps1 -Recreate.', 1;
+GO
+
 IF SCHEMA_ID(N'stage') IS NULL EXEC (N'CREATE SCHEMA stage');
 GO
 
@@ -202,6 +207,43 @@ USING (VALUES
   (N'TISSUE_RESULT', N'no significant lesions', N'NSL', N'guess'),
   (N'TISSUE_RESULT', N'not examined',  N'NOT_EXAMINED', N'guess'),
   (N'TISSUE_RESULT', N'not present',   N'NOT_PRESENT',  N'guess'),
+  -- Zaphod's own Finding codes (Pathology.vb, and the legend printed by the Animal.rdl report, December 2026). The code's
+  -- MEANING is from Zaphod; which LIMS result it becomes is a guess for the pathologists to confirm (open question 115).
+  -- A tissue with diagnoses always loads as LESIONS, whatever its code.
+  (N'TISSUE_RESULT', N'n',   N'NSL',          N'Zaphod: Normal. LIMS result: guess'),
+  (N'TISSUE_RESULT', N'n1',  N'NSL',          N'Zaphod: Normal, unilaterally examined. LIMS result: guess'),
+  (N'TISSUE_RESULT', N'dx1', N'LESIONS',      N'Zaphod: diagnoses entered (variant of Dx)'),
+  (N'TISSUE_RESULT', N'a',   N'NOT_EXAMINED', N'Zaphod: Autolysis. LIMS result: guess'),
+  (N'TISSUE_RESULT', N'u',   N'NOT_EXAMINED', N'Zaphod: Unsuitable for evaluation. LIMS result: guess'),
+  (N'TISSUE_RESULT', N'o',   N'NOT_PRESENT',  N'Zaphod: Organ unavailable. LIMS result: guess'),
+  (N'TISSUE_RESULT', N'na',  N'NOT_EXAMINED', N'Zaphod: Not applicable. LIMS result: guess'),
+  (N'TISSUE_RESULT', N'tw',  N'NOT_EXAMINED', N'Zaphod: In wets but not evaluated. LIMS result: guess'),
+  (N'TISSUE_RESULT', N'tb',  N'NOT_EXAMINED', N'Zaphod: In block but not evaluated. LIMS result: guess'),
+  (N'TISSUE_RESULT', N'tnc', N'NOT_PRESENT',  N'Zaphod: Tissue not collected. LIMS result: guess'),
+  (N'TISSUE_RESULT', N'r',   N'PENDING',      N'Zaphod: Recut requested; always PENDING with the recut flag set, even with diagnoses (230)'),
+  -- A tissue with NO finding code: PENDING while the case is open. For a case Zaphod marked complete, this row decides
+  -- (PENDING keeps the case from being signed; NOT_EXAMINED or NSL lets it be signed). Guess: NOT_EXAMINED.
+  (N'TISSUE_RESULT', N'(blank, case complete)', N'NOT_EXAMINED', N'guess: a completed Zaphod case with a tissue left blank'),
+  -- Zaphod's legend text for each code, added in front of the tissue comment so the original wording is kept
+  (N'TISSUE_FINDING_LABEL', N'n1',  N'Normal, unilaterally examined', N'Zaphod legend'),
+  (N'TISSUE_FINDING_LABEL', N'dx1', N'Unilaterally examined', N'Zaphod legend (Dx1)'),
+  (N'TISSUE_FINDING_LABEL', N'a',   N'Autolysis', N'Zaphod legend'),
+  (N'TISSUE_FINDING_LABEL', N'u',   N'Unsuitable for evaluation', N'Zaphod legend'),
+  (N'TISSUE_FINDING_LABEL', N'o',   N'Organ unavailable', N'Zaphod legend'),
+  (N'TISSUE_FINDING_LABEL', N'na',  N'Not applicable', N'Zaphod legend'),
+  (N'TISSUE_FINDING_LABEL', N'tw',  N'In wets but not evaluated', N'Zaphod legend'),
+  (N'TISSUE_FINDING_LABEL', N'tb',  N'In block but not evaluated', N'Zaphod legend'),
+  (N'TISSUE_FINDING_LABEL', N'tnc', N'Tissue not collected', N'Zaphod legend'),
+  (N'TISSUE_FINDING_LABEL', N'r',   N'Recut requested', N'Zaphod legend'),
+  -- Zaphod cause of death that is not a diagnosis recorded on the animal: its diagnosis text, else its organ name
+  -- (Zaphod uses pseudo-organs such as "Euthanasia" and "N/A") -> path.PathologyCase.CauseOfDeathKind. Anything not
+  -- listed is kept as text in the cause-of-death comment ("Zaphod cause of death: ..."). Guesses (open question 116).
+  (N'COD_KIND', N'scheduled sacrifice', N'NOT_APPLICABLE', N'guess'),
+  (N'COD_KIND', N'euthanasia', N'NOT_APPLICABLE', N'guess: Zaphod pseudo-organ'),
+  (N'COD_KIND', N'n/a', N'NOT_APPLICABLE', N'guess: Zaphod pseudo-organ / term'),
+  (N'COD_KIND', N'undetermined', N'UNDETERMINED', N'guess'),
+  (N'COD_KIND', N'undetermined, limited tissues submitted', N'UNDETERMINED', N'guess'),
+  (N'COD_KIND', N'autolysis precludes determination of cod', N'UNDETERMINED', N'guess'),
   -- Zaphod laterality text (tblPairedOrgans) -> free text kept as is; this row only normalizes known spellings
   (N'LATERALITY', N'left',      N'Left',      NULL),
   (N'LATERALITY', N'right',     N'Right',     NULL),

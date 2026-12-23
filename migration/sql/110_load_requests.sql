@@ -10,6 +10,11 @@
      * A missing received date is taken from the completed or last-update date, else 1990-01-01 (logged).
      * Requests in a lab that is not in ref.Lab are skipped and logged.
      * Legacy fields with no column in lims.Request are kept in legacy.RequestSource.
+     * Follow-on requests (the pilot's model, December 2026): a request numbered 6 digits + one letter (270214A) is
+       linked to the request with the same 6 digits in the same lab (FollowOfRequestId), and each of its MHL-number
+       lines that repeats a line of an earlier request of the same family (the 6-digit one first, then A, B, ...)
+       points at that first line (OriginSubjectId). The animal's necropsy and pathology then load once, on the first
+       line, as in the LIMS. MHL numbers repeated on unrelated requests are not linked (counted in legacy.LoadIssue).
    Needs: 100_load_reference.sql.
    ============================================================================= */
 SET NOCOUNT ON;
@@ -19,7 +24,7 @@ SET ANSI_NULLS ON;
 GO
 
 DECLARE @run int;
-DECLARE @cReq int = 0, @cArea int = 0, @cSrc int = 0, @cSkip int = 0, @cSubj int = 0, @cSubjSkip int = 0;
+DECLARE @cReq int = 0, @cArea int = 0, @cSrc int = 0, @cSkip int = 0, @cSubj int = 0, @cSubjSkip int = 0, @cFollow int = 0, @cOrigin int = 0, @n int;
 INSERT INTO legacy.LoadRun (SourceSystem, Notes) VALUES (N'PHL', N'110_load_requests.sql');
 SET @run = SCOPE_IDENTITY();
 
@@ -176,14 +181,101 @@ BEGIN TRY
     JOIN lims.Subject AS s ON s.RequestId = h.RequestId AND s.PhlNumber = LEFT(h.PhlNo, 12) AND s.IsLegacy = 1
     WHERE NOT EXISTS (SELECT 1 FROM legacy.SubjectSource AS ss WHERE ss.SubjectId = s.SubjectId);
 
+    /* ---------- follow-on requests (all legacy rows not linked yet, so a later run links newly loaded roots) ---------- */
+    UPDATE f SET FollowOfRequestId = rs.RequestId
+    FROM lims.Request AS f
+    JOIN legacy.RequestSource AS fs ON fs.RequestId = f.RequestId
+    JOIN legacy.RequestSource AS rs ON rs.LegacyLab = fs.LegacyLab AND rs.LegacyReqId = LEFT(fs.LegacyReqId, 6)
+    WHERE f.IsLegacy = 1 AND f.FollowOfRequestId IS NULL
+      AND LEN(fs.LegacyReqId) = 7 AND fs.LegacyReqId LIKE N'[0-9][0-9][0-9][0-9][0-9][0-9][A-Za-z]';
+    SET @cFollow = @@ROWCOUNT;
+
+    ;WITH fam AS (
+        SELECT s.SubjectId, s.PhlNumber, s.OriginSubjectId, rs.LegacyLab, LEFT(rs.LegacyReqId, 6) AS Base,
+               CASE WHEN LEN(rs.LegacyReqId) = 6 THEN N'' ELSE UPPER(SUBSTRING(rs.LegacyReqId, 7, 1)) END AS Letter
+        FROM lims.Subject AS s
+        JOIN legacy.RequestSource AS rs ON rs.RequestId = s.RequestId
+        WHERE s.IsLegacy = 1
+          AND (   (LEN(rs.LegacyReqId) = 6 AND rs.LegacyReqId LIKE N'[0-9][0-9][0-9][0-9][0-9][0-9]')
+               OR (LEN(rs.LegacyReqId) = 7 AND rs.LegacyReqId LIKE N'[0-9][0-9][0-9][0-9][0-9][0-9][A-Za-z]'))
+    )
+    UPDATE s SET OriginSubjectId = o.SubjectId
+    FROM lims.Subject AS s
+    JOIN fam AS me ON me.SubjectId = s.SubjectId
+    CROSS APPLY (SELECT TOP (1) e.SubjectId
+                 FROM fam AS e
+                 WHERE e.LegacyLab = me.LegacyLab AND e.Base = me.Base AND e.PhlNumber = me.PhlNumber
+                   AND e.Letter < me.Letter AND e.OriginSubjectId IS NULL
+                 ORDER BY e.Letter, e.SubjectId) AS o
+    WHERE me.Letter <> N'' AND s.OriginSubjectId IS NULL
+      -- a line that already holds the animal's records (an earlier run, before its first line was loaded) is not re-pointed
+      AND NOT EXISTS (SELECT 1 FROM legacy.AnimalSource AS a WHERE a.SubjectId = s.SubjectId)
+      AND NOT EXISTS (SELECT 1 FROM path.Necropsy AS nk WHERE nk.SubjectId = s.SubjectId)
+      AND NOT EXISTS (SELECT 1 FROM path.PathologyCase AS pk WHERE pk.SubjectId = s.SubjectId);
+    SET @cOrigin = @@ROWCOUNT;
+
+    -- a line linked in an earlier run to a line that has now been linked further points at the first line too
+    -- (the LIMS follows OriginSubjectId one step only)
+    DECLARE @hop int = 0;
+    WHILE @hop < 30                               -- links only go to an earlier letter, so this ends within 26 steps
+    BEGIN
+        UPDATE s SET OriginSubjectId = o.OriginSubjectId
+        FROM lims.Subject AS s
+        JOIN lims.Subject AS o ON o.SubjectId = s.OriginSubjectId
+        WHERE s.IsLegacy = 1 AND o.OriginSubjectId IS NOT NULL;
+        IF @@ROWCOUNT = 0 BREAK;
+        SET @hop += 1;
+    END;
+
+    DELETE FROM legacy.LoadIssue WHERE SourceSystem = N'PHL' AND IssueCode = N'FOLLOW_ON_LINE_HOLDS_ANIMAL';
+    INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)
+    SELECT @run, N'PHL', N'phl_phl_no', CONCAT(rs.LegacyLab, N'|', rs.LegacyReqId, N'|', s.PhlNumber), N'REVIEW', N'FOLLOW_ON_LINE_HOLDS_ANIMAL',
+           N'This follow-on line holds the animal''s Zaphod records (loaded before its first line was), so it was not linked to the first line. For the real cutover load into an empty database.'
+    FROM lims.Subject AS s
+    JOIN legacy.RequestSource AS rs ON rs.RequestId = s.RequestId
+    WHERE s.IsLegacy = 1 AND s.OriginSubjectId IS NULL
+      AND LEN(rs.LegacyReqId) = 7 AND rs.LegacyReqId LIKE N'[0-9][0-9][0-9][0-9][0-9][0-9][A-Za-z]'
+      AND EXISTS (SELECT 1 FROM lims.Subject AS e JOIN legacy.RequestSource AS ers ON ers.RequestId = e.RequestId
+                  WHERE e.IsLegacy = 1 AND e.PhlNumber = s.PhlNumber AND e.SubjectId <> s.SubjectId AND ers.LegacyLab = rs.LegacyLab
+                    AND (ers.LegacyReqId = LEFT(rs.LegacyReqId, 6)
+                         OR (LEN(ers.LegacyReqId) = 7 AND LEFT(ers.LegacyReqId, 6) = LEFT(rs.LegacyReqId, 6) AND ers.LegacyReqId < rs.LegacyReqId)))
+      AND (EXISTS (SELECT 1 FROM legacy.AnimalSource AS a WHERE a.SubjectId = s.SubjectId)
+           OR EXISTS (SELECT 1 FROM path.Necropsy AS nk WHERE nk.SubjectId = s.SubjectId)
+           OR EXISTS (SELECT 1 FROM path.PathologyCase AS pk WHERE pk.SubjectId = s.SubjectId));
+
+    -- these two describe the current state, so earlier rows are replaced
+    DELETE FROM legacy.LoadIssue WHERE SourceSystem = N'PHL' AND IssueCode IN (N'PHL_NUMBER_ON_UNRELATED_REQUESTS', N'NAS_NUMBER_NOT_IN_FEED');
+    SELECT @n = COUNT(*) FROM (
+        SELECT s.PhlNumber FROM lims.Subject AS s
+        WHERE s.IsLegacy = 1 AND s.OriginSubjectId IS NULL
+        GROUP BY s.PhlNumber HAVING COUNT(*) > 1) AS d;
+    IF @n > 0
+        INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, Severity, IssueCode, Detail)
+        VALUES (@run, N'PHL', N'phl_phl_no', N'INFO', N'PHL_NUMBER_ON_UNRELATED_REQUESTS',
+                CONCAT(@n, N' MHL numbers are on more than one request that is not a follow-on of the other (for example new work on blocks MHL already held). They stay separate lines; Zaphod animals are matched by the request number Zaphod recorded.'));
+    -- requests loaded before their NAS request was (an earlier run) get the link now
+    UPDATE q SET NasRequestId = n.NasRequestId
+    FROM lims.Request AS q
+    JOIN legacy.RequestSource AS rs ON rs.RequestId = q.RequestId
+    JOIN lims.NasRequest AS n ON n.RequestDisplayId = rs.ApoNo
+    WHERE q.IsLegacy = 1 AND q.NasRequestId IS NULL;
+    SELECT @n = COUNT(*) FROM legacy.RequestSource AS rs JOIN lims.Request AS q ON q.RequestId = rs.RequestId
+    WHERE rs.ApoNo IS NOT NULL AND q.NasRequestId IS NULL;
+    IF @n > 0
+        INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, Severity, IssueCode, Detail)
+        VALUES (@run, N'PHL', N'phl_request', N'REVIEW', N'NAS_NUMBER_NOT_IN_FEED',
+                CONCAT(@n, N' migrated requests name a NAS number (r_apo_no) that is not among the loaded NAS requests (older CSAS/APO numbers, or not in nas_information). The number stays in legacy.RequestSource.ApoNo.'));
+
     COMMIT TRANSACTION;
     DROP TABLE IF EXISTS #Req, #Phl;
 
     UPDATE legacy.LoadRun SET Status = N'SUCCEEDED', FinishedAt = sysutcdatetime(),
            RowCountsJson = CONCAT(N'{"requests":', @cReq, N',"requestAreas":', @cArea, N',"requestSource":', @cSrc, N',"requestsSkipped":', @cSkip,
-                                  N',"subjects":', @cSubj, N',"subjectDuplicatesSkipped":', @cSubjSkip, N'}')
+                                  N',"subjects":', @cSubj, N',"subjectDuplicatesSkipped":', @cSubjSkip,
+                                  N',"followOnRequestsLinked":', @cFollow, N',"followOnLinesLinked":', @cOrigin, N'}')
      WHERE LoadRunId = @run;
-    PRINT CONCAT(N'110_load_requests done. Requests ', @cReq, N' (skipped ', @cSkip, N'), areas ', @cArea, N', subjects ', @cSubj);
+    PRINT CONCAT(N'110_load_requests done. Requests ', @cReq, N' (skipped ', @cSkip, N'), areas ', @cArea, N', subjects ', @cSubj,
+                 N'; follow-on requests linked ', @cFollow, N', follow-on lines linked to their first line ', @cOrigin);
 END TRY
 BEGIN CATCH
     IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;

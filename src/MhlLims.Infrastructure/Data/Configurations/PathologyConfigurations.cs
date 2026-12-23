@@ -152,7 +152,7 @@ internal sealed class PathologyCaseConfiguration : IEntityTypeConfiguration<Path
         b.HasIndex(x => x.SubjectId).IsUnique();
         b.Property(x => x.Status).HasSnakeCaseEnumConversion(10);
         b.Property(x => x.CauseOfDeathKind).HasSnakeCaseNullableEnumConversion(14);
-        b.Property(x => x.CauseOfDeathComment).HasMaxLength(300);
+        b.Property(x => x.CauseOfDeathComment).HasMaxLength(2000);
         b.Property(x => x.PathologistComment).HasMaxLength(4000);
         b.Property(x => x.ExtraTimeNote).HasMaxLength(200);
         b.Property(x => x.ModifiedBy).HasMaxLength(100);

@@ -9470,7 +9470,7 @@ function createCore({ state, priceList, ihcCatalog = null, clock, save = () => {
     return {
       ...base, tissues, pathologist: /^[A-Z]{2,4}$/.test(ini) ? ini : by(),
       grossNoCorrelate: Object.fromEntries(Object.entries(input.grossNoCorrelate || base.grossNoCorrelate || {}).filter(([id, v]) => v === true && gross.has(Number(id)))),
-      causeOfDeath: { kind: ['', 'NA', 'UNDETERMINED', 'DIAGNOSIS'].includes(cod.kind) ? cod.kind : '', dxId: dxIds.has(cod.dxId) ? cod.dxId : null, comment: text(cod.comment, 300) },
+      causeOfDeath: { kind: ['', 'NA', 'UNDETERMINED', 'DIAGNOSIS'].includes(cod.kind) ? cod.kind : '', dxId: dxIds.has(cod.dxId) ? cod.dxId : null, comment: text(cod.comment, 2000) },
       comment: input.comment === undefined ? base.comment : text(input.comment, 4000), stainScores,
       extraQuarterHours: qh, extraTimeNote: text(input.extraTimeNote ?? base.extraTimeNote, 200),
     };

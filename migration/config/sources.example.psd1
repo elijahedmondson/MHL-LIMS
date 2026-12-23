@@ -3,9 +3,10 @@
 # Source connections are opened read-only (ApplicationIntent=ReadOnly) and only ever run SELECT.
 @{
     # The WRITABLE database that receives the stage.* copies and, later, the migrated LIMS data.
-    # Use a development database first. Never point this at a legacy system.
+    # Use a development database on a managed server (for MHL: fr-s-cs-db-05d, where the migration account may
+    # create databases). Never point this at a legacy system. Initialize-StageDatabase.ps1 creates it if missing.
     Stage = @{
-        Server   = '(localdb)\MSSQLLocalDB'
+        Server   = '<development-sql-server>'
         Database = 'MhlLims_Dev'
     }
 
@@ -113,17 +114,6 @@
                 @{ Source = 'dbo.tblNecropsyMeasurements'; Stage = 'ZAP_tblNecropsyMeasurements' }
             )
         }
-
-        # --- Snapshot only: FASDATA, the database Zaphod reads PHL tables from (phl_phl_no, ssg_investigators).
-        #     Looked at to see whether it mirrors FASPROD. Copy-LegacyToStage.ps1 skips it. ---
-        @{
-            Name         = 'FASDATA'
-            Tag          = 'FASDATA'
-            Server       = '<same server as Zaphod>'
-            Database     = 'FASDATA'
-            SnapshotOnly = $true
-            Tables       = @()
-        }
     )
 
     # Used only by Invoke-LegacySchemaSnapshot.ps1: date ranges to report (table, column).
@@ -134,7 +124,5 @@
         @{ Source = 'PHLRETIRE'; Table = 'dbo.phl_request'; Column = 'r_rec_date' }
         @{ Source = 'ZAPHOD'; Table = 'dbo.tblStudies';   Column = 'DateEntered' }
         @{ Source = 'ZAPHOD'; Table = 'dbo.tblPathologyHeaders'; Column = 'DateCompleted' }
-        @{ Source = 'FASDATA'; Table = 'dbo.phl_request'; Column = 'r_rec_date' }
-        @{ Source = 'FASDATA'; Table = 'dbo.phl_charge';  Column = 'c_charge_date' }
     )
 }

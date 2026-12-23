@@ -11,7 +11,7 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 | Legacy column | Target | Rule | Basis |
 |---|---|---|---|
 | `r_lab`, `r_req_id` | `LabCode`, `RequestNumber`, crosswalk key `lab|req` | Request number = legacy id; second lab with the same id gets `-<lab>` (new numbers have no lab code for either lab, so the two labs share one series) | Known (rule: open questions 8, 85) |
-| `r_req_id` with a letter (270333A) | `FollowOfRequestId` | **Not loaded yet**: a follow-on (daughter letter) could point at the request with the same six digits; see open question 91 | Planned |
+| `r_req_id` with a letter (270333A) | `FollowOfRequestId` | 6 digits + one letter: points at the request with the same six digits in the same lab, when that request is loaded. Re-running `110` links roots loaded later and re-points follow-on lines to the first line, except a line that already holds the animal's Zaphod records (logged FOLLOW_ON_LINE_HOLDS_ANIMAL; the cutover loads into an empty database) | Known (rule: pilot follow-ons, open question 91) |
 | `r_inves_no` | `InvestigatorId` | via `lims.Investigator.LegacySsgInvesNo`; none → placeholder investigator | Known |
 | `r_inves_last/first_mi/title/institute` | `legacy.RequestSource.InvestigatorNameAsEntered`; creates the investigator when missing from the registry | | Known |
 | `r_inves_disp` | `TissueDisposition` | code kept as is | Known |
@@ -31,7 +31,7 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 
 | Legacy column | Target | Rule | Basis |
 |---|---|---|---|
-| `p_phl_no`, `p_req_id`, `p_lab` | `PhlNumber`, `RequestId`, crosswalk key `lab|req|phl` | `IsLegacy = 1`, so repeated PHL numbers are allowed. `OriginSubjectId` (a follow-on's line pointing at the first request's) is left empty for now (open question 91) | Known |
+| `p_phl_no`, `p_req_id`, `p_lab` | `PhlNumber`, `RequestId`, crosswalk key `lab|req|phl` | `IsLegacy = 1`, so repeated PHL numbers are allowed. A line on a follow-on request whose MHL number is on an earlier request of the same family (the 6-digit one first, then A, B, ...) gets `OriginSubjectId` = that first line, so the animal's necropsy and pathology are kept once. Repeats on unrelated requests are not linked (counted as `PHL_NUMBER_ON_UNRELATED_REQUESTS`) | Known |
 | `p_priority` | `PriorityCode` | R/S/P, anything else → R | Known |
 | `p_alt_id`, `p_an_no` | `AltId`, `AnimalNumber` | | Known |
 | `p_cenrep_no` (ACUC#), `p_comment` (shown as ZAPNbr), `p_study_no`, `p_group` | `legacy.SubjectSource` | used to match Zaphod animals | Known |
@@ -64,7 +64,7 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 | Legacy | Target | Basis |
 |---|---|---|
 | `ssg_investigators` (system `PHL`) | `lims.Investigator` (`i_inves_no` → `LegacySsgInvesNo`; `i_act_inact` I or N → inactive) | Known; active flag **Guess** |
-| `nas_information` | `lims.NasRequest` (one row per NAS id; histology/pathology/MHL service area preferred) | Known |
+| `nas_information` | `lims.NasRequest`: only NAS requests with an MHL service-area row (id 18, or a name with Histopath/MHL) or named on a migrated request; the MHL row is kept. `NasRequestId` is empty in FASDATA (first rehearsal, December 2026), so the key is the CS number's digits (CS042523 → 42523) | Known |
 | `fas_sys_table` set `REQTY` | names of added request types (a leading `*` means inactive) | Known |
 | `phl_zaphod`, `phl_sys_table` | staged only | — |
 
@@ -82,8 +82,8 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 | `tblNecropsyHeaders` | `path.Necropsy` | approved only when approver, approval date and the animal's NecropsyApproved flag all agree (otherwise DRAFT, logged); necropsy date = date of death, else approval date, else request received date; fate "Unknown" if missing | Known |
 | `tblNecropsyOrgans`, `tblOrganMeasurements` | `path.NecropsyOrgan` | weights assumed grams, placed on the first row of each organ | Known; unit **Guess** |
 | `tblNecropsyFindings` | `path.NecropsyFinding` | free-text size goes to notes | Known |
-| `tblPathologyHeaders` | `path.PathologyCase` | loaded as DRAFT with the study's pathologist; signed out by `235` only when Zaphod's PathologyComplete flag and `DateCompleted` are present and everything loaded; signer recorded as `LEGACY\MIGRATION`, time = `DateCompleted` | Known |
-| `tblPathologyOrgans` | `path.PathologyTissue` | result via `TISSUE_RESULT` map | Known; map **Guess** |
+| `tblPathologyHeaders` | `path.PathologyCase` | loaded as DRAFT with the study's pathologist; signed out by `235` only when Zaphod's PathologyComplete flag and `DateCompleted` are present and everything loaded; signer recorded as `LEGACY\MIGRATION`, time = `DateCompleted`. Cause of death: `CauseOfDeathID`/`CODOrganID` 0 = none; linked to the diagnosis when the animal has it (that organ, else anywhere); else `COD_KIND` (diagnosis text, then organ name such as the pseudo-organs Euthanasia and N/A) gives NOT_APPLICABLE / UNDETERMINED; unless it was linked in the organ Zaphod named, Zaphod's words go in front of the comment (now up to 2,000 characters). The organ name decides the kind only when Zaphod recorded no diagnosis | Known |
+| `tblPathologyOrgans` | `path.PathologyTissue` | R (recut requested) is always PENDING with the recut flag; else LESIONS whenever the tissue has diagnoses; otherwise Zaphod's Finding code through `TISSUE_RESULT` (Zaphod's legend: N Normal, N1 Normal unilaterally examined, A Autolysis, U Unsuitable, O Organ unavailable, NA Not applicable, TW In wets not evaluated, TB In block not evaluated, TNC Tissue not collected, Dx/Dx1 diagnoses entered; a code that maps to LESIONS without any diagnosis stays PENDING); a blank code is PENDING, or in a completed case the `(blank, case complete)` row; the legend words go in front of the tissue comment | Code meanings Known (Zaphod source); LIMS result per code **Guess** (open question 115) |
 | `tblPathologyDiagnoses` | `path.PathologyDiagnosis` | severity and neoplasm text via `SEVERITY` and `NEOPLASM` maps, seeded from Zaphod's real lists: severe stays severe (5 of 5) and "Malignant with metastasis" loads as malignant primary (the lab, December 2026). `HNID` (Disseminated or Localized) is **not migrated**, by the lab's decision. **Not loaded yet:** `Comments`, `Qty` and `Location`; the target has a `Comment` column but no place for the other two (open question 21) | Columns confirmed by the snapshot; maps **Decided** |
 | `tblPathologyCorrelation` | `path.PathologyCorrelation` | through `tblPathologyFindings.NecropsyFindingID` | Assumed columns |
 | `tblChemistry`, `tblHematology` (+ ranges) | **staged only** | the SQL schema has no clinical-pathology tables yet; the pilot has them | — |
