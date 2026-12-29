@@ -10,6 +10,7 @@ public sealed record GrossFindingRef(int Id, string Organ);
 /// Looks up diagnosis terms. Built from ref.Diagnosis in production; <see cref="Starter"/> holds the pilot's
 /// starter list in INHAND style (db/120_seed_pathology_dictionary.sql is generated from the same list).
 /// </summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "The pathology diagnosis dictionary is the lab's own term.")]
 public sealed class DiagnosisDictionary
 {
     public sealed record Entry(string Term, bool IsNeoplasm, IReadOnlyList<string> Organs)   // Organs empty = any tissue

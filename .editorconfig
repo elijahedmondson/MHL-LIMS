@@ -14,3 +14,8 @@ indent_size = 2
 csharp_style_namespace_declarations = file_scoped:warning
 dotnet_sort_system_directives_first = true
 csharp_prefer_braces = when_multiline:suggestion
+
+# Test code: test names use underscores (Only_approved_lines_are_eligible) and inline arrays are fine.
+[tests/**/*.cs]
+dotnet_diagnostic.CA1707.severity = none
+dotnet_diagnostic.CA1861.severity = none

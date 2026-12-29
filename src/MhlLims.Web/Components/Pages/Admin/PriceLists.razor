@@ -40,11 +40,12 @@ else
             <tbody>
                 @foreach (var item in selected.Items.OrderBy(i => i.ChargeCode))
                 {
-                    var code = codes.GetValueOrDefault(item.ChargeCode);
+                    @* Not "code": in Razor, @code starts the page's code block. *@
+                    var chargeCode = codes.GetValueOrDefault(item.ChargeCode);
                     <tr>
                         <td>@item.ChargeCode</td>
-                        <td>@code?.Description</td>
-                        <td>@code?.UnitOfMeasure</td>
+                        <td>@(chargeCode?.Description)</td>
+                        <td>@(chargeCode?.UnitOfMeasure)</td>
                         <td class="num">@(item.UnitPrice?.ToString("C") ?? "not priced")</td>
                     </tr>
                 }

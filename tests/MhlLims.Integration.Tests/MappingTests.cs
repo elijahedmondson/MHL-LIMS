@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Text;
 using MhlLims.Infrastructure.Data;
@@ -139,7 +140,7 @@ public class MappingTests(ITestOutputHelper output)
         }
 
         var report = new StringBuilder();
-        report.AppendLine($"{total} tables in the database (history and stage left out); {total - unmapped.Count} mapped by EF; {unmapped.Count} not mapped yet:");
+        report.AppendLine(CultureInfo.InvariantCulture, $"{total} tables in the database (history and stage left out); {total - unmapped.Count} mapped by EF; {unmapped.Count} not mapped yet:");
         foreach (var name in unmapped) report.AppendLine("  " + name);
         output.WriteLine(report.ToString());
         if (TestDatabase.OutputFolder is { } folder)

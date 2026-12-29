@@ -11,13 +11,15 @@ internal static class TestCatalog
     public static readonly DateOnly Cy2027Start = new(2026, 8, 31);   // contract year 2027 starts on 31 August 2026
     public static readonly DateTime Now = new(2027, 3, 15, 14, 0, 0, DateTimeKind.Utc);
 
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+
     private sealed record JsonItem(string Code, string Lab, string Description, string Unit, bool RequiresDescription, decimal? Price, List<string> Sections);
     private sealed record JsonPriceList(string Name, string EffectiveFrom, List<JsonItem> Items);
 
     public static (List<ChargeCode> Codes, PriceList List) LoadCy2027(PriceListStatus status = PriceListStatus.Approved, int id = 27)
     {
         var path = Path.Combine(AppContext.BaseDirectory, "TestData", "price-list-CY2027.json");
-        var json = JsonSerializer.Deserialize<JsonPriceList>(File.ReadAllText(path), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+        var json = JsonSerializer.Deserialize<JsonPriceList>(File.ReadAllText(path), JsonOptions)
                    ?? throw new InvalidOperationException("Could not read price-list-CY2027.json");
         var codes = json.Items.Select(i => new ChargeCode
         {

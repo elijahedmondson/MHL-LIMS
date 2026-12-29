@@ -5,7 +5,12 @@ namespace MhlLims.Domain.Pathology;
 // Entities for the pathology half of db/070_necropsy_and_pathology.sql (Zaphod tblPathologyHeaders,
 // tblPathologyOrgans, tblPathologyDiagnoses, tblPathologyCorrelation) and the dictionaries it uses.
 
-public enum PathologyCaseStatus { Draft, Signed }
+public enum PathologyCaseStatus
+{
+    Draft,
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1720:Identifier contains type name", Justification = "'Signed' is the pathology sign-out status, stored as SIGNED.")]
+    Signed,
+}
 
 /// <summary>PENDING = not read yet, NSL = no significant lesions, LESIONS, NOT_EXAMINED, NOT_PRESENT (tissue missing).</summary>
 public enum TissueResult { Pending, Nsl, Lesions, NotExamined, NotPresent }

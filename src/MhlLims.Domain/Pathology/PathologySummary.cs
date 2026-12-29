@@ -69,8 +69,8 @@ public static class PathologySummarizer
                 foreach (var dx in t.DiagnosesInOrder)
                 {
                     var key = (t.OrganCode, dx.Term);
-                    if (!incidence.ContainsKey(key)) { incidence[key] = (dx.IsNeoplasm, new Dictionary<string, Cell>()); incidenceOrder.Add(key); }
-                    var cells = incidence[key].ByGroup;
+                    if (!incidence.TryGetValue(key, out var entry)) { entry = (dx.IsNeoplasm, new Dictionary<string, Cell>()); incidence[key] = entry; incidenceOrder.Add(key); }
+                    var cells = entry.ByGroup;
                     var cell = cells.TryGetValue(sc.GroupKey, out var existing) ? existing : cells[sc.GroupKey] = new Cell();
                     if (seen.Add(key)) cell.N++;
                     if (!dx.IsNeoplasm && dx.Severity is { Length: 1 } sev && sev[0] is >= '1' and <= '5') cell.Grades.Add(sev[0] - '0');
@@ -119,8 +119,8 @@ public static class PathologySummarizer
                 status[sc.SubjectId] = ts.Any(t => t.Result == TissueResult.Lesions) ? "+" : StatusMark(ts[0].Result);
                 foreach (var dx in ts.SelectMany(t => t.DiagnosesInOrder))
                 {
-                    if (!terms.ContainsKey(dx.Term)) { terms[dx.Term] = new Dictionary<int, string>(); termOrder.Add(dx.Term); }
-                    terms[dx.Term][sc.SubjectId] = PathologyRules.Mark(dx);
+                    if (!terms.TryGetValue(dx.Term, out var marks)) { marks = new Dictionary<int, string>(); terms[dx.Term] = marks; termOrder.Add(dx.Term); }
+                    marks[sc.SubjectId] = PathologyRules.Mark(dx);
                 }
             }
             tabulated.Add(new TabulatedRow(organ, status, termOrder.Select(t => new TabulatedDiagnosis(t, terms[t])).ToList()));

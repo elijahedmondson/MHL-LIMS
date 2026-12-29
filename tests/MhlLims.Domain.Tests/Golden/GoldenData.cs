@@ -57,10 +57,12 @@ internal sealed record GoldenFile(
 
 internal static class GoldenData
 {
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+
     private static readonly Lazy<GoldenFile> File = new(() =>
     {
         var path = Path.Combine(AppContext.BaseDirectory, "TestData", "ihc-pathology-golden.json");
-        return JsonSerializer.Deserialize<GoldenFile>(System.IO.File.ReadAllText(path), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+        return JsonSerializer.Deserialize<GoldenFile>(System.IO.File.ReadAllText(path), JsonOptions)
                ?? throw new InvalidOperationException("Could not read ihc-pathology-golden.json");
     });
 
