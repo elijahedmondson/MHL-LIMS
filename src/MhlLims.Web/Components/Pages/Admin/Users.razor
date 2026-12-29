@@ -1,0 +1,194 @@
+@page "/admin/users"
+@rendermode InteractiveServer
+@inject UserAdminService Admin
+
+<PageTitle>Users · MHL LIMS</PageTitle>
+
+@if (allowed is false)
+{
+    <h1>Not allowed</h1>
+    <p>Only an active LIMS administrator can manage users.</p>
+}
+else if (allowed is true)
+{
+<h1>Users and roles</h1>
+<p class="hint">
+    Register each person before they use the LIMS; nobody is added by signing in. Roles decide what they can do.
+    A change takes effect the next time that person opens or reloads a page (within a minute).
+</p>
+
+<p>
+    <button @onclick="StartNew" disabled="@(editing is not null)">Add a user</button>
+    <label class="inline"><input type="checkbox" @bind="showLegacy" @bind:after="LoadAsync" /> Show migrated placeholder users (LEGACY\...)</label>
+</p>
+
+@if (saved is not null)
+{
+    <p class="ok">@saved</p>
+}
+
+@if (editing is not null)
+{
+    <section class="card editor">
+        <h2>@(editing.UserId is null ? "Add a user" : $"Change {editing.DisplayName}")</h2>
+        <div class="form-grid">
+            <label>NIH account <input @bind="editing.Account" placeholder="NIH\jdoe or jdoe" /></label>
+            <label>Name <input @bind="editing.DisplayName" placeholder="First Last" /></label>
+            <label>Initials <input @bind="editing.Initials" maxlength="4" placeholder="2 to 4 letters" /></label>
+            <label>Email <input @bind="editing.Email" placeholder="optional" /></label>
+            <label class="inline"><input type="checkbox" @bind="editing.IsPathologist" /> Pathologist (can be assigned cases)</label>
+            <label class="inline"><input type="checkbox" @bind="editing.IsActive" /> Active (can sign in)</label>
+        </div>
+        <h2>Roles</h2>
+        <div class="roles">
+            @foreach (var r in roles.Where(r => Roles.IsKnown(r.Code)))
+            {
+                <label class="role">
+                    <input type="checkbox" checked="@editing.Roles.Contains(r.Code)" @onchange="e => Toggle(r.Code, e)" />
+                    <strong>@r.Name</strong> <span class="muted">@r.Description</span>
+                </label>
+            }
+        </div>
+        @if (problems.Count > 0)
+        {
+            <ul class="problems">
+                @foreach (var p in problems)
+                {
+                    <li>@p</li>
+                }
+            </ul>
+        }
+        <p>
+            <button @onclick="SaveAsync" disabled="@busy">Save</button>
+            <button class="secondary" @onclick="Cancel" disabled="@busy">Cancel</button>
+        </p>
+    </section>
+}
+
+@if (users is null)
+{
+    <p>Loading…</p>
+}
+else
+{
+    <table class="grid">
+        <thead><tr><th>Name</th><th>Account</th><th>Initials</th><th>Roles</th><th>Pathologist</th><th>Active</th><th></th></tr></thead>
+        <tbody>
+            @foreach (var u in users)
+            {
+                <tr class="@(u.IsActive ? "" : "inactive-row")">
+                    <td>@u.DisplayName</td>
+                    <td>@u.Account</td>
+                    <td>@u.Initials</td>
+                    <td>
+                        @foreach (var roleCode in u.Roles)
+                        {
+                            <span class="badge">@RoleName(roleCode)</span>
+                        }
+                    </td>
+                    <td>@(u.IsPathologist ? "yes" : "")</td>
+                    <td>@(u.IsActive ? "yes" : "no")</td>
+                    <td>
+                        @if (!u.IsLegacy)
+                        {
+                            <button class="secondary small" @onclick="() => StartEdit(u)" disabled="@(editing is not null)">Change</button>
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+    <p class="muted">@users.Count(u => u.IsActive) active, @users.Count(u => !u.IsActive) inactive.</p>
+}
+}
+
+@code {
+    // Checked against the database, not the page's sign-in roles: null while checking.
+    private bool? allowed;
+    private IReadOnlyList<UserRow>? users;
+    private IReadOnlyList<RoleRow> roles = [];
+    private bool showLegacy;
+    private Editing? editing;
+    private IReadOnlyList<string> problems = [];
+    private string? saved;
+    private bool busy;
+
+    private sealed class Editing
+    {
+        public int? UserId { get; set; }
+        public string Account { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public string Initials { get; set; } = string.Empty;
+        public string? Email { get; set; }
+        public bool IsPathologist { get; set; }
+        public bool IsActive { get; set; } = true;
+        public HashSet<string> Roles { get; } = new(StringComparer.Ordinal);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        allowed = await Admin.CallerIsAdminAsync();
+        if (allowed is not true) return;
+        roles = await Admin.RolesAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync() => users = await Admin.ListAsync(showLegacy);
+
+    private string RoleName(string code) => roles.FirstOrDefault(r => r.Code == code)?.Name ?? code;
+
+    private void StartNew()
+    {
+        saved = null;
+        problems = [];
+        editing = new Editing();
+    }
+
+    private void StartEdit(UserRow u)
+    {
+        saved = null;
+        problems = [];
+        editing = new Editing
+        {
+            UserId = u.UserId, Account = u.Account, DisplayName = u.DisplayName, Initials = u.Initials,
+            Email = u.Email, IsPathologist = u.IsPathologist, IsActive = u.IsActive,
+        };
+        editing.Roles.UnionWith(u.Roles);
+    }
+
+    private void Toggle(string role, ChangeEventArgs e)
+    {
+        if (editing is null) return;
+        if (e.Value is bool on && on) editing.Roles.Add(role);
+        else editing.Roles.Remove(role);
+    }
+
+    private void Cancel()
+    {
+        editing = null;
+        problems = [];
+    }
+
+    private async Task SaveAsync()
+    {
+        if (editing is null) return;
+        busy = true;
+        try
+        {
+            var input = new UserInput(editing.Account, editing.DisplayName, editing.Initials, editing.Email,
+                editing.IsPathologist, editing.IsActive, editing.Roles.ToList());
+            var result = await Admin.SaveAsync(editing.UserId, input);
+            problems = result.Problems;
+            if (result.Ok)
+            {
+                saved = $"Saved {editing.DisplayName.Trim()}.";
+                editing = null;
+                await LoadAsync();
+            }
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

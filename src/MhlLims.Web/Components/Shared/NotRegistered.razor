@@ -1,0 +1,31 @@
+@inject UserAdminService Admin
+@inject LimsSite Site
+@inject IWebHostEnvironment Env
+
+<PageTitle>Not registered · MHL LIMS</PageTitle>
+
+<h1>You are not registered in the LIMS yet</h1>
+<p>
+    You are signed in as <strong>@account</strong>, but that account is not an active LIMS user.
+    Ask a LIMS administrator to add you on the Users page, with the roles you need.
+</p>
+
+@if (offerSetup)
+{
+    <h2>Set up this development database</h2>
+    <FirstAdminSetup @rendermode="InteractiveServer" Account="@account" />
+}
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+    private string account = string.Empty;
+    private bool offerSetup;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = AuthState is null ? null : await AuthState;
+        account = state?.User.Identity?.Name ?? string.Empty;
+        // Only in Development, only on a database the app may change, and only while nobody can manage users.
+        offerSetup = Env.IsDevelopment() && !Site.ReadOnly && account.Length > 0 && !await Admin.HasActiveAdminAsync();
+    }
+}

@@ -16,6 +16,8 @@ public class LimsDbContext(DbContextOptions<LimsDbContext> options) : DbContext(
 {
     // Reference data and users (db/010_reference_and_security.sql)
     public DbSet<AppUser> Users => Set<AppUser>();
+    public DbSet<Role> Roles => Set<Role>();
+    public DbSet<UserRole> UserRoles => Set<UserRole>();
     public DbSet<WorkArea> WorkAreas => Set<WorkArea>();
     public DbSet<RequestType> RequestTypes => Set<RequestType>();
 

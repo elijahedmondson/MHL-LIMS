@@ -1,0 +1,53 @@
+@inject UserAdminService Admin
+@inject IWebHostEnvironment Env
+@inject LimsSite Site
+@inject NavigationManager Nav
+
+<p class="hint">
+    This database has no LIMS administrator, so nobody can register users. Because this copy of the app runs in
+    development, you can make yourself the first administrator. Afterwards, add your other roles and the other
+    users on the Users page. (A production LIMS never offers this.)
+</p>
+<div class="form-grid">
+    <label>Account <input value="@Account" disabled /></label>
+    <label>Your name <input @bind="displayName" placeholder="First Last" /></label>
+    <label>Initials <input @bind="initials" maxlength="4" placeholder="2 to 4 letters" /></label>
+    <label>Email <input @bind="email" placeholder="optional" /></label>
+</div>
+<p><button @onclick="CreateAsync" disabled="@busy">Make me the first administrator</button></p>
+@if (problems.Count > 0)
+{
+    <ul class="problems">
+        @foreach (var p in problems)
+        {
+            <li>@p</li>
+        }
+    </ul>
+}
+
+@code {
+    [Parameter] public string Account { get; set; } = string.Empty;
+    private string displayName = string.Empty;
+    private string initials = string.Empty;
+    private string email = string.Empty;
+    private bool busy;
+    private IReadOnlyList<string> problems = [];
+
+    private async Task CreateAsync()
+    {
+        busy = true;
+        try
+        {
+            var result = await Admin.CreateFirstAdminAsync(
+                new UserInput(Account, displayName, initials, email, IsPathologist: false, IsActive: true, Roles: [Roles.Admin]),
+                setupAllowed: Env.IsDevelopment() && !Site.ReadOnly);
+            problems = result.Problems;
+            // A full reload signs in again, so the new roles take effect.
+            if (result.Ok) Nav.NavigateTo("/admin/users", forceLoad: true);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

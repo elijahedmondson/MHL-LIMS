@@ -46,7 +46,8 @@ There are two development databases on the same server:
 2. **Build and test**, from the repository folder:
    `powershell -ExecutionPolicy Bypass -File .\tools\dev\Invoke-LimsBuild.ps1 -Database MhlLims_App -SetAppConnection`
    It checks the SDK, restores, builds, runs the unit tests and the read-only database checks (`tests/MhlLims.Integration.Tests`: every EF mapping read against the real schema, stored codes against the C# enums, and a list of tables the C# does not map yet), and points the web app at the database through user secrets. Everything it prints is saved in `out\build\<time>\`, starting with `summary.txt`. Run it with `-Database MhlLims_Dev` to check the mapping against real migrated rows.
-3. **Run the web app:** `dotnet run --project src/MhlLims.Web`, then open the address it prints. It signs you in with your Windows account. To browse the migrated PHL.exe and Zaphod records instead, run the build script with `-Database MhlLims_Dev -SetAppConnection`: the app then runs read-only (setting `Lims:ReadOnly`; every write is refused and each page says so), and Look up, the request page and the animal page (necropsy, pathology, tracking and charges) show the real history. Run it again with `-Database MhlLims_App -SetAppConnection` to switch back. The CY2027 price list loads as DRAFT, so approve it (see `docs/price-list-review-CY2027.md`) before charges can be priced.
+3. **Run the web app:** `dotnet run --project src/MhlLims.Web`, then open the address it prints. It signs you in with your Windows account. To browse the migrated PHL.exe and Zaphod records instead, run the build script with `-Database MhlLims_Dev -SetAppConnection`: the app then runs read-only (setting `Lims:ReadOnly`; every write is refused and each page says so), and Look up, the request page and the animal page (necropsy, pathology, tracking and charges) show the real history. Run it again with `-Database MhlLims_App -SetAppConnection` to switch back.
+   **Users and roles:** on a database the app may change, only registered LIMS users get in (`sec.AppUser` and `sec.UserRole`; nobody is added by signing in). The first time you open `MhlLims_App`, the app says you are not registered and, because it runs in Development and the database has no administrator, offers to make you the first one. Then register other people and set roles on the Users page (`/admin/users`). The permission table is `MhlLims.Domain.Security.Policies`. The CY2027 price list loads as DRAFT, so approve it (see `docs/price-list-review-CY2027.md`) before charges can be priced.
 4. **Check the JavaScript reference** at any time: `node --test tools/rules-reference/rules.test.mjs`.
 
 Without the scripts: `dotnet build MhlLims.slnx`, `dotnet test` (the database checks are skipped unless `MHL_LIMS_TEST_DB` holds a connection string), and `dotnet user-secrets set ConnectionStrings:Lims "<connection string>" --project src/MhlLims.Web`.
@@ -60,6 +61,8 @@ Without the scripts: `dotnet build MhlLims.slnx`, `dotnet test` (the database ch
 - **Record decisions** as short ADRs in `docs/adr/`.
 
 ## Suggested next steps (Phase 1)
+
+The current order of work is in `docs/build-plan.md`; the list below is the original Phase 1 list.
 
 1. ~~First build~~ done 29 December 2026. Still to do: move the repository to the institutional Git organization.
 2. Switch Blazor pages to `IDbContextFactory<LimsDbContext>` (one short-lived context per operation; the current scoped context lives as long as a circuit).

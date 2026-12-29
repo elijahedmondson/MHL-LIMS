@@ -5,13 +5,18 @@
     <header class="topbar">
         <a href="/" class="brand">MHL LIMS</a>
         <nav>
-            <NavLink href="/" Match="NavLinkMatch.All">Lookup</NavLink>
-            <NavLink href="/admin/price-lists">Price lists</NavLink>
+            <AuthorizeView Policy="@Policies.View">
+                <NavLink href="/" Match="NavLinkMatch.All">Lookup</NavLink>
+                <NavLink href="/admin/price-lists">Price lists</NavLink>
+            </AuthorizeView>
+            <AuthorizeView Policy="@Policies.ManageUsers">
+                <NavLink href="/admin/users">Users</NavLink>
+            </AuthorizeView>
         </nav>
         <span class="user">
             <span class="dbname" title="@Site.Server">@Site.Database</span>
             <AuthorizeView>
-                <Authorized>@context.User.Identity?.Name</Authorized>
+                <Authorized>@UserText(context)</Authorized>
             </AuthorizeView>
         </span>
     </header>
@@ -23,6 +28,20 @@
         </div>
     }
     <main class="content">
-        @Body
+        @* Only registered LIMS users (or anyone, in read-only mode) see the pages; everyone else is told how to get access. *@
+        <AuthorizeView Policy="@Policies.View">
+            <Authorized>@Body</Authorized>
+            <NotAuthorized><NotRegistered /></NotAuthorized>
+        </AuthorizeView>
     </main>
 </div>
+
+@code {
+    private static string UserText(AuthenticationState state)
+    {
+        var user = state.User;
+        var name = user.FindFirst(LimsClaimsTransformation.DisplayNameClaim)?.Value;
+        var initials = user.FindFirst(LimsClaimsTransformation.InitialsClaim)?.Value;
+        return name is null ? user.Identity?.Name ?? string.Empty : $"{name} ({initials})";
+    }
+}

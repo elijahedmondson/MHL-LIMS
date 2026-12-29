@@ -14,8 +14,26 @@ public class AppUser
     public bool IsPathologist { get; set; }
     public bool IsActive { get; set; } = true;
     public DateTime CreatedAt { get; set; }
+    public List<UserRole> Roles { get; set; } = new();
 
     public bool IsLegacy => AdAccount.StartsWith("LEGACY\\", StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>A role (sec.Role). The codes are in <see cref="MhlLims.Domain.Security.Roles"/>.</summary>
+public class Role
+{
+    public string Code { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string? Description { get; set; }
+}
+
+/// <summary>A role given to a user (sec.UserRole).</summary>
+public class UserRole
+{
+    public int UserId { get; set; }
+    public string RoleCode { get; set; } = string.Empty;
+    public DateTime GrantedAt { get; set; }
+    public string? GrantedBy { get; set; }
 }
 
 /// <summary>A tracking area (ref.WorkArea), e.g. NECRO, TRIMM, EMBED, MICRO, STAIN, QC-HP. Codes kept from PHL.exe.</summary>

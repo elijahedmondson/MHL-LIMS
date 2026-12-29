@@ -14,17 +14,28 @@ public static class DependencyInjection
     /// </summary>
     public static IServiceCollection AddLimsInfrastructure(this IServiceCollection services, string connectionString, bool readOnly = false)
     {
-        services.AddScoped<AuditStampInterceptor>();
-        services.AddDbContext<LimsDbContext>((sp, options) =>
+        void Configure(IServiceProvider sp, DbContextOptionsBuilder options)
         {
             // No automatic retry: it conflicts with explicit transactions (billing release, request intake).
             options.UseSqlServer(connectionString);
             options.AddInterceptors(sp.GetRequiredService<AuditStampInterceptor>());
             if (readOnly) options.AddInterceptors(ReadOnlyGuard.Interceptors);
-        });
+        }
+
+        services.AddScoped<AuditStampInterceptor>();
+        // A scoped factory: interactive pages that change data create one short-lived context per save (ADR 0001).
+        // AddDbContextFactory also registers LimsDbContext itself as a scoped service, which the lookup pages use.
+        // (Calling AddDbContext as well would apply Configure twice: EF Core 9+ adds up options actions.)
+        services.AddDbContextFactory<LimsDbContext>(Configure, ServiceLifetime.Scoped);
+        services.AddMemoryCache();
         services.AddScoped<INumberAllocator, SqlNumberAllocator>();
         services.AddScoped<PriceCatalogLoader>();
         services.AddScoped<LookupService>();
+        services.AddSingleton(new LimsDatabaseMode(readOnly));
+        services.AddScoped<CallerAccess>();
+        services.AddScoped<UserDirectory>();
+        services.AddScoped<UserAdminService>();
+        services.AddScoped<PriceListService>();
         return services;
     }
 }

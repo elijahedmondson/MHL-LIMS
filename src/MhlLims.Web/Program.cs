@@ -1,7 +1,9 @@
+using MhlLims.Domain.Security;
 using MhlLims.Infrastructure;
 using MhlLims.Infrastructure.Data;
 using MhlLims.Web;
 using MhlLims.Web.Components;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Negotiate;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -10,7 +12,15 @@ builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 
 // NIH single sign-on via Windows authentication (IIS, or Kestrel with Negotiate). Every page requires a signed-in user.
 builder.Services.AddAuthentication(NegotiateDefaults.AuthenticationScheme).AddNegotiate();
-builder.Services.AddAuthorization(options => options.FallbackPolicy = options.DefaultPolicy);
+builder.Services.AddAuthorization(options =>
+{
+    options.FallbackPolicy = options.DefaultPolicy;
+    // One ASP.NET Core policy per entry in the LIMS permission table (MhlLims.Domain.Security.Policies).
+    foreach (var policy in Policies.All)
+        options.AddPolicy(policy.Name, p => p.RequireAuthenticatedUser().RequireRole(policy.Roles));
+});
+// LIMS roles from sec.UserRole become role claims after Windows sign-in.
+builder.Services.AddScoped<IClaimsTransformation, LimsClaimsTransformation>();
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<ICurrentUser, SignedInUser>();

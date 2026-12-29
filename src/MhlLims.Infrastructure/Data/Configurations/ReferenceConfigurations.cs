@@ -18,6 +18,32 @@ internal sealed class AppUserConfiguration : IEntityTypeConfiguration<AppUser>
         b.Property(x => x.Email).HasMaxLength(256);
         b.Property(x => x.CreatedAt).HasColumnType("datetime2(0)").ValueGeneratedOnAdd();
         b.Ignore(x => x.IsLegacy);
+        b.HasMany(x => x.Roles).WithOne().HasForeignKey(r => r.UserId);
+    }
+}
+
+internal sealed class RoleConfiguration : IEntityTypeConfiguration<Role>
+{
+    public void Configure(EntityTypeBuilder<Role> b)
+    {
+        b.ToTable("Role", "sec");
+        b.HasKey(x => x.Code);
+        b.Property(x => x.Code).HasColumnName("RoleCode").HasMaxLength(30);
+        b.Property(x => x.Name).HasMaxLength(100).IsRequired();
+        b.Property(x => x.Description).HasMaxLength(400);
+    }
+}
+
+internal sealed class UserRoleConfiguration : IEntityTypeConfiguration<UserRole>
+{
+    public void Configure(EntityTypeBuilder<UserRole> b)
+    {
+        b.ToTable("UserRole", "sec");
+        b.HasKey(x => new { x.UserId, x.RoleCode });
+        b.Property(x => x.RoleCode).HasMaxLength(30);
+        b.HasOne<Role>().WithMany().HasForeignKey(x => x.RoleCode);
+        b.Property(x => x.GrantedAt).HasColumnType("datetime2(0)");
+        b.Property(x => x.GrantedBy).HasMaxLength(100);
     }
 }
 

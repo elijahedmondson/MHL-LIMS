@@ -1,13 +1,15 @@
 @page "/admin/price-lists"
-@using MhlLims.Domain.Billing
-@using MhlLims.Infrastructure.Data
-@using Microsoft.EntityFrameworkCore
-@inject LimsDbContext Db
+@rendermode InteractiveServer
+@using System.Globalization
+@inject PriceListService Service
 
 <PageTitle>Price lists · MHL LIMS</PageTitle>
 
 <h1>Price lists</h1>
-<p class="hint">A price list is a draft until a billing administrator approves it. Approved lists are frozen; a new year needs a new list.</p>
+<p class="hint">
+    A price list is a draft until billing approves it. Approved lists are frozen: a new contract year needs a new list.
+    Every charge takes its price from the list in effect on the charge date.
+</p>
 
 @if (lists is null)
 {
@@ -16,54 +18,259 @@
 else
 {
     <table class="grid">
-        <thead><tr><th>Name</th><th>Status</th><th>Effective</th><th class="num">Codes</th><th class="num">Not priced</th><th>Source</th></tr></thead>
+        <thead><tr><th>Name</th><th>Status</th><th>In effect</th><th class="num">Codes</th><th class="num">Not priced</th><th>Approved</th><th>Source</th></tr></thead>
         <tbody>
             @foreach (var p in lists)
             {
-                <tr>
-                    <td><a href="@($"admin/price-lists?show={p.Id}")">@p.Name</a></td>
+                <tr class="@(p.Id == detail?.List.Id ? "this-row" : "")">
+                    <td><a href="@($"admin/price-lists?show={p.Id}")" @onclick="() => SelectAsync(p.Id)" @onclick:preventDefault>@p.Name</a></td>
                     <td><span class="badge">@p.Status</span></td>
-                    <td>@p.EffectiveFrom.ToString("yyyy-MM-dd") – @(p.EffectiveTo?.ToString("yyyy-MM-dd") ?? "open")</td>
-                    <td class="num">@p.Items.Count</td>
-                    <td class="num @(p.Items.Any(i => i.UnitPrice is null) ? "warn" : "")">@p.Items.Count(i => i.UnitPrice is null)</td>
+                    <td>@p.Range</td>
+                    <td class="num">@p.Codes</td>
+                    <td class="num @(p.Unpriced > 0 ? "warn" : "")">@p.Unpriced</td>
+                    <td>@(p.ApprovedAt is null ? "" : $"{p.ApprovedAt.Value.ToLocalTime():yyyy-MM-dd} by {p.ApprovedBy}")</td>
                     <td class="muted">@p.SourceFile</td>
                 </tr>
             }
         </tbody>
     </table>
+}
 
-    @if (selected is not null)
+@if (message is not null)
+{
+    <p class="ok">@message</p>
+}
+
+@if (detail is not null)
+{
+    var d = detail;
+    <h2>@d.List.Name <span class="badge">@d.List.Status</span> <span class="muted">@d.List.Range</span></h2>
+    @if (d.List.ApprovedAt is not null)
     {
-        <h2>@selected.Name items</h2>
-        <table class="grid">
-            <thead><tr><th>Code</th><th>Description</th><th>Unit</th><th class="num">Price</th></tr></thead>
-            <tbody>
-                @foreach (var item in selected.Items.OrderBy(i => i.ChargeCode))
-                {
-                    @* Not "code": in Razor, @code starts the page's code block. *@
-                    var chargeCode = codes.GetValueOrDefault(item.ChargeCode);
-                    <tr>
-                        <td>@item.ChargeCode</td>
-                        <td>@(chargeCode?.Description)</td>
-                        <td>@(chargeCode?.UnitOfMeasure)</td>
-                        <td class="num">@(item.UnitPrice?.ToString("C") ?? "not priced")</td>
-                    </tr>
-                }
-            </tbody>
-        </table>
+        <p>Approved @d.List.ApprovedAt.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm") by @d.List.ApprovedBy. Its prices can no longer change.</p>
     }
+    @if (!string.IsNullOrWhiteSpace(d.Notes))
+    {
+        <p class="muted">@d.Notes</p>
+    }
+
+    @if (d.List.Status == "Draft")
+    {
+        <section class="card review">
+            <h2>Before approving</h2>
+            @if (d.Readiness.Blocking.Count > 0)
+            {
+                <p><strong>These stop the approval:</strong></p>
+                <ul class="problems">
+                    @foreach (var b in d.Readiness.Blocking) { <li>@b</li> }
+                </ul>
+            }
+            @if (d.Readiness.Warnings.Count > 0)
+            {
+                <p><strong>Decide on these:</strong></p>
+                <ul class="warnings">
+                    @foreach (var w in d.Readiness.Warnings) { <li>@w</li> }
+                </ul>
+            }
+            @if (d.Readiness.Notes.Count > 0)
+            {
+                <ul class="muted">
+                    @foreach (var n in d.Readiness.Notes) { <li>@n</li> }
+                </ul>
+            }
+            @if (canChange)
+            {
+                if (d.Readiness.CanApprove)
+                {
+                    if (d.Readiness.Warnings.Count > 0)
+                    {
+                        <p><label class="inline"><input type="checkbox" @bind="warningsAccepted" /> I have read the warnings and want to approve @d.List.Name as it is.</label></p>
+                    }
+                    <p>
+                        <button @onclick="ApproveAsync" disabled="@(busy || (d.Readiness.Warnings.Count > 0 && !warningsAccepted))">Approve @d.List.Name</button>
+                        <span class="muted"> Once approved, its prices are frozen.</span>
+                    </p>
+                }
+            }
+            else if (Service.IsReadOnly)
+            {
+                <p class="muted">This copy of the LIMS is read-only: nothing can be approved here.</p>
+            }
+            else
+            {
+                <p class="muted">Only billing can set prices and approve price lists.</p>
+            }
+        </section>
+    }
+    else if (d.List.Status == "Approved" && canChange)
+    {
+        <section class="card review">
+            <h2>End date</h2>
+            <p class="hint">
+                When the next contract year's list is ready, enter the day it starts. @d.List.Name then covers charges dated up to the day before.
+            </p>
+            <p>
+                <label class="inline">Next list starts <input type="date" @bind="nextListStarts" /></label>
+                <button @onclick="EndOnAsync" disabled="@(busy || nextListStarts is null)">Save end date</button>
+            </p>
+        </section>
+    }
+
+    @if (problems.Count > 0)
+    {
+        <ul class="problems">
+            @foreach (var p in problems) { <li>@p</li> }
+        </ul>
+    }
+
+    <table class="grid">
+        <thead><tr><th>Code</th><th>Description</th><th>Unit</th><th>Sections</th><th class="num">Price</th>@if (CanEditPrices) { <th></th> }</tr></thead>
+        <tbody>
+            @foreach (var item in d.Items)
+            {
+                <tr>
+                    <td>@item.ChargeCode</td>
+                    <td>@item.Description @if (item.RequiresDescription) { <span class="badge" title="Each charge needs a description of the work">describe</span> }</td>
+                    <td>@item.Unit</td>
+                    <td class="muted">@item.Sections</td>
+                    @if (editingCode == item.ChargeCode)
+                    {
+                        <td class="num"><input class="price" @bind="editingPrice" placeholder="blank = not priced" /></td>
+                        <td>
+                            <button class="small" @onclick="SavePriceAsync" disabled="@busy">Save</button>
+                            <button class="secondary small" @onclick="CancelPrice" disabled="@busy">Cancel</button>
+                        </td>
+                    }
+                    else
+                    {
+                        <td class="num @(item.UnitPrice is null ? "warn" : "")">@(item.UnitPrice?.ToString("C", Dollars) ?? "not priced")</td>
+                        @if (CanEditPrices)
+                        {
+                            <td><button class="secondary small" @onclick="() => StartPrice(item)" disabled="@(busy || editingCode is not null)">Change</button></td>
+                        }
+                    }
+                </tr>
+            }
+        </tbody>
+    </table>
 }
 
 @code {
     [SupplyParameterFromQuery(Name = "show")] public int? Show { get; set; }
-    private List<PriceList>? lists;
-    private PriceList? selected;
-    private Dictionary<string, ChargeCode> codes = new();
+
+    private static readonly CultureInfo Dollars = CultureInfo.GetCultureInfo("en-US");
+    private IReadOnlyList<PriceListRow>? lists;
+    private PriceListDetail? detail;
+    private bool canChange;
+    private bool busy;
+    private bool warningsAccepted;
+    private DateOnly? nextListStarts;
+    private string? editingCode;
+    private string editingPrice = string.Empty;
+    private string? message;
+    private IReadOnlyList<string> problems = [];
+
+    private bool CanEditPrices => canChange && detail?.List.Status == "Draft";
+
+    protected override async Task OnInitializedAsync() => canChange = await Service.CallerCanChangeAsync();
 
     protected override async Task OnParametersSetAsync()
     {
-        lists = await Db.PriceLists.AsNoTracking().Include(p => p.Items).OrderByDescending(p => p.EffectiveFrom).ToListAsync();
-        codes = await Db.ChargeCodes.AsNoTracking().ToDictionaryAsync(c => c.Code);
-        selected = Show is null ? null : lists.FirstOrDefault(p => p.Id == Show);
+        message = null;
+        problems = [];
+        editingCode = null;
+        nextListStarts = null;
+        await ReloadAsync(Show);
+    }
+
+    private async Task SelectAsync(int id)
+    {
+        message = null;
+        problems = [];
+        editingCode = null;
+        nextListStarts = null;
+        await ReloadAsync(id);
+    }
+
+    private async Task ReloadAsync(int? show)
+    {
+        lists = await Service.ListAsync();
+        // With no choice made, open the newest draft (the one waiting for approval), else the newest list.
+        var id = show ?? lists.FirstOrDefault(l => l.Status == "Draft")?.Id ?? lists.FirstOrDefault()?.Id;
+        detail = id is int listId ? await Service.GetAsync(listId) : null;
+        warningsAccepted = false;
+    }
+
+    private void StartPrice(PriceListItemRow item)
+    {
+        message = null;
+        problems = [];
+        editingCode = item.ChargeCode;
+        editingPrice = item.UnitPrice?.ToString("0.00", CultureInfo.InvariantCulture) ?? string.Empty;
+    }
+
+    private void CancelPrice() => editingCode = null;
+
+    private async Task SavePriceAsync()
+    {
+        if (detail is null || editingCode is null) return;
+        var text = editingPrice.Trim().TrimStart('$').Replace(",", string.Empty, StringComparison.Ordinal);
+        decimal? price = null;
+        if (text.Length > 0)
+        {
+            if (!decimal.TryParse(text, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed) || parsed < 0)
+            {
+                problems = [$"\"{editingPrice}\" is not a price. Type dollars and cents, for example 12.50, or leave it blank."];
+                return;
+            }
+            price = parsed;
+        }
+        await RunAsync(() => Service.SetPriceAsync(detail.List.Id, editingCode, price),
+            $"{editingCode} is now {(price is null ? "not priced" : price.Value.ToString("C", Dollars))}.");
+    }
+
+    private Task ApproveAsync() =>
+        detail is null ? Task.CompletedTask
+            : RunAsync(() => Service.ApproveAsync(detail.List.Id, warningsAccepted ? detail.Readiness.Warnings.Count : null),
+                $"{detail.List.Name} is approved.");
+
+    private Task EndOnAsync() =>
+        detail is null || nextListStarts is not DateOnly next ? Task.CompletedTask
+            : RunAsync(() => Service.EndOnAsync(detail.List.Id, next), $"{detail.List.Name} now ends on {next.AddDays(-1):yyyy-MM-dd}.");
+
+    private async Task RunAsync(Func<Task<PriceListResult>> action, string done)
+    {
+        busy = true;
+        try
+        {
+            var keep = detail?.List.Id;
+            PriceListResult result;
+            try
+            {
+                result = await action();
+            }
+            catch (InvalidOperationException ex)
+            {
+                // For example the read-only guard: show it rather than break the page.
+                result = PriceListResult.Fail(ex.Message);
+            }
+            if (result.Ok)
+            {
+                editingCode = null;
+                nextListStarts = null;
+                await ReloadAsync(keep);
+                message = done;
+                problems = [];
+            }
+            else
+            {
+                message = null;
+                problems = result.Problems;
+            }
+        }
+        finally
+        {
+            busy = false;
+        }
     }
 }
