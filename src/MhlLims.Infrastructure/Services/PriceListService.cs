@@ -77,7 +77,11 @@ public sealed class PriceListService(IDbContextFactory<LimsDbContext> factory, C
             return PriceListResult.Fail($"{chargeCode} is not on {list.Name}.");
         try
         {
+            var before = list.Items.First(i => string.Equals(i.ChargeCode, chargeCode, StringComparison.OrdinalIgnoreCase)).UnitPrice;
             list.SetPrice(chargeCode, unitPrice);
+            var stored = list.Items.First(i => string.Equals(i.ChargeCode, chargeCode, StringComparison.OrdinalIgnoreCase)).UnitPrice;
+            AuditLog.Add(db, caller.SignedInAccount(), "billing.PriceList", list.Id.ToString(CultureInfo.InvariantCulture), "PRICE_CHANGED",
+                new { list.Name, ChargeCode = chargeCode.ToUpperInvariant(), Before = before, After = stored });
             await db.SaveChangesAsync(ct);
             return PriceListResult.Done;
         }
@@ -109,6 +113,8 @@ public sealed class PriceListService(IDbContextFactory<LimsDbContext> factory, C
         try
         {
             list.Approve(approver.UserId, DateTime.UtcNow, others);
+            AuditLog.Add(db, approver.Account, "billing.PriceList", list.Id.ToString(CultureInfo.InvariantCulture), "PRICE_LIST_APPROVED",
+                new { list.Name, list.EffectiveFrom, Codes = list.Items.Count, Unpriced = list.UnpricedCodes(), AcceptedWarnings = readiness.Warnings });
             await db.SaveChangesAsync(ct);
             return PriceListResult.Done;
         }
@@ -137,6 +143,8 @@ public sealed class PriceListService(IDbContextFactory<LimsDbContext> factory, C
                 .Where(p => p.Id != listId && p.Status == PriceListStatus.Approved).ToListAsync(ct);
             if (clash.FirstOrDefault(o => o.Overlaps(list)) is { } other)
                 return PriceListResult.Fail($"With that date {list.Name} would overlap the approved list {other.Name} ({PriceListReview.Range(other)}). Choose an earlier date.");
+            AuditLog.Add(db, caller.SignedInAccount(), "billing.PriceList", list.Id.ToString(CultureInfo.InvariantCulture), "PRICE_LIST_ENDED",
+                new { list.Name, EffectiveTo = nextListStarts });
             await db.SaveChangesAsync(ct);
             return PriceListResult.Done;
         }

@@ -98,6 +98,13 @@ public class PolicyTests
     }
 
     [Fact]
+    public void Only_the_lab_manager_changes_reference_data()
+    {
+        Assert.Equal(new[] { Roles.LabManager }, Policies.Get(Policies.ManageReferenceData).Roles);
+        Assert.False(Policies.Allows(Policies.ManageReferenceData, [Roles.Admin, Roles.LabStaff, Roles.Billing]));
+    }
+
+    [Fact]
     public void Policy_names_are_unique() =>
         Assert.Equal(Policies.All.Count, Policies.All.Select(p => p.Name).Distinct().Count());
 }

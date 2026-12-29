@@ -156,6 +156,7 @@ public sealed class UserAdminService(IDbContextFactory<LimsDbContext> factory, I
             return UserSaveResult.Fail(lastAdmin);
 
         var previousAccount = entity?.AdAccount;
+        var previousRoles = entity?.Roles.Select(r => r.RoleCode).Order(StringComparer.Ordinal).ToList();
         if (entity is null)
         {
             entity = new AppUser();
@@ -163,6 +164,8 @@ public sealed class UserAdminService(IDbContextFactory<LimsDbContext> factory, I
         }
         Apply(entity, user);
         SetRoles(entity, user.Roles, currentUser.AccountName);
+        AuditLog.Add(db, currentUser.AccountName, "sec.AppUser", user.Account, previousAccount is null ? "USER_ADDED" : "USER_CHANGED",
+            new { user.Account, PreviousAccount = previousAccount, user.DisplayName, user.Initials, user.IsActive, user.IsPathologist, Roles = user.Roles, PreviousRoles = previousRoles });
 
         try
         {

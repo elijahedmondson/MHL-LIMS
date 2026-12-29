@@ -36,6 +36,7 @@ public static class DependencyInjection
         services.AddScoped<UserDirectory>();
         services.AddScoped<UserAdminService>();
         services.AddScoped<PriceListService>();
+        services.AddScoped<ReferenceDataService>();
         return services;
     }
 }

@@ -20,6 +20,15 @@ public class LimsDbContext(DbContextOptions<LimsDbContext> options) : DbContext(
     public DbSet<UserRole> UserRoles => Set<UserRole>();
     public DbSet<WorkArea> WorkAreas => Set<WorkArea>();
     public DbSet<RequestType> RequestTypes => Set<RequestType>();
+    public DbSet<Lab> Labs => Set<Lab>();
+    public DbSet<Species> SpeciesCodes => Set<Species>();
+    public DbSet<Fixative> Fixatives => Set<Fixative>();
+    public DbSet<Priority> Priorities => Set<Priority>();
+    public DbSet<SubjectType> SubjectTypes => Set<SubjectType>();
+    public DbSet<SpecimenType> SpecimenTypes => Set<SpecimenType>();
+    public DbSet<EmbeddingMedium> EmbeddingMedia => Set<EmbeddingMedium>();
+    public DbSet<ServiceSection> ServiceSections => Set<ServiceSection>();
+    public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
 
     public DbSet<Investigator> Investigators => Set<Investigator>();
     public DbSet<Project> Projects => Set<Project>();

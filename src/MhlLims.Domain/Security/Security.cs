@@ -41,6 +41,9 @@ public static class Policies
     /// <summary>See restricted human donor, PDX and organoid records.</summary>
     public const string SeeHumanTissue = "lims.human-tissue";
 
+    /// <summary>Change the code lists: names, order, turnaround, active or not; add species, fixatives and the like.</summary>
+    public const string ManageReferenceData = "lims.reference-data";
+
     public static IReadOnlyList<Policy> All { get; } =
     [
         new(View, "Search and view records",
@@ -48,6 +51,7 @@ public static class Policies
         new(ManageUsers, "Register users and change their roles", [Roles.Admin]),
         new(ApprovePriceLists, "Approve price lists", [Roles.Billing]),
         new(SeeHumanTissue, "See restricted human material", [Roles.HumanTissue]),
+        new(ManageReferenceData, "Change the code lists (reference data)", [Roles.LabManager]),
     ];
 
     public static Policy Get(string name) =>

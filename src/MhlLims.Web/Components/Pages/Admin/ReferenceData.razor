@@ -1,0 +1,253 @@
+@page "/admin/reference-data"
+@rendermode InteractiveServer
+@using MhlLims.Domain.Core
+@inject ReferenceDataService Service
+
+<PageTitle>Reference data · MHL LIMS</PageTitle>
+
+<h1>Reference data</h1>
+<p class="hint">
+    The code lists behind requests, tracking and billing. Codes are never renamed or deleted, because requests,
+    tracking, charges and the migrated history point at them: a code that is no longer used is made inactive, which
+    keeps it on old records but stops it being offered for new work.
+    @if (canChange) { <text>You can change these as lab manager; every change is recorded in the audit log.</text> }
+    else if (Service.IsReadOnly) { <text>This copy of the LIMS is read-only.</text> }
+    else { <text>Only the lab manager can change them.</text> }
+</p>
+
+<div class="tabs">
+    @foreach (var l in ReferenceRules.Lists)
+    {
+        <button class="tab @(l.List == current ? "active" : "")" @onclick="() => ShowAsync(l.List)" disabled="@busy">@l.Title</button>
+    }
+</div>
+
+@if (view is null)
+{
+    <p>Loading…</p>
+}
+else
+{
+    var info = view.Info;
+    <p class="muted">@info.Explanation</p>
+
+    @if (message is not null)
+    {
+        <p class="ok">@message</p>
+    }
+    @if (problems.Count > 0)
+    {
+        <ul class="problems">
+            @foreach (var p in problems) { <li>@p</li> }
+        </ul>
+    }
+
+    @if (canChange && info.CanAdd)
+    {
+        <p class="add-row">
+            <label class="inline">New code <input @bind="newCode" maxlength="@info.CodeMaxLength" class="code" /></label>
+            <label class="inline">Name <input @bind="newName" maxlength="@info.NameMaxLength" class="name" /></label>
+            <button class="small" @onclick="AddAsync" disabled="@(busy || editing is not null)">Add</button>
+        </p>
+    }
+
+    <table class="grid">
+        <thead>
+            <tr>
+                <th>Code</th><th>Name</th>
+                @if (current is ReferenceList.RequestTypes or ReferenceList.WorkAreas) { <th>Lab</th> }
+                @if (current == ReferenceList.RequestTypes) { <th>Starts in</th><th class="num">Turnaround (days)</th> }
+                @if (current == ReferenceList.WorkAreas) { <th>Completes the item</th> }
+                @if (current == ReferenceList.SubjectTypes) { <th>Restricted</th> }
+                @if (current == ReferenceList.BillingSections) { <th>Default area</th> }
+                @if (info.HasSortOrder) { <th class="num">Order</th> }
+                @if (info.HasActive) { <th>Active</th> }
+                <th class="num">In use (@info.InUseLabel)</th>
+                @if (canChange && info.Editable) { <th></th> }
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var r in view.Rows)
+            {
+                var isEditing = editing?.Code == r.Code;
+                <tr class="@(r.IsActive ? "" : "inactive-row")">
+                    <td>@r.Code</td>
+                    <td>
+                        @if (isEditing) { <input @bind="editing!.Name" maxlength="@info.NameMaxLength" class="name" /> }
+                        else { @r.Name }
+                    </td>
+                    @if (current is ReferenceList.RequestTypes or ReferenceList.WorkAreas) { <td>@r.LabCode</td> }
+                    @if (current == ReferenceList.RequestTypes)
+                    {
+                        if (isEditing)
+                        {
+                            <td>
+                                <select @bind="editing!.StartAreaCode">
+                                    @if (!areas.Any(a => a.Code == editing!.StartAreaCode))
+                                    {
+                                        <option value="@(editing?.StartAreaCode)">@(editing?.StartAreaCode) (inactive)</option>
+                                    }
+                                    @foreach (var a in areas)
+                                    {
+                                        <option value="@a.Code">@a.Code: @a.Name</option>
+                                    }
+                                </select>
+                            </td>
+                            <td class="num"><input type="number" min="0" max="@ReferenceRules.MaxTurnaroundDays" @bind="editing!.TurnaroundDays" class="small-number" /></td>
+                        }
+                        else
+                        {
+                            <td>@r.StartAreaCode</td>
+                            <td class="num">@r.TurnaroundDays</td>
+                        }
+                    }
+                    @if (current == ReferenceList.WorkAreas) { <td>@(r.IsTerminal == true ? "yes" : "")</td> }
+                    @if (current == ReferenceList.SubjectTypes) { <td>@(r.IsRestricted == true ? "human tissue role" : "")</td> }
+                    @if (current == ReferenceList.BillingSections) { <td>@r.DefaultAreaCode</td> }
+                    @if (info.HasSortOrder)
+                    {
+                        <td class="num">
+                            @if (isEditing && info.Editable) { <input type="number" min="0" max="@ReferenceRules.MaxSortOrder" @bind="editing!.SortOrder" class="small-number" /> }
+                            else { @r.SortOrder }
+                        </td>
+                    }
+                    @if (info.HasActive)
+                    {
+                        <td>
+                            @if (isEditing) { <input type="checkbox" @bind="editing!.IsActive" /> }
+                            else { @(r.IsActive ? "yes" : "no") }
+                        </td>
+                    }
+                    <td class="num">@r.InUse.ToString("N0")</td>
+                    @if (canChange && info.Editable)
+                    {
+                        <td>
+                            @if (isEditing)
+                            {
+                                <button class="small" @onclick="SaveAsync" disabled="@busy">Save</button>
+                                <button class="secondary small" @onclick="CancelEdit" disabled="@busy">Cancel</button>
+                            }
+                            else
+                            {
+                                <button class="secondary small" @onclick="() => StartEdit(r)" disabled="@(busy || editing is not null)">Change</button>
+                            }
+                        </td>
+                    }
+                </tr>
+            }
+        </tbody>
+    </table>
+    <p class="muted">@view.Rows.Count(r => r.IsActive) active, @view.Rows.Count(r => !r.IsActive) inactive.</p>
+}
+
+@code {
+    private ReferenceList current = ReferenceList.RequestTypes;
+    private ReferenceListView? view;
+    private IReadOnlyList<(string Code, string Name)> areas = [];
+    private bool canChange;
+    private bool busy;
+    private Editing? editing;
+    private string newCode = string.Empty;
+    private string newName = string.Empty;
+    private string? message;
+    private IReadOnlyList<string> problems = [];
+
+    private sealed class Editing
+    {
+        public string Code { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public bool IsActive { get; set; }
+        public int? SortOrder { get; set; }
+        public string? StartAreaCode { get; set; }
+        public int? TurnaroundDays { get; set; }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        canChange = await Service.CallerCanChangeAsync();
+        areas = await Service.ActiveWorkAreasAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync() => view = await Service.GetAsync(current);
+
+    private async Task ShowAsync(ReferenceList list)
+    {
+        current = list;
+        editing = null;
+        message = null;
+        problems = [];
+        newCode = string.Empty;
+        newName = string.Empty;
+        view = null;
+        await LoadAsync();
+    }
+
+    private void StartEdit(ReferenceRow r)
+    {
+        message = null;
+        problems = [];
+        editing = new Editing
+        {
+            Code = r.Code, Name = r.Name, IsActive = r.IsActive, SortOrder = r.SortOrder,
+            StartAreaCode = r.StartAreaCode, TurnaroundDays = r.TurnaroundDays,
+        };
+    }
+
+    private void CancelEdit()
+    {
+        editing = null;
+        problems = [];
+    }
+
+    private async Task SaveAsync()
+    {
+        if (editing is null) return;
+        var e = editing;
+        await RunAsync(() => Service.SaveAsync(current, e.Code,
+            new ReferenceEdit(e.Name, e.IsActive, e.SortOrder, e.StartAreaCode, e.TurnaroundDays)), $"Saved {e.Code}.");
+    }
+
+    private async Task AddAsync()
+    {
+        var code = newCode;
+        var name = newName;
+        await RunAsync(() => Service.AddAsync(current, code, name), $"Added {code.Trim().ToUpperInvariant()}.");
+    }
+
+    private async Task RunAsync(Func<Task<ChangeResult>> action, string done)
+    {
+        busy = true;
+        try
+        {
+            ChangeResult result;
+            try
+            {
+                result = await action();
+            }
+            catch (InvalidOperationException ex)
+            {
+                result = ChangeResult.Fail(ex.Message);
+            }
+            if (result.Ok)
+            {
+                editing = null;
+                newCode = string.Empty;
+                newName = string.Empty;
+                problems = [];
+                message = done;
+                if (current == ReferenceList.WorkAreas) areas = await Service.ActiveWorkAreasAsync();
+                await LoadAsync();
+            }
+            else
+            {
+                message = null;
+                problems = result.Problems;
+            }
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}
