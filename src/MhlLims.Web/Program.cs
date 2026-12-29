@@ -18,7 +18,12 @@ builder.Services.AddScoped<ICurrentUser, SignedInUser>();
 var connectionString = builder.Configuration.GetConnectionString("Lims");
 if (string.IsNullOrWhiteSpace(connectionString))
     throw new InvalidOperationException("Connection string 'Lims' is not configured (use user secrets or an environment variable).");
-builder.Services.AddLimsInfrastructure(connectionString);
+
+// Lims:ReadOnly = true when the app is pointed at a database it must only read (the migration database MhlLims_Dev);
+// tools\dev\Invoke-LimsBuild.ps1 -SetAppConnection sets it. Every write is then refused, and each page says so.
+var site = LimsSite.From(connectionString, builder.Configuration.GetValue<bool>("Lims:ReadOnly"));
+builder.Services.AddSingleton(site);
+builder.Services.AddLimsInfrastructure(connectionString, site.ReadOnly);
 
 var app = builder.Build();
 

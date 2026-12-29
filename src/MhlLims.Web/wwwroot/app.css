@@ -29,3 +29,11 @@ button[disabled] { opacity: .6; }
 .card p { margin: .2rem 0; }
 .error { color: var(--red); }
 .warn { color: var(--amber); font-weight: 700; }
+.dbname { margin-right: 1rem; padding: .1rem .5rem; border: 1px solid rgba(255,255,255,.4); border-radius: 10px; font-size: .78rem; }
+.readonly-banner { background: #fff4d6; border-bottom: 1px solid var(--amber); color: var(--ink); padding: .5rem 1.5rem; font-size: .92rem; }
+.badge.legacy { background: #e7eefc; color: #2c4a8a; }
+.family { background: var(--tint); border-radius: 6px; padding: .45rem .8rem; }
+.family-item { margin-right: .6rem; }
+.crumbs { margin: 0; font-size: .9rem; }
+.grid tr.this-row td { background: #eaf5f6; font-weight: 600; }
+.grid tr.void-row td { color: var(--muted); text-decoration: line-through; }

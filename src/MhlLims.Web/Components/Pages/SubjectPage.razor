@@ -1,0 +1,230 @@
+@page "/subjects/{Id:int}"
+@inject LookupService Lookup
+
+<PageTitle>@(detail is null ? "Animal" : $"MHL# {detail.PhlNumber}") · MHL LIMS</PageTitle>
+
+@if (loaded && detail is null)
+{
+    <h1>Not found</h1>
+    <p><a href="/">Back to lookup</a></p>
+}
+else if (detail is not null)
+{
+    <p class="crumbs"><a href="@($"requests/{detail.RequestId}")">Request @detail.RequestNumber</a></p>
+    <h1>
+        MHL# @detail.PhlNumber
+        <span class="badge">@detail.Status</span>
+        @if (detail.IsLegacy) { <span class="badge legacy" title="Loaded from PHL.exe and Zaphod">Migrated</span> }
+    </h1>
+    <p class="hint">
+        @(detail.AnimalNumber is null ? "No animal number" : $"Animal {detail.AnimalNumber}")
+        @if (detail.AltId is not null) { <text> · also known as @detail.AltId</text> }
+        · @detail.SubjectType
+        @if (detail.Species is not null) { <text> · @detail.Species</text> }
+        @if (detail.Sex is not null) { <text> · sex @detail.Sex</text> }
+        @if (detail.Genotype is not null) { <text> · @detail.Genotype</text> }
+        @if (detail.BirthDate is not null) { <text> · born @detail.BirthDate.Value.ToString("yyyy-MM-dd")</text> }
+        @if (detail.DeathDate is not null) { <text> · died @detail.DeathDate.Value.ToString("yyyy-MM-dd")</text> }
+    </p>
+
+    <section class="cards">
+        <div class="card">
+            <h2>Investigator</h2>
+            <p>@detail.Investigator</p>
+        </div>
+        <div class="card">
+            <h2>Study</h2>
+            <p>@(detail.ZapNumber ?? "none")</p>
+            <p class="muted">@detail.StudyTitle</p>
+            @if (detail.GroupCode is not null)
+            {
+                <p>Group @detail.GroupCode @if (detail.GroupName is not null) { <span class="muted">(@detail.GroupName)</span> }</p>
+            }
+        </div>
+    </section>
+
+    <h2>Requests for this animal (@detail.Lines.Count)</h2>
+    <table class="grid">
+        <thead><tr><th>Request</th><th>Status</th><th>Priority</th><th>Where now</th><th>Since</th><th></th></tr></thead>
+        <tbody>
+            @foreach (var l in detail.Lines)
+            {
+                <tr class="@(l.SubjectId == detail.SubjectId ? "this-row" : "")">
+                    <td><a href="@($"requests/{l.RequestId}")">@l.RequestNumber</a>@(l.LabCode != "HP" ? $" ({l.LabCode})" : "")</td>
+                    <td>@l.RequestStatus</td>
+                    <td>@l.Priority</td>
+                    <td>@(l.CurrentArea ?? "not yet tracked")</td>
+                    <td>@(l.ArrivedAt?.ToString("yyyy-MM-dd"))</td>
+                    <td class="muted">@(l.IsAnimalRecordLine ? "first request: holds the necropsy and pathology" : "")</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+
+    <h2>Necropsy</h2>
+    @if (detail.Necropsy is null)
+    {
+        <p class="muted">No necropsy recorded.</p>
+    }
+    else
+    {
+        var n = detail.Necropsy;
+        <p>
+            @n.Date.ToString("yyyy-MM-dd") · <span class="badge">@n.Status</span> · protocol @n.Protocol · prosector @n.Prosector
+            · @n.Fate
+            @if (n.Condition is not null) { <text> · @n.Condition</text> }
+            @if (n.BodyWeightG is not null) { <text> · body weight @n.BodyWeightG.Value.ToString("0.###") g</text> }
+            @if (n.Perfusion is not null) { <text> · @n.Perfusion perfusion</text> }
+            @if (n.IsPartial) { <text> · partial necropsy</text> }
+        </p>
+        @if (!string.IsNullOrWhiteSpace(n.Observations))
+        {
+            <p class="muted">@n.Observations</p>
+        }
+        @if (n.Organs.Count > 0)
+        {
+            <table class="grid">
+                <thead><tr><th class="num">#</th><th>Organ</th><th>Block</th><th class="num">Weight (g)</th><th>Gross findings</th></tr></thead>
+                <tbody>
+                    @foreach (var o in n.Organs)
+                    {
+                        <tr>
+                            <td class="num">@o.Sequence</td>
+                            <td>@o.Organ @if (o.NotCollected) { <span class="muted">(not collected)</span> }</td>
+                            <td>@o.Block</td>
+                            <td class="num">@(o.WeightG?.ToString("0.####"))</td>
+                            <td>
+                                @foreach (var f in o.Findings)
+                                {
+                                    <div>@f</div>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(o.Observations))
+                                {
+                                    <div class="muted">@o.Observations</div>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
+
+    <h2>Pathology</h2>
+    @if (detail.Pathology is null)
+    {
+        <p class="muted">No pathology case.</p>
+    }
+    else
+    {
+        var p = detail.Pathology;
+        <p>
+            <span class="badge">@p.Status</span> · version @p.Version · @p.SlidesRead @(p.SlidesRead == 1 ? "slide" : "slides") read
+            @if (p.SignedAt is not null) { <text> · signed @p.SignedAt.Value.ToString("yyyy-MM-dd")</text> }
+            @if (p.SignedBy is not null) { <text> by @p.SignedBy</text> }
+        </p>
+        @if (p.CauseOfDeath is not null)
+        {
+            <p>Cause of death: @p.CauseOfDeath</p>
+        }
+        @if (!string.IsNullOrWhiteSpace(p.PathologistComment))
+        {
+            <p class="muted">@p.PathologistComment</p>
+        }
+        <table class="grid">
+            <thead><tr><th class="num">#</th><th>Tissue</th><th>Block</th><th>Result</th><th>Diagnoses</th></tr></thead>
+            <tbody>
+                @foreach (var t in p.Tissues)
+                {
+                    <tr>
+                        <td class="num">@t.Sequence</td>
+                        <td>@t.Organ</td>
+                        <td>@t.Block</td>
+                        <td>@t.Result @if (t.RecutRequested) { <span class="badge">recut</span> }</td>
+                        <td>
+                            @foreach (var d in t.Diagnoses)
+                            {
+                                <div>@d</div>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(t.Comment))
+                            {
+                                <div class="muted">@t.Comment</div>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+
+    <h2>Tracking (@detail.Tracking.Count)</h2>
+    @if (detail.Tracking.Count == 0)
+    {
+        <p class="muted">No tracking recorded.</p>
+    }
+    else
+    {
+        <table class="grid">
+            <thead><tr><th>When</th><th>Request</th><th>From</th><th>To</th><th>By</th><th class="num">Units</th><th>Note</th></tr></thead>
+            <tbody>
+                @foreach (var e in detail.Tracking)
+                {
+                    <tr>
+                        <td>@e.PerformedAt.ToString("yyyy-MM-dd HH:mm")</td>
+                        <td>@e.RequestNumber</td>
+                        <td>@e.FromArea</td>
+                        <td title="@e.ToArea">@e.ToAreaName @if (e.IsRedo) { <span class="badge">redo</span> }</td>
+                        <td>@e.By</td>
+                        <td class="num">@(e.Units?.ToString("0.##"))</td>
+                        <td class="muted">@e.ProcedureCode @e.Comment</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+
+    <h2>Charges for this animal (@detail.Charges.Count)</h2>
+    @if (detail.Charges.Count == 0)
+    {
+        <p class="muted">No charges on this animal. Charges for the whole request are on the request page.</p>
+    }
+    else
+    {
+        <table class="grid">
+            <thead><tr><th>Date</th><th>Request</th><th>Code</th><th>Section</th><th>Description</th><th class="num">Units</th><th class="num">Price</th><th class="num">Amount</th><th>Status</th></tr></thead>
+            <tbody>
+                @foreach (var c in detail.Charges)
+                {
+                    <tr class="@(c.Status == "Void" ? "void-row" : "")">
+                        <td>@c.Date.ToString("yyyy-MM-dd")</td>
+                        <td>@c.RequestNumber</td>
+                        <td>@c.ChargeCode</td>
+                        <td>@c.SectionCode</td>
+                        <td>@c.Description</td>
+                        <td class="num">@c.Units.ToString("0.##")</td>
+                        <td class="num">@c.UnitPrice.ToString("C")</td>
+                        <td class="num">@c.Amount.ToString("C")</td>
+                        <td>@c.Status</td>
+                    </tr>
+                }
+                <tr class="total">
+                    <td colspan="7">Total, not counting void lines</td>
+                    <td class="num">@detail.Charges.Where(c => c.Status != "Void").Sum(c => c.Amount).ToString("C")</td>
+                    <td></td>
+                </tr>
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    private SubjectDetail? detail;
+    private bool loaded;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        detail = await Lookup.GetSubjectDetailAsync(Id);
+        loaded = true;
+    }
+}

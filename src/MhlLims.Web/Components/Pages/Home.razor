@@ -5,10 +5,10 @@
 <PageTitle>Lookup · MHL LIMS</PageTitle>
 
 <h1>Find a request</h1>
-<p class="hint">Search by request number, MHL#, ZAP#, NAS# or investigator last name.</p>
+<p class="hint">Search by request number, MHL#, animal number, ZAP#, NAS# or investigator last name.</p>
 
 <form class="search" @onsubmit="SearchAsync" @onsubmit:preventDefault>
-    <input @bind="term" placeholder="e.g. 27000123A, ZAP1042, NAS-27-0456, Rivera" aria-label="Search term" />
+    <input @bind="term" placeholder="e.g. 270536, 27001764, ZAP1042, CS012345, Rivera" aria-label="Search term" />
     <button type="submit" disabled="@busy">Search</button>
 </form>
 
@@ -33,7 +33,7 @@
                 @foreach (var h in hits)
                 {
                     <tr>
-                        <td><a href="@($"requests/{h.RequestId}")">@h.RequestNumber</a></td>
+                        <td><a href="@($"requests/{h.RequestId}")">@h.RequestNumber</a> @if (h.IsLegacy) { <span class="badge legacy" title="Loaded from PHL.exe and Zaphod">Migrated</span> }</td>
                         <td>@h.Investigator</td>
                         <td>@h.NasNumber</td>
                         <td>@h.ZapNumber</td>

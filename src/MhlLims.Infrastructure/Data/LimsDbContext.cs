@@ -14,6 +14,11 @@ namespace MhlLims.Infrastructure.Data;
 /// </summary>
 public class LimsDbContext(DbContextOptions<LimsDbContext> options) : DbContext(options)
 {
+    // Reference data and users (db/010_reference_and_security.sql)
+    public DbSet<AppUser> Users => Set<AppUser>();
+    public DbSet<WorkArea> WorkAreas => Set<WorkArea>();
+    public DbSet<RequestType> RequestTypes => Set<RequestType>();
+
     public DbSet<Investigator> Investigators => Set<Investigator>();
     public DbSet<Project> Projects => Set<Project>();
     public DbSet<NasRequest> NasRequests => Set<NasRequest>();

@@ -10,10 +10,41 @@
 }
 else if (detail is not null)
 {
-    <h1>@detail.RequestNumber <span class="badge">@detail.Status</span></h1>
-    <p class="hint">@detail.RequestType · received @detail.ReceivedDate.ToString("yyyy-MM-dd")
+    <h1>
+        @detail.RequestNumber
+        <span class="badge">@detail.Status</span>
+        @if (detail.LabCode != "HP") { <span class="badge">@detail.LabCode lab</span> }
+        @if (detail.IsLegacy) { <span class="badge legacy" title="Loaded from PHL.exe and Zaphod">Migrated</span> }
+    </h1>
+    <p class="hint">
+        @(detail.RequestTypeName ?? detail.RequestType) (@detail.RequestType) · received @detail.ReceivedDate.ToString("yyyy-MM-dd")
         @if (detail.DueDate is not null) { <text> · due @detail.DueDate.Value.ToString("yyyy-MM-dd")</text> }
+        @if (detail.CompletedDate is not null) { <text> · completed @detail.CompletedDate.Value.ToString("yyyy-MM-dd")</text> }
+        · @detail.ChargeType
     </p>
+    @if (!string.IsNullOrWhiteSpace(detail.Description))
+    {
+        <p>@detail.Description</p>
+    }
+
+    @if (detail.FollowOf is not null || detail.FollowOns.Count > 0)
+    {
+        <p class="family">
+            @if (detail.FollowOf is not null)
+            {
+                <text>Follow-on of <a href="@($"requests/{detail.FollowOf.RequestId}")">@detail.FollowOf.RequestNumber</a>. </text>
+            }
+            @{ var others = detail.FollowOns.Where(f => f.RequestId != detail.RequestId).ToList(); }
+            @if (others.Count > 0)
+            {
+                <text>@(detail.FollowOf is null ? "Follow-on requests:" : "Other follow-ons:") </text>
+                @foreach (var f in others)
+                {
+                    <span class="family-item"><a href="@($"requests/{f.RequestId}")">@f.RequestNumber</a>@(f.LabCode != "HP" ? $" ({f.LabCode})" : "")</span>
+                }
+            }
+        </p>
+    }
 
     <section class="cards">
         <div class="card">
@@ -23,12 +54,18 @@ else if (detail is not null)
         </div>
         <div class="card">
             <h2>Funding</h2>
-            <p>NAS# @(detail.NasNumber ?? "none")</p>
+            <p>NAS# @(detail.NasNumber ?? "none") @if (detail.NasStatus is not null) { <span class="muted">(@detail.NasStatus)</span> }</p>
             <p class="muted">Project @(detail.ProjectNumber ?? "none")</p>
             @if (detail.NasAuthorized is not null)
             {
-                <p>Authorized @detail.NasAuthorized.Value.ToString("C") · charged @detail.ChargedTotal.ToString("C")
-                   · remaining <strong>@((detail.NasAuthorized.Value - detail.ChargedTotal).ToString("C"))</strong></p>
+                <p>Authorized @detail.NasAuthorized.Value.ToString("C")</p>
+                @if (detail.NasChargedAllRequests is decimal nasCharged)
+                {
+                    <p>
+                        Charged @nasCharged.ToString("C") on @detail.NasRequestCount @(detail.NasRequestCount == 1 ? "request" : "requests")
+                        · left <strong class="@(detail.NasAuthorized.Value - nasCharged < 0 ? "warn" : "")">@((detail.NasAuthorized.Value - nasCharged).ToString("C"))</strong>
+                    </p>
+                }
             }
         </div>
         <div class="card">
@@ -36,18 +73,38 @@ else if (detail is not null)
             <p>@(detail.ZapNumber ?? "none")</p>
             <p class="muted">@detail.StudyTitle</p>
         </div>
+        <div class="card">
+            <h2>Material</h2>
+            <p>Species @(detail.SpeciesCode ?? "not recorded") · fixative @(detail.FixativeCode ?? "not recorded")</p>
+            <p class="muted">Tissue afterwards: @(detail.TissueDisposition ?? "not recorded")</p>
+            @if (detail.Areas.Count > 0)
+            {
+                <p class="muted">Work areas: @string.Join(", ", detail.Areas)</p>
+            }
+        </div>
     </section>
 
-    <h2>Subjects (@detail.Subjects.Count)</h2>
+    <h2>Animals and samples (@detail.Subjects.Count)</h2>
     <table class="grid">
-        <thead><tr><th>MHL#</th><th>Animal</th><th>Group</th><th>Priority</th><th>Current area</th><th>Since</th></tr></thead>
+        <thead>
+            <tr><th>MHL#</th><th>Animal</th><th>Group</th><th>Sex</th><th>Priority</th><th>Where now</th><th>Since</th><th>Necropsy</th><th>Pathology</th></tr>
+        </thead>
         <tbody>
             @foreach (var s in detail.Subjects)
             {
                 <tr>
-                    <td>@s.PhlNumber</td><td>@s.AnimalNumber</td><td>@s.GroupCode</td><td>@s.Priority</td>
-                    <td>@(s.CurrentArea ?? "not yet tracked")</td>
-                    <td>@(s.ArrivedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm"))</td>
+                    <td>
+                        <a href="@($"subjects/{s.SubjectId}")">@s.PhlNumber</a>
+                        @if (s.IsFollowOnLine) { <span class="muted" title="The animal's records are on its first request"> (follow-on)</span> }
+                    </td>
+                    <td>@s.AnimalNumber</td>
+                    <td>@s.GroupCode</td>
+                    <td>@s.Sex</td>
+                    <td>@s.Priority</td>
+                    <td title="@s.CurrentArea">@(s.CurrentAreaName ?? "not yet tracked")</td>
+                    <td>@(s.ArrivedAt?.ToString("yyyy-MM-dd"))</td>
+                    <td>@(s.NecropsyDate is null ? "" : $"{s.NecropsyDate.Value:yyyy-MM-dd} {s.NecropsyStatus}")</td>
+                    <td>@(s.PathologyStatus is null ? "" : $"{s.PathologyStatus}, {s.Diagnoses} diagnos{(s.Diagnoses == 1 ? "is" : "es")}")</td>
                 </tr>
             }
         </tbody>
@@ -56,20 +113,30 @@ else if (detail is not null)
     <h2>Charges by section</h2>
     @if (detail.Charges.Count == 0)
     {
-        <p class="muted">No charges yet.</p>
+        <p class="muted">No charges.</p>
     }
     else
     {
         <table class="grid narrow">
-            <thead><tr><th>Section</th><th class="num">Lines</th><th class="num">Amount</th></tr></thead>
+            <thead><tr><th>Section</th><th class="num">Lines</th><th class="num">Released</th><th class="num">Not released yet</th><th class="num">Total</th></tr></thead>
             <tbody>
                 @foreach (var c in detail.Charges)
                 {
-                    <tr><td>@c.SectionCode</td><td class="num">@c.Lines</td><td class="num">@c.Amount.ToString("C")</td></tr>
+                    <tr>
+                        <td>@c.SectionCode</td><td class="num">@c.Lines</td>
+                        <td class="num">@c.Released.ToString("C")</td><td class="num">@c.NotReleased.ToString("C")</td>
+                        <td class="num">@c.Amount.ToString("C")</td>
+                    </tr>
                 }
-                <tr class="total"><td>Total</td><td></td><td class="num">@detail.ChargedTotal.ToString("C")</td></tr>
+                <tr class="total">
+                    <td>Total</td><td class="num">@detail.Charges.Sum(c => c.Lines)</td>
+                    <td class="num">@detail.Charges.Sum(c => c.Released).ToString("C")</td>
+                    <td class="num">@detail.Charges.Sum(c => c.NotReleased).ToString("C")</td>
+                    <td class="num">@detail.ChargedTotal.ToString("C")</td>
+                </tr>
             </tbody>
         </table>
+        <p class="muted">Void lines are left out. Each animal's own charges are on its page.</p>
     }
 }
 

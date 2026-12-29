@@ -10,7 +10,9 @@
      development server named in migration\config\sources.psd1 (Stage.Server). They only READ. The same safety
      checks as the migration scripts apply (never a legacy database or the legacy server).
      -SetAppConnection also stores that connection string in the web app's user secrets (kept in your Windows
-     profile, not in the repository), so "dotnet run --project src\MhlLims.Web" uses that database.
+     profile, not in the repository). For the migration database (Stage.Database, e.g. MhlLims_Dev) it also turns
+     on read-only mode (Lims:ReadOnly = true): the app shows the migrated records and refuses every change. For any
+     other database read-only mode is turned off. "dotnet run --project src\MhlLims.Web" then uses that database.
 
   Files written to out\build\<yyyyMMdd-HHmmss>\ (out\ is git-ignored):
     summary.txt            start here
@@ -19,13 +21,16 @@
     build.log              full build output; build-errors.log / build-warnings.log hold just those lines
     test-<project>.txt     test run output per test project; <project>.trx holds every test result
     unmapped-tables.txt    tables the C# does not map yet (only with -Database)
+    schema-differences.txt the C# mapping compared column by column with the schema (only with -Database)
+    lookup-timings.txt     the lookup pages run on real requests and animals, with timings (only with -Database)
   out\build\latest.txt names the newest run folder.
 
   Written for Windows PowerShell 5.1. No admin rights needed.
 
 .PARAMETER Database          Run the database checks against this database on Stage.Server (e.g. MhlLims_App or MhlLims_Dev).
 .PARAMETER ConfigPath        Defaults to migration\config\sources.psd1.
-.PARAMETER SetAppConnection  With -Database: point the web app (user secrets, ConnectionStrings:Lims) at that database.
+.PARAMETER SetAppConnection  With -Database: point the web app (user secrets, ConnectionStrings:Lims) at that database;
+                             read-only when it is the migration database.
 .PARAMETER SkipTests         Build only.
 
 .EXAMPLE
@@ -33,6 +38,9 @@
   powershell -ExecutionPolicy Bypass -File .\tools\dev\Invoke-LimsBuild.ps1
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\tools\dev\Invoke-LimsBuild.ps1 -Database MhlLims_App -SetAppConnection
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File .\tools\dev\Invoke-LimsBuild.ps1 -Database MhlLims_Dev -SetAppConnection
+  (the app then shows the migrated PHL.exe and Zaphod records, read-only)
 #>
 [CmdletBinding()]
 param(
@@ -103,7 +111,7 @@ function Invoke-Dotnet([string] $arguments, [string] $outFile, [string] $working
 function Get-Elapsed($started) { return ('{0:n0} s' -f ((Get-Date) - $started).TotalSeconds) }
 
 $script:ok = $true
-$script:SetAppConnectionRefused = $false
+$script:AppReadOnly = $false
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_NOLOGO = '1'
 
@@ -177,10 +185,8 @@ function Invoke-Steps {
         $config = Import-PowerShellDataFile -Path $ConfigPath
         $migrationDb = ''
         if ($config.ContainsKey('Stage') -and $config.Stage) { $migrationDb = [string]$config.Stage['Database']; $config.Stage['Database'] = $Database }
-        if ($SetAppConnection -and $migrationDb -and ($Database -ieq $migrationDb)) {
-            Add-Summary "Not pointing the web app at ${Database}: it is the migration database (Stage.Database), which each rehearsal drops and reloads. The tests still run against it (they only read). Use -SetAppConnection with -Database MhlLims_App." 'Yellow'
-            $script:SetAppConnectionRefused = $true
-        }
+        # The migration database holds copies of real records and is dropped by every rehearsal: the app may only read it.
+        $script:AppReadOnly = [bool]($migrationDb -and ($Database -ieq $migrationDb))
         $target = Get-StageTarget $config
         $cn = $null
         try {
@@ -264,14 +270,30 @@ function Invoke-Steps {
     else { Add-Summary $line 'Green' }
     if ($connection) {
         if (Test-Path -LiteralPath (Join-Path $runDir 'unmapped-tables.txt')) { Add-Summary 'Tables not mapped by the C# yet: unmapped-tables.txt' }
+        if (Test-Path -LiteralPath (Join-Path $runDir 'schema-differences.txt')) { Add-Summary 'C# mapping compared with the schema: schema-differences.txt' }
+        if (Test-Path -LiteralPath (Join-Path $runDir 'lookup-timings.txt')) {
+            $first = @(Read-Lines (Join-Path $runDir 'lookup-timings.txt') | Select-Object -First 2)
+            Add-Summary ('Lookup pages on real rows: ' + ($first -join ' '))
+        }
     }
     elseif (-not $env:MHL_LIMS_TEST_DB) { Add-Summary 'Database checks: skipped (run again with -Database MhlLims_App to include them).' }
 
     # ---- 6. point the web app at the database (optional) ----
-    if ($SetAppConnection -and $connection -and -not $script:SetAppConnectionRefused) {
-        $code = Invoke-Dotnet "user-secrets set ConnectionStrings:Lims `"$connection`" --project `"$webProject`"" (Join-Path $runDir 'user-secrets.txt') $root
-        if ($code -eq 0) { Add-Summary "Web app: ConnectionStrings:Lims now points at $Database (user secrets). Start it with: dotnet run --project src\MhlLims.Web" 'Green' }
-        else { Add-Summary "WARNING: could not set the web app's connection string (exit $code; see user-secrets.txt)." 'Yellow'; $script:ok = $false }
+    if ($SetAppConnection -and $connection) {
+        $readOnlyValue = if ($script:AppReadOnly) { 'true' } else { 'false' }
+        # Read-only first: the connection string changes only once the right mode is stored, so a failure can never
+        # leave the app pointed at the migration database with read-only mode off.
+        $code2 = Invoke-Dotnet "user-secrets set Lims:ReadOnly $readOnlyValue --project `"$webProject`"" (Join-Path $runDir 'user-secrets-readonly.txt') $root
+        if ($code2 -eq 0) { $code = Invoke-Dotnet "user-secrets set ConnectionStrings:Lims `"$connection`" --project `"$webProject`"" (Join-Path $runDir 'user-secrets.txt') $root }
+        else { $code = -1 }
+        if ($code -eq 0 -and $code2 -eq 0) {
+            $mode = if ($script:AppReadOnly) { 'READ-ONLY (migration database)' } else { 'read and write' }
+            Add-Summary "Web app: now uses $Database, $mode (user secrets). Start it with: dotnet run --project src\MhlLims.Web" 'Green'
+        }
+        else {
+            Add-Summary "WARNING: could not set the web app's database (exit $code / $code2; see user-secrets*.txt). The app may still use the previous database." 'Yellow'
+            $script:ok = $false
+        }
     }
 }
 

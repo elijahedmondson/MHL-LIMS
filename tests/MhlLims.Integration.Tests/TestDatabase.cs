@@ -38,6 +38,9 @@ internal static class TestDatabase
             throw new InvalidOperationException($"{Variable} names the legacy database '{catalog}'. Point it at a LIMS development database such as MhlLims_App.");
         var options = new DbContextOptionsBuilder<LimsDbContext>()
             .UseSqlServer(connectionString, sql => sql.CommandTimeout(300))
+            // The same guard the app uses in read-only mode: proves the checks only read, and that the guard lets
+            // every query the lookup pages send through.
+            .AddInterceptors(ReadOnlyGuard.Interceptors)
             .Options;
         return new LimsDbContext(options);
     }
