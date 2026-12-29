@@ -44,6 +44,9 @@ public static class Policies
     /// <summary>Change the code lists: names, order, turnaround, active or not; add species, fixatives and the like.</summary>
     public const string ManageReferenceData = "lims.reference-data";
 
+    /// <summary>Bring the NAS requests up to date from NAS now (it also runs on a schedule on the server).</summary>
+    public const string SyncNas = "lims.nas.sync";
+
     public static IReadOnlyList<Policy> All { get; } =
     [
         new(View, "Search and view records",
@@ -52,6 +55,7 @@ public static class Policies
         new(ApprovePriceLists, "Approve price lists", [Roles.Billing]),
         new(SeeHumanTissue, "See restricted human material", [Roles.HumanTissue]),
         new(ManageReferenceData, "Change the code lists (reference data)", [Roles.LabManager]),
+        new(SyncNas, "Bring NAS requests up to date from NAS", [Roles.LabStaff, Roles.IhcStaff, Roles.Billing, Roles.LabManager]),
     ];
 
     public static Policy Get(string name) =>

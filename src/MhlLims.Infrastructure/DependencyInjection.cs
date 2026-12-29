@@ -11,8 +11,10 @@ public static class DependencyInjection
     /// <summary>
     /// Registers the database context and data services. The host must register an <see cref="ICurrentUser"/>.
     /// With <paramref name="readOnly"/>, every write is refused (<see cref="ReadOnlyGuard"/>).
+    /// <paramref name="nasConnectionString"/>: where NAS's feed is read (FASDATA); null when this copy has none.
     /// </summary>
-    public static IServiceCollection AddLimsInfrastructure(this IServiceCollection services, string connectionString, bool readOnly = false)
+    public static IServiceCollection AddLimsInfrastructure(this IServiceCollection services, string connectionString, bool readOnly = false,
+        string? nasConnectionString = null)
     {
         void Configure(IServiceProvider sp, DbContextOptionsBuilder options)
         {
@@ -37,6 +39,9 @@ public static class DependencyInjection
         services.AddScoped<UserAdminService>();
         services.AddScoped<PriceListService>();
         services.AddScoped<ReferenceDataService>();
+        services.AddSingleton(new NasFeedOptions(string.IsNullOrWhiteSpace(nasConnectionString) ? null : nasConnectionString));
+        services.AddSingleton<INasFeedReader, SqlNasFeedReader>();
+        services.AddScoped<NasService>();
         return services;
     }
 }

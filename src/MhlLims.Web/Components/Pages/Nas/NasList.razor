@@ -1,0 +1,205 @@
+@page "/nas"
+@rendermode InteractiveServer
+@using MhlLims.Domain.Core
+@inject NasService Service
+
+<PageTitle>NAS requests · MHL LIMS</PageTitle>
+
+<h1>NAS requests</h1>
+<p class="hint">
+    The NAS requests that fund MHL work, read from NAS. "Left" is the authorized amount less, for each request it funds,
+    the larger of its estimate and its charges.
+</p>
+
+<section class="card review">
+    <h2>Bring up to date from NAS</h2>
+    <p class="muted">
+        Reads NAS's feed (@Service.FeedSource) and keeps every NAS request with an MHL service area, and any the LIMS already has.
+        @if (!Service.FeedConfigured) { <text>The feed is not set up for this copy of the LIMS.</text> }
+    </p>
+    @if (Service.FeedConfigured)
+    {
+        <p>
+            @if (canCheck)
+            {
+                <button class="secondary" @onclick="CheckAsync" disabled="@busy">Check NAS</button>
+            }
+            @if (check?.Plan is not null && canSync)
+            {
+                <button @onclick="SyncAsync" disabled="@(busy || (check.Plan.Added == 0 && check.Plan.Updated == 0))">
+                    Apply: @check.Plan.Added new, @check.Plan.Updated changed
+                </button>
+            }
+            @if (!canSync)
+            {
+                <span class="muted"> @(Service.IsReadOnly ? "This copy is read-only, so it can only check." : "Your roles cannot check or apply NAS changes.")</span>
+            }
+        </p>
+    }
+    @if (busy) { <p class="muted">Reading NAS…</p> }
+    @if (syncMessage is not null) { <p class="ok">@syncMessage</p> }
+    @if (check is not null)
+    {
+        foreach (var p in check.Problems)
+        {
+            <p class="error">@p</p>
+        }
+        if (check.Plan is { } plan)
+        {
+            <p>
+                @plan.FeedRows.ToString("N0") rows read. @plan.Added new, @plan.Updated changed, @plan.Unchanged unchanged.
+                @if (plan.NotInFeed > 0) { <text>@plan.NotInFeed @(plan.NotInFeed == 1 ? "NAS request in the LIMS is" : "NAS requests in the LIMS are") not in the feed (left as they are).</text> }
+            </p>
+            @if (plan.Issues.Count > 0)
+            {
+                <ul class="warnings">
+                    @foreach (var i in plan.Issues) { <li>@i</li> }
+                </ul>
+            }
+            @if (plan.Added + plan.Updated > 0)
+            {
+                <table class="grid">
+                    <thead><tr><th>NAS#</th><th>What</th><th>Requester</th><th class="num">Authorized</th><th>Changes</th></tr></thead>
+                    <tbody>
+                        @foreach (var item in plan.Items.Where(i => i.Kind != NasPlanKind.Unchanged).Take(200))
+                        {
+                            <tr>
+                                <td>@item.Record.DisplayId</td>
+                                <td>@(item.Kind == NasPlanKind.Add ? "new" : "changed")</td>
+                                <td>@item.Record.RequesterLastName</td>
+                                <td class="num">@Money(item.Record.AuthorizedAmount) @if (item.Record.AuthorizedUncertain) { <span class="badge" title="The MHL rows disagree; check in NAS">check</span> }</td>
+                                <td class="muted">
+                                    @foreach (var c in item.Changes)
+                                    {
+                                        <div>@c.Field: @(c.Before ?? "(blank)") → @(c.After ?? "(blank)")</div>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        }
+    }
+</section>
+
+<div class="search">
+    <input @bind="search" @bind:event="oninput" @onkeydown="SearchKeyAsync" placeholder="NAS number, requester, project or words in the description" aria-label="Search NAS requests" />
+    <button @onclick="LoadAsync" disabled="@busy">Search</button>
+</div>
+<p>
+    <label class="inline"><input type="checkbox" @bind="openOnly" @bind:after="LoadAsync" /> Only open (work not completed or cancelled)</label>
+    <label class="inline"><input type="checkbox" @bind="overOnly" @bind:after="LoadAsync" /> Only over budget</label>
+</p>
+
+@if (rows is null)
+{
+    <p>Loading…</p>
+}
+else if (rows.Count == 0)
+{
+    <p class="muted">No NAS requests match.</p>
+}
+else
+{
+    <table class="grid">
+        <thead>
+            <tr><th>NAS#</th><th>Requester</th><th>Project</th><th>Status</th><th>Submitted</th><th class="num">Authorized</th><th class="num">Charged</th><th class="num">Left</th><th class="num">Requests</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var r in rows)
+            {
+                <tr class="@(r.IsOpen ? "" : "inactive-row")">
+                    <td><a href="@($"nas/{r.Id}")">@r.DisplayId</a></td>
+                    <td>@r.Requester</td>
+                    <td>@r.Project</td>
+                    <td>@r.Status</td>
+                    <td>@(r.Submitted?.ToString("yyyy-MM-dd"))</td>
+                    <td class="num">@Money(r.Authorized)</td>
+                    <td class="num">@Money(r.Charged)</td>
+                    <td class="num @(r.IsOver ? "warn" : "")">@Money(r.Remaining)</td>
+                    <td class="num">@r.Requests</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+    <p class="muted">Showing @rows.Count (at most 200, newest first). Grey rows: work completed or cancelled.</p>
+}
+
+@code {
+    private static readonly System.Globalization.CultureInfo Us = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+    private IReadOnlyList<NasRow>? rows;
+    private string search = string.Empty;
+    private bool openOnly = true;
+    private bool overOnly;
+    private bool canSync;
+    private bool canCheck;
+    private bool busy;
+    private NasCheck? check;
+    private string? syncMessage;
+
+    protected override async Task OnInitializedAsync()
+    {
+        canSync = await Service.CallerCanSyncAsync();
+        canCheck = await Service.CallerCanCheckAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync() => rows = await Service.ListAsync(search, openOnly, overOnly);
+
+    private async Task SearchKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await LoadAsync();
+    }
+
+    private async Task CheckAsync()
+    {
+        busy = true;
+        syncMessage = null;
+        try
+        {
+            check = await Service.CheckAsync();
+        }
+        catch (Exception ex)
+        {
+            check = new NasCheck(null, Service.FeedSource, [$"The check failed: {ex.Message}"]);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task SyncAsync()
+    {
+        busy = true;
+        try
+        {
+            NasSyncResult result;
+            try
+            {
+                result = await Service.SyncAsync();
+            }
+            catch (Exception ex)
+            {
+                result = NasSyncResult.Fail($"The sync failed: {ex.Message}");
+            }
+            if (result.Ok)
+            {
+                syncMessage = $"Done: {result.Added} added, {result.Updated} changed, {result.Unchanged} unchanged.";
+                check = null;
+                await LoadAsync();
+            }
+            else
+            {
+                check = new NasCheck(null, Service.FeedSource, result.Problems);
+            }
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private static string Money(decimal? amount) => amount?.ToString("C", Us) ?? "";
+}

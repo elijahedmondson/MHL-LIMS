@@ -33,7 +33,10 @@ if (string.IsNullOrWhiteSpace(connectionString))
 // tools\dev\Invoke-LimsBuild.ps1 -SetAppConnection sets it. Every write is then refused, and each page says so.
 var site = LimsSite.From(connectionString, builder.Configuration.GetValue<bool>("Lims:ReadOnly"));
 builder.Services.AddSingleton(site);
-builder.Services.AddLimsInfrastructure(connectionString, site.ReadOnly);
+// ConnectionStrings:Nas: FASDATA, where NAS's feed (nas_information) is read; read-only. Optional.
+builder.Services.AddLimsInfrastructure(connectionString, site.ReadOnly, builder.Configuration.GetConnectionString("Nas"));
+// Brings NAS requests up to date every Nas:SyncEveryMinutes (0 = off, the default; set it on the server).
+builder.Services.AddHostedService<NasSyncScheduler>();
 
 var app = builder.Build();
 

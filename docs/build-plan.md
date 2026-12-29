@@ -13,16 +13,17 @@ Updated 29 December 2026.
 | Release 1, first slice: browse the old records | Read-only mode, and the Look up, request and animal pages over the migrated data: tracking, necropsy, pathology and charges. Checked against real rows on every build (`lookup-timings.txt`). |
 | Users and roles | Only registered users get in; roles become permissions (`MhlLims.Domain.Security.Policies`); the Users page; the first administrator set up in development. Services that save check the permission against the database each time (`CallerAccess`). |
 | Price list approval | The CY2027 review and approval page (`/admin/price-lists`): what stops approval, what needs a decision, prices set on the draft, approval recorded and frozen, end date for the next contract year (`MhlLims.Domain.Billing.PriceListReview`). |
+| Reference data | The code lists page (`/admin/reference-data`) for the lab manager, and the audit log (`audit.EventLog`) for reference data, price list and user changes (`MhlLims.Domain.Core.ReferenceRules`). |
 
-## Now: reference data
+## Now: NAS
 
-**The code lists** (`/admin/reference-data`): request types, work areas, species, fixatives, subject types, specimen types, embedding media, billing sections, priorities and labs, each with how many records use each code.
+**NAS requests** (`/nas`, and `/nas/<id>` for one): the NAS requests that fund MHL work, read from NAS.
 
-- Everyone can look. The lab manager (the "change the code lists" permission) can change names, the order, a request type's start area and turnaround, and whether a code is active; and can add species, fixatives, specimen types and embedding media.
-- Codes are never renamed or deleted: requests, tracking, charges and the migrated history point at them. An unused code is made inactive.
-- A work area stays active while an active request type starts there or a billing section defaults to it. New request types and work areas, which areas complete an item, and which subject types are restricted are set by the LIMS team. Billing sections, priorities and labs are fixed. Rules: `MhlLims.Domain.Core.ReferenceRules`, with tests.
-- Every change, and every price list and user change, is written to the audit log (`audit.EventLog`) in the same save.
-- After go-live these lists are kept in the LIMS: `db/100_seed_reference_data.sql` must not be re-run on a live database.
+- **The feed.** NAS's feed is FASDATA's `nas_information` (one row per NAS request and service area), read with the app's Windows identity, read-only. The same rules as the migration choose what is kept (`MhlLims.Domain.Core.NasFeed`, with tests): every NAS request with an MHL service-area row (area 18), and any the LIMS already has; the CS number is the key; among the MHL rows, the one whose authorized amount equals MHL's estimate wins, and disagreements are flagged (open question 94). Only NAS's own fields are changed; what the open-work spreadsheet import adds (billed amount, supervisor) is left alone.
+- **Check, then apply.** "Check NAS" shows what would change (new, changed field by field, unchanged, issues, and NAS requests no longer in the feed, which are left as they are). Staff, IHC staff, billing and the lab manager can apply it ("sync NAS" permission). Each NAS request added or changed, and each sync, goes to the audit log.
+- **On a schedule.** On the server the sync runs every `Nas:SyncEveryMinutes` minutes (0, off, by default) as `SYSTEM\nas-sync`.
+- **Budgets.** For each NAS request: authorized; charged and released on every request it funds; committed = for each request the larger of its estimate and its charges, plus anything NAS billed that the LIMS has not released; left = authorized − committed (the pilot's rule, `NasBudget`). The list can show only open NAS requests, or only those over budget.
+- The build script's `-SetAppConnection` also points the app at the feed (`ConnectionStrings:Nas`, from the PHL source in `migration\config\sources.psd1`).
 
 Sign-in stays Windows authentication until NIH Login is set up (ADR 0006); only `Program.cs` and the sign-in step change then.
 
@@ -30,11 +31,10 @@ Sign-in stays Windows authentication until NIH Login is set up (ADR 0006); only 
 
 Each module: port the rules from the pilot to `MhlLims.Domain` with tests (re-record the pilot's cases where it has them), then the screens, then a check against migrated data.
 
-1. **NAS.** Read `nas_information` for the MHL service area into `lims.NasRequest` on a schedule, with the open-work spreadsheet import as a backup. NAS budget page: authorized, charged on every request it funds, and what is left.
-2. **New request.** The pilot's wizard: NAS, investigator, animals (typed or from the investigator's animal list), services and estimate, request and MHL numbers by contract year, follow-on requests, the printable tracking form and labels.
-3. **Tracking.** Scan MHL# barcodes to move animals through the work areas, with automatic work charges as samples finish each section (pilot version 17 and answer batches 2–3).
-4. **Charges and billing.** Charge review, billing QC, weekly Rpt080 batches and file. Run billing alongside PHL.exe for two cycles until the totals match.
-5. **Cutover.** Final migration load into a fresh database, PHL.exe read-only. Before this: decide how Zaphod keeps finding MHL numbers (open question 107).
+1. **New request.** The pilot's wizard: NAS, investigator, animals (typed or from the investigator's animal list), services and estimate, request and MHL numbers by contract year, follow-on requests, the printable tracking form and labels.
+2. **Tracking.** Scan MHL# barcodes to move animals through the work areas, with automatic work charges as samples finish each section (pilot version 17 and answer batches 2–3).
+3. **Charges and billing.** The NAS open-work spreadsheet import (billed amounts) goes here too. Charge review, billing QC, weekly Rpt080 batches and file. Run billing alongside PHL.exe for two cycles until the totals match.
+4. **Cutover.** Final migration load into a fresh database, PHL.exe read-only. Before this: decide how Zaphod keeps finding MHL numbers (open question 107).
 
 ## Then
 

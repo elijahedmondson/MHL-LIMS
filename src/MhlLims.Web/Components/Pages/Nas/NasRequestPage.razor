@@ -1,0 +1,117 @@
+@page "/nas/{Id:int}"
+@inject NasService Service
+
+<PageTitle>@(detail?.Nas.RequestDisplayId ?? "NAS request") · MHL LIMS</PageTitle>
+
+@if (loaded && detail is null)
+{
+    <h1>NAS request not found</h1>
+    <p><a href="/nas">Back to NAS requests</a></p>
+}
+else if (detail is not null)
+{
+    var n = detail.Nas;
+    var b = detail.Budget;
+    <p class="crumbs"><a href="/nas">NAS requests</a></p>
+    <h1>@n.RequestDisplayId <span class="badge">@(n.RequestStatus ?? "no status")</span></h1>
+    <p class="hint">
+        @Person(n.RequesterLastName, n.RequesterFirstName)
+        @if (n.RequesterEmail is not null) { <text> · @n.RequesterEmail</text> }
+        @if (n.CostpointProjectId is not null) { <text> · project @n.CostpointProjectId</text> }
+        @if (n.ServiceAreaName is not null) { <text> · @n.ServiceAreaName</text> }
+    </p>
+
+    <section class="cards">
+        <div class="card">
+            <h2>Budget</h2>
+            <p>Authorized <strong>@Money(b.Authorized)</strong></p>
+            <p>Charged @Money(b.Charged) (released @Money(b.Released))</p>
+            @if (b.Estimated > 0)
+            {
+                <p class="muted">Estimates on its requests @Money(b.Estimated)</p>
+            }
+            @if (b.Billed is not null)
+            {
+                <p class="muted">NAS has billed @Money(b.Billed)@(b.Outside > 0 ? $", {Money(b.Outside)} of it not released in the LIMS" : "")</p>
+            }
+            <p>Committed @Money(b.Committed) · left <strong class="@(b.IsOver ? "warn" : "")">@Money(b.Remaining)</strong></p>
+        </div>
+        <div class="card">
+            <h2>In NAS</h2>
+            <p>Submitted @Day(n.DateSubmitted) · authorized @Day(n.DateAuthorized)</p>
+            <p>Work started @Day(n.DateWorkStarted)</p>
+            @if (n.DateWorkCompleted is not null) { <p>Work completed @Day(n.DateWorkCompleted)</p> }
+            @if (n.DateWorkCancelled is not null) { <p>Work cancelled @Day(n.DateWorkCancelled)</p> }
+            <p class="muted">Whole NAS request's estimate @Money(n.TotalEstimatedCost)</p>
+            <p class="muted">Last read from NAS @n.LastSyncedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</p>
+        </div>
+        @if (n.SupervisorName is not null || n.ProjectName is not null || n.FinancialAccount is not null)
+        {
+            <div class="card">
+                <h2>From the open-work spreadsheet</h2>
+                @if (n.SupervisorName is not null) { <p>Supervisor @n.SupervisorName</p> }
+                @if (n.ProjectName is not null) { <p>@n.ProjectName</p> }
+                @if (n.FinancialAccount is not null) { <p class="muted">Account @n.FinancialAccount</p> }
+                @if (n.BilledAsOf is not null) { <p class="muted">Billed amount as of @n.BilledAsOf.Value.ToString("yyyy-MM-dd")</p> }
+            </div>
+        }
+    </section>
+
+    @if (!string.IsNullOrWhiteSpace(n.Description))
+    {
+        <h2>Description</h2>
+        <p class="description">@n.Description</p>
+    }
+
+    <h2>Requests it funds (@detail.Requests.Count)</h2>
+    @if (detail.Requests.Count == 0)
+    {
+        <p class="muted">No request in the LIMS names this NAS request yet.</p>
+    }
+    else
+    {
+        <table class="grid">
+            <thead><tr><th>Request</th><th>Investigator</th><th>Received</th><th>Status</th><th class="num">Estimate</th><th class="num">Charged</th><th class="num">Released</th></tr></thead>
+            <tbody>
+                @foreach (var r in detail.Requests)
+                {
+                    <tr>
+                        <td><a href="@($"requests/{r.RequestId}")">@r.RequestNumber</a>@(r.LabCode != "HP" ? $" ({r.LabCode})" : "")</td>
+                        <td>@r.Investigator</td>
+                        <td>@r.ReceivedDate.ToString("yyyy-MM-dd")</td>
+                        <td>@r.Status</td>
+                        <td class="num">@(r.Estimate > 0 ? Money(r.Estimate) : "")</td>
+                        <td class="num">@Money(r.Charged)</td>
+                        <td class="num">@Money(r.Released)</td>
+                    </tr>
+                }
+                <tr class="total">
+                    <td colspan="4">Total</td>
+                    <td class="num">@Money(b.Estimated)</td>
+                    <td class="num">@Money(b.Charged)</td>
+                    <td class="num">@Money(b.Released)</td>
+                </tr>
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    private static readonly System.Globalization.CultureInfo Us = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+    private NasDetail? detail;
+    private bool loaded;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        detail = await Service.GetAsync(Id);
+        loaded = true;
+    }
+
+    private static string Money(decimal? amount) => amount?.ToString("C", Us) ?? "not set";
+
+    private static string Day(DateTime? d) => d?.ToString("yyyy-MM-dd") ?? "—";
+
+    private static string Person(string? last, string? first) =>
+        string.IsNullOrWhiteSpace(first) ? last ?? "(no requester)" : $"{first} {last}";
+}

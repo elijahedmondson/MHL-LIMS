@@ -112,6 +112,7 @@ function Get-Elapsed($started) { return ('{0:n0} s' -f ((Get-Date) - $started).T
 
 $script:ok = $true
 $script:AppReadOnly = $false
+$script:NasConnection = $null
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_NOLOGO = '1'
 
@@ -205,6 +206,12 @@ function Invoke-Steps {
         }
         finally { if ($cn) { $cn.Dispose() } }
         $connection = "Server=$($target.Server);Database=$($target.Database);Integrated Security=True;Encrypt=True;TrustServerCertificate=True;Application Name=MHL-LIMS-dev"
+        # NAS's feed (nas_information) is read from the PHL source database (FASDATA), read-only.
+        foreach ($src in @($config.Sources)) {
+            if ($src -and [string]$src['Name'] -eq 'PHL' -and [string]$src['Server'] -and [string]$src['Database'] -and -not ([string]$src['Server']).StartsWith('<')) {
+                $script:NasConnection = "Server=$($src['Server']);Database=$($src['Database']);Integrated Security=True;Encrypt=True;TrustServerCertificate=True;ApplicationIntent=ReadOnly;Application Name=MHL-LIMS-nas"
+            }
+        }
     }
 
     # ---- 5. tests ----
@@ -286,6 +293,16 @@ function Invoke-Steps {
         $code2 = Invoke-Dotnet "user-secrets set Lims:ReadOnly $readOnlyValue --project `"$webProject`"" (Join-Path $runDir 'user-secrets-readonly.txt') $root
         if ($code2 -eq 0) { $code = Invoke-Dotnet "user-secrets set ConnectionStrings:Lims `"$connection`" --project `"$webProject`"" (Join-Path $runDir 'user-secrets.txt') $root }
         else { $code = -1 }
+        if ($code -eq 0 -and $script:NasConnection) {
+            $code3 = Invoke-Dotnet "user-secrets set ConnectionStrings:Nas `"$($script:NasConnection)`" --project `"$webProject`"" (Join-Path $runDir 'user-secrets-nas.txt') $root
+            if ($code3 -eq 0) { Add-Summary 'Web app: NAS feed set to the PHL source database in sources.psd1 (read-only).' }
+            else { Add-Summary "WARNING: could not set the NAS feed connection (exit $code3; see user-secrets-nas.txt)." 'Yellow' }
+        }
+        elseif ($code -eq 0) {
+            # No usable PHL source: do not leave an old feed connection behind.
+            $null = Invoke-Dotnet "user-secrets remove ConnectionStrings:Nas --project `"$webProject`"" (Join-Path $runDir 'user-secrets-nas.txt') $root
+            Add-Summary 'Web app: no PHL source in sources.psd1, so the NAS feed is not set up.'
+        }
         if ($code -eq 0 -and $code2 -eq 0) {
             $mode = if ($script:AppReadOnly) { 'READ-ONLY (migration database)' } else { 'read and write' }
             Add-Summary "Web app: now uses $Database, $mode (user secrets). Start it with: dotnet run --project src\MhlLims.Web" 'Green'

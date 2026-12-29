@@ -62,3 +62,4 @@ input.code { width: 9rem; text-transform: uppercase; }
 input.name { width: 100%; min-width: 14rem; }
 input.small-number { width: 5rem; text-align: right; }
 .add-row input, .grid input:not([type=checkbox]), .grid select { padding: .3rem .45rem; border: 1px solid var(--line); border-radius: 4px; }
+.description { white-space: pre-wrap; max-width: 60rem; }
