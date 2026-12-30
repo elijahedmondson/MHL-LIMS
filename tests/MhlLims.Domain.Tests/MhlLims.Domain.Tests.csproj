@@ -23,5 +23,7 @@
     <!-- The pilot's sample animal lists (made by tools/animal-list-samples), read by the animal list tests. -->
     <None Include="..\..\pilot\samples\animal-lists\Abernathy-animal-list.xlsx" Link="TestData\animal-lists\Abernathy-animal-list.xlsx" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\pilot\samples\animal-lists\animal-list-with-problems.csv" Link="TestData\animal-lists\animal-list-with-problems.csv" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The pilot's made-up NAS open-work export (tools/nas-samples/make_nas_sample.py), read by the open-work import tests. -->
+    <None Include="..\..\pilot\samples\nas-open-work\NAS-open-work-sample.xlsx" Link="TestData\nas-open-work\NAS-open-work-sample.xlsx" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

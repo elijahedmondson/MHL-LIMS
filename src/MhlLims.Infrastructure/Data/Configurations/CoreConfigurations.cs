@@ -63,6 +63,21 @@ internal sealed class NasRequestConfiguration : IEntityTypeConfiguration<NasRequ
     }
 }
 
+internal sealed class NasExportImportConfiguration : IEntityTypeConfiguration<NasExportImport>
+{
+    public void Configure(EntityTypeBuilder<NasExportImport> b)
+    {
+        b.ToTable("NasExportImport", "lims");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).HasColumnName("NasExportImportId");
+        b.Property(x => x.ImportedAt).HasColumnType("datetime2(0)");
+        b.Property(x => x.ImportedBy).HasMaxLength(100).IsRequired();
+        b.Property(x => x.FileName).HasMaxLength(200).IsRequired();
+        b.Property(x => x.SheetName).HasMaxLength(100);
+        b.Property(x => x.FileSha256).HasMaxLength(64).IsFixedLength().IsUnicode(false);
+    }
+}
+
 internal sealed class StudyConfiguration : IEntityTypeConfiguration<Study>
 {
     public void Configure(EntityTypeBuilder<Study> b)

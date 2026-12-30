@@ -2,13 +2,21 @@
 @rendermode InteractiveServer
 @using MhlLims.Domain.Core
 @inject NasService Service
+@inject NasOpenWorkService OpenWork
 
 <PageTitle>NAS requests · MHL LIMS</PageTitle>
 
 <h1>NAS requests</h1>
 <p class="hint">
     The NAS requests that fund MHL work, read from NAS. "Left" is the authorized amount less, for each request it funds,
-    the larger of its estimate and its charges.
+    the larger of its estimate and its charges, and less what NAS has billed beyond the LIMS's own billing files.
+</p>
+<p>
+    <a href="nas/open-work">Import NAS open work</a>: NAS's open-work spreadsheet brings in what NAS has billed and new estimates waiting for authorization.
+    @if (lastImport is not null)
+    {
+        <span class="muted"> Last import @lastImport.ImportedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm") by @lastImport.ImportedBy (@lastImport.FileName).</span>
+    }
 </p>
 
 <section class="card review">
@@ -104,19 +112,25 @@ else
 {
     <table class="grid">
         <thead>
-            <tr><th>NAS#</th><th>Requester</th><th>Project</th><th>Status</th><th>Submitted</th><th class="num">Authorized</th><th class="num">Charged</th><th class="num">Left</th><th class="num">Requests</th></tr>
+            <tr><th>NAS#</th><th>Requester</th><th>Project</th><th>Status</th><th>Submitted</th><th class="num">Authorized</th><th class="num">Charged</th><th class="num">Billed in NAS</th><th class="num">Left</th><th class="num">Requests</th></tr>
         </thead>
         <tbody>
             @foreach (var r in rows)
             {
                 <tr class="@(r.IsOpen ? "" : "inactive-row")">
-                    <td><a href="@($"nas/{r.Id}")">@r.DisplayId</a></td>
+                    <td>
+                        <a href="@($"nas/{r.Id}")">@r.DisplayId</a>
+                        @if (NasOpenWork.IsWaiting(r.PendingEstimate, r.Authorized, r.InOpenWork)) { <span class="badge" title="@($"A new estimate of {Money(r.PendingEstimate)} was waiting for authorization in NAS at the last import")">new estimate</span> }
+                        @if (r.InOpenWork == false && r.IsOpen) { <span class="badge" title="Not in NAS's open work at the last import: finished or cancelled in NAS, most likely">@MissingText(r.LastInOpenWork)</span> }
+                        @if (ApprovalNote(r.ApprovalExpires) is { } note) { <span class="badge">@note</span> }
+                    </td>
                     <td>@r.Requester</td>
                     <td>@r.Project</td>
                     <td>@r.Status</td>
                     <td>@(r.Submitted?.ToString("yyyy-MM-dd"))</td>
                     <td class="num">@Money(r.Authorized)</td>
                     <td class="num">@Money(r.Charged)</td>
+                    <td class="num">@Money(r.Billed)</td>
                     <td class="num @(r.IsOver ? "warn" : "")">@Money(r.Remaining)</td>
                     <td class="num">@r.Requests</td>
                 </tr>
@@ -137,11 +151,20 @@ else
     private bool busy;
     private NasCheck? check;
     private string? syncMessage;
+    private NasImportRow? lastImport;
 
     protected override async Task OnInitializedAsync()
     {
         canSync = await Service.CallerCanSyncAsync();
         canCheck = await Service.CallerCanCheckAsync();
+        try
+        {
+            lastImport = (await OpenWork.ImportsAsync(1)).FirstOrDefault();
+        }
+        catch (Microsoft.Data.SqlClient.SqlException)
+        {
+            lastImport = null;   // the import log is not there yet (db/170 not applied): the list still works
+        }
         await LoadAsync();
     }
 
@@ -202,4 +225,19 @@ else
     }
 
     private static string Money(decimal? amount) => amount?.ToString("C", Us) ?? "";
+
+    /// <summary>Missing for more than 30 days is worth closing (open question 97); NAS's feed closes it once it has the completion date.</summary>
+    private static string MissingText(DateTime? lastSeenUtc)
+    {
+        if (lastSeenUtc is not DateTime seen) return "not in open work";
+        var days = (DateTime.Today - seen.ToLocalTime().Date).Days;
+        return days > 30 ? $"missing from NAS open work for {days} days" : "not in open work";
+    }
+
+    private static string? ApprovalNote(DateOnly? expires)
+    {
+        if (expires is not DateOnly x) return null;
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        return x < today ? "approval expired" : x <= today.AddDays(30) ? "approval expiring" : null;
+    }
 }

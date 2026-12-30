@@ -33,6 +33,7 @@ public class LimsDbContext(DbContextOptions<LimsDbContext> options) : DbContext(
     public DbSet<Investigator> Investigators => Set<Investigator>();
     public DbSet<Project> Projects => Set<Project>();
     public DbSet<NasRequest> NasRequests => Set<NasRequest>();
+    public DbSet<NasExportImport> NasExportImports => Set<NasExportImport>();
     public DbSet<Study> Studies => Set<Study>();
     public DbSet<StudyGroup> StudyGroups => Set<StudyGroup>();
     public DbSet<Request> Requests => Set<Request>();

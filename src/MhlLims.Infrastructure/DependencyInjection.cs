@@ -12,9 +12,11 @@ public static class DependencyInjection
     /// Registers the database context and data services. The host must register an <see cref="ICurrentUser"/>.
     /// With <paramref name="readOnly"/>, every write is refused (<see cref="ReadOnlyGuard"/>).
     /// <paramref name="nasConnectionString"/>: where NAS's feed is read (FASDATA); null when this copy has none.
+    /// <paramref name="phlConnectionString"/>: where PHL.exe's charges are read for the parallel billing comparison
+    /// (FASDATA too); null means the NAS connection string is used.
     /// </summary>
     public static IServiceCollection AddLimsInfrastructure(this IServiceCollection services, string connectionString, bool readOnly = false,
-        string? nasConnectionString = null)
+        string? nasConnectionString = null, string? phlConnectionString = null)
     {
         void Configure(IServiceProvider sp, DbContextOptionsBuilder options)
         {
@@ -42,11 +44,16 @@ public static class DependencyInjection
         services.AddSingleton(new NasFeedOptions(string.IsNullOrWhiteSpace(nasConnectionString) ? null : nasConnectionString));
         services.AddSingleton<INasFeedReader, SqlNasFeedReader>();
         services.AddScoped<NasService>();
+        services.AddScoped<NasOpenWorkService>();
         services.AddScoped<RequestIntakeService>();
         services.AddScoped<RequestPrintService>();
         services.AddScoped<TrackingService>();
         services.AddScoped<ChargeService>();
         services.AddScoped<BillingService>();
+        var phl = string.IsNullOrWhiteSpace(phlConnectionString) ? nasConnectionString : phlConnectionString;
+        services.AddSingleton(new PhlSourceOptions(string.IsNullOrWhiteSpace(phl) ? null : phl));
+        services.AddSingleton<IPhlChargeReader, SqlPhlChargeReader>();
+        services.AddScoped<ParallelBillingService>();
         return services;
     }
 }

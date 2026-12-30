@@ -1,0 +1,357 @@
+@page "/nas/open-work"
+@rendermode InteractiveServer
+@using MhlLims.Domain.Core
+@inject NasOpenWorkService Service
+
+<PageTitle>Import NAS open work · MHL LIMS</PageTitle>
+
+<p class="crumbs"><a href="/nas">NAS requests</a></p>
+<h1>Import NAS open work</h1>
+<p class="hint">
+    In NAS, open Account › Work, the <em>Open</em> tab, and export it to Excel (YourOpenWork.xlsx). Reading it brings in, for the NAS
+    requests the LIMS has, what NAS has billed, any new estimate waiting for authorization, and the NAS form's fields (supervisor,
+    institute, project name, account, annual budget, approval dates, authorized users, comments, tags). NAS's feed still decides each
+    NAS request's status and authorized amount, and adds new NAS requests; where the spreadsheet says something different, it is pointed out.
+    Nothing changes until you import.
+</p>
+
+<section class="card review">
+    <h2>Check the spreadsheet</h2>
+    <p><label>NAS's open-work export (.xlsx or .csv): <InputFile OnChange="ReadAsync" accept=".xlsx,.csv,.txt" disabled="@busy" /></label></p>
+    @if (busy) { <p class="muted">Reading…</p> }
+    @if (message is not null) { <p class="ok">@message</p> }
+    @if (check is not null)
+    {
+        foreach (var p in check.Problems)
+        {
+            <p class="error">@p</p>
+        }
+        if (check.File is { Ok: true } file && check.Plan is { } plan)
+        {
+            <p>
+                @FileSummary(check.FileName, file)
+                @plan.Updates.Count to change, @plan.Unchanged.Count up to date, @plan.NotInLims.Count not in the LIMS, @plan.Missing.Count no longer in NAS's open work.
+            </p>
+            @if (MissingColumns(file) is { Count: > 0 } absent)
+            {
+                <p class="muted">Not in this file (left as they are in the LIMS): @(string.Join(", ", absent)).</p>
+            }
+            @if (canImport)
+            {
+                <p>
+                    <button @onclick="ImportAsync" disabled="@(busy || check.Fingerprint is null || plan.Updates.Count + plan.Unchanged.Count + plan.Missing.Count + plan.Other.Count == 0)">
+                        @ImportLabel(plan)
+                    </button>
+                    @if (check.Fingerprint is null && bytes is not null)
+                    {
+                        <button class="secondary" @onclick="RecheckAsync" disabled="@busy">Check again</button>
+                    }
+                </p>
+            }
+            else
+            {
+                <p class="muted">@(Service.IsReadOnly ? "This copy of the LIMS is read-only, so it can only check." : "Importing needs the \"sync NAS\" permission; you can check.")</p>
+            }
+
+            @if (plan.Problems.Count > 0)
+            {
+                <h3>Lines and cells that could not be read (@plan.Problems.Count)</h3>
+                <ul class="warnings">
+                    @foreach (var p in plan.Problems.Take(100))
+                    {
+                        <li>@ProblemText(p)</li>
+                    }
+                </ul>
+            }
+
+            @if (plan.Updates.Count > 0)
+            {
+                <h3>What changes (@plan.Updates.Count)</h3>
+                <table class="grid">
+                    <thead><tr><th>NAS#</th><th>Requester</th><th>NAS status</th><th>Changes</th><th class="num">Left after</th><th>To check</th></tr></thead>
+                    <tbody>
+                        @foreach (var u in plan.Updates)
+                        {
+                            <tr>
+                                <td><a href="@($"nas/{u.NasId}")">@u.Number</a></td>
+                                <td>@u.Requester</td>
+                                <td>@u.Row.Status</td>
+                                <td class="muted">
+                                    @foreach (var c in u.Changes)
+                                    {
+                                        <div>@c.Label: @(c.From ?? "(blank)") → @(c.To ?? "(blank)")</div>
+                                    }
+                                </td>
+                                <td class="num @(u.Budget is { IsOver: true } ? "warn" : "")">@Money(u.Budget?.Remaining)</td>
+                                <td>@Warnings(u.Warnings)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+
+            @if (plan.Unchanged.Any(u => u.Warnings.Count > 0))
+            {
+                <h3>Up to date, with something to check (@(plan.Unchanged.Count(u => u.Warnings.Count > 0)) of @plan.Unchanged.Count up to date)</h3>
+                <table class="grid">
+                    <thead><tr><th>NAS#</th><th>Requester</th><th>NAS status</th><th class="num">Left</th><th>To check</th></tr></thead>
+                    <tbody>
+                        @foreach (var u in plan.Unchanged.Where(u => u.Warnings.Count > 0))
+                        {
+                            <tr>
+                                <td><a href="@($"nas/{u.NasId}")">@u.Number</a></td>
+                                <td>@u.Requester</td>
+                                <td>@u.Row.Status</td>
+                                <td class="num @(u.Budget is { IsOver: true } ? "warn" : "")">@Money(u.Budget?.Remaining)</td>
+                                <td>@Warnings(u.Warnings)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+
+            @if (plan.NotInLims.Count > 0)
+            {
+                <h3>Not in the LIMS (@plan.NotInLims.Count): shown, not added</h3>
+                <p class="muted">NAS's feed adds MHL's NAS requests. One NAS has just authorized should appear after the next NAS read (NAS requests, Bring up to date from NAS); then import the file again.</p>
+                <table class="grid">
+                    <thead><tr><th>NAS#</th><th>Requester</th><th>Supervisor</th><th>NAS status</th><th class="num">Estimate</th><th class="num">Billed</th><th>Project</th><th>Why</th></tr></thead>
+                    <tbody>
+                        @foreach (var n in plan.NotInLims)
+                        {
+                            <tr>
+                                <td>@n.Row.Id</td>
+                                <td>@n.Row.Requester.Display</td>
+                                <td>@n.Row.Supervisor.Display</td>
+                                <td>@n.Row.Status</td>
+                                <td class="num">@Money(n.Row.Estimate)</td>
+                                <td class="num">@Money(n.Row.Billed)</td>
+                                <td>@n.Row.ProjectName</td>
+                                <td>@n.Why @Warnings(n.Warnings)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+
+            @if (plan.Missing.Count > 0)
+            {
+                <h3>No longer in NAS's open work (@plan.Missing.Count)</h3>
+                <p class="muted">These were in an earlier export. Finished or cancelled in NAS since, most likely: the import marks them, and NAS's feed closes them once it has the completion or cancellation date.</p>
+                <table class="grid">
+                    <thead><tr><th>NAS#</th><th>Requester</th><th>Status (feed)</th><th class="num">Authorized</th><th>Billed amount as of</th></tr></thead>
+                    <tbody>
+                        @foreach (var m in plan.Missing)
+                        {
+                            <tr>
+                                <td><a href="@($"nas/{m.NasId}")">@m.Number</a></td>
+                                <td>@m.Requester</td>
+                                <td>@m.Status</td>
+                                <td class="num">@Money(m.Authorized)</td>
+                                <td>@(m.BilledAsOf?.ToString("yyyy-MM-dd"))</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            @if (plan.OpenNeverInExport > 0)
+            {
+                <p class="muted">
+                    @plan.OpenNeverInExport open NAS @(plan.OpenNeverInExport == 1 ? "request" : "requests") in the LIMS @(plan.OpenNeverInExport == 1 ? "has" : "have") never been in an
+                    open-work export (most were probably finished in NAS without a completion date in the feed). They are left as they are.
+                </p>
+            }
+
+            @if (plan.Other.Count > 0)
+            {
+                <h3>Another service area's rows (@plan.Other.Count): left out</h3>
+                <table class="grid">
+                    <thead><tr><th>NAS#</th><th>Lead service area</th><th>NAS status</th><th>In the LIMS</th></tr></thead>
+                    <tbody>
+                        @foreach (var o in plan.Other)
+                        {
+                            <tr>
+                                <td>@o.Row.Id</td>
+                                <td>@o.Row.ServiceArea</td>
+                                <td>@o.Row.Status</td>
+                                <td>
+                                    @if (o.NasId is int id)
+                                    {
+                                        <a href="@($"nas/{id}")">yes</a>
+                                    }
+                                    else
+                                    {
+                                        <text>no</text>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        }
+    }
+</section>
+
+<h2>Earlier imports</h2>
+@if (imports is null)
+{
+    <p>Loading…</p>
+}
+else if (imports.Count == 0)
+{
+    <p class="muted">None yet.</p>
+}
+else
+{
+    <table class="grid">
+        <thead><tr><th>When</th><th>By</th><th>File</th><th class="num">Rows</th><th class="num">Changed</th><th class="num">Up to date</th><th class="num">Not in the LIMS</th><th class="num">Left open work</th><th class="num">Problems</th></tr></thead>
+        <tbody>
+            @foreach (var i in imports)
+            {
+                <tr>
+                    <td>@i.ImportedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                    <td>@i.ImportedBy</td>
+                    <td>@i.FileName</td>
+                    <td class="num">@i.RowsRead</td>
+                    <td class="num">@i.Updated</td>
+                    <td class="num">@i.Unchanged</td>
+                    <td class="num">@i.NotInLims</td>
+                    <td class="num">@i.MissingFromFile</td>
+                    <td class="num">@i.Problems</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private static readonly System.Globalization.CultureInfo Us = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+    private bool canImport;
+    private bool busy;
+    private string? message;
+    private NasOpenWorkCheck? check;
+    private byte[]? bytes;
+    private string fileName = string.Empty;
+    private IReadOnlyList<NasImportRow>? imports;
+
+    protected override async Task OnInitializedAsync()
+    {
+        canImport = await Service.CallerCanImportAsync();
+        imports = await Service.ImportsAsync();
+    }
+
+    private async Task ReadAsync(InputFileChangeEventArgs e)
+    {
+        message = null;
+        check = null;
+        bytes = null;
+        var file = e.File;
+        fileName = file.Name;
+        if (file.Size > Spreadsheets.MaxBytes)
+        {
+            check = NasOpenWorkCheck.Fail(file.Name, $"{file.Name} is larger than {Spreadsheets.MaxBytes / (1024 * 1024)} MB.");
+            return;
+        }
+        busy = true;
+        try
+        {
+            using var stream = file.OpenReadStream(Spreadsheets.MaxBytes);
+            using var memory = new MemoryStream();
+            await stream.CopyToAsync(memory);
+            bytes = memory.ToArray();
+            check = await Service.CheckAsync(fileName, bytes);
+        }
+        catch (Exception ex)
+        {
+            check = NasOpenWorkCheck.Fail(file.Name, $"{file.Name} could not be read: {ex.Message}");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ImportAsync()
+    {
+        if (bytes is null || check?.Fingerprint is not { } fingerprint) return;
+        busy = true;
+        try
+        {
+            NasOpenWorkResult result;
+            try
+            {
+                result = await Service.ImportAsync(fileName, bytes, fingerprint);
+            }
+            catch (Exception ex)
+            {
+                result = NasOpenWorkResult.Fail($"The import failed: {ex.Message}");
+            }
+            if (result.Ok)
+            {
+                message = $"Imported {fileName}: {result.Updated} changed, {result.Unchanged} up to date" +
+                          (result.Missing > 0 ? $", {result.Missing} marked as no longer in open work" : "") +
+                          (result.NotInLims > 0 ? $"; {result.NotInLims} not in the LIMS (left out)." : ".");
+                check = null;
+                bytes = null;
+                try
+                {
+                    imports = await Service.ImportsAsync();
+                }
+                catch (Exception)
+                {
+                    // The import is done; the list refreshes next time the page opens.
+                }
+            }
+            else
+            {
+                // Keep what was checked on screen, but it cannot be imported again until it is checked again.
+                check = new NasOpenWorkCheck(fileName, check?.File, check?.Plan, null, result.Problems);
+            }
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RecheckAsync()
+    {
+        if (bytes is null) return;
+        busy = true;
+        try
+        {
+            check = await Service.CheckAsync(fileName, bytes);
+        }
+        catch (Exception ex)
+        {
+            check = NasOpenWorkCheck.Fail(fileName, $"{fileName} could not be checked: {ex.Message}");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private static List<string> MissingColumns(NasOpenWorkFile file) =>
+        NasOpenWork.Columns.Where(c => !file.Has(c.Key) && c.Key is not ("submitted" or "requester" or "serviceArea")).Select(c => c.Title).ToList();
+
+    private static string Money(decimal? amount) => amount?.ToString("C", Us) ?? "";
+
+    private static string FileSummary(string fileName, NasOpenWorkFile file) =>
+        $"{fileName}, sheet “{file.SheetName}”, headings on row {file.HeaderRow}: {file.Rows.Count} MHL {(file.Rows.Count == 1 ? "row" : "rows")}" +
+        (file.Other.Count > 0 ? $" and {file.Other.Count} of another service area." : ".");
+
+    private static string ImportLabel(NasOpenWorkPlan plan) =>
+        $"Import: {plan.Updates.Count} changed" + (plan.Missing.Count > 0 ? $", {plan.Missing.Count} marked as no longer in open work" : string.Empty);
+
+    private static string ProblemText(NasOpenWorkProblem p) => (p.Line is int line ? $"Line {line}: " : string.Empty) + p.Text;
+
+    private RenderFragment Warnings(IReadOnlyList<string> warnings) =>
+        @<div class="warnings">
+            @foreach (var w in warnings)
+            {
+                <div>@w</div>
+            }
+        </div>;
+}

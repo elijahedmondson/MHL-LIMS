@@ -35,7 +35,8 @@ if (string.IsNullOrWhiteSpace(connectionString))
 var site = LimsSite.From(connectionString, builder.Configuration.GetValue<bool>("Lims:ReadOnly"));
 builder.Services.AddSingleton(site);
 // ConnectionStrings:Nas: FASDATA, where NAS's feed (nas_information) is read; read-only. Optional.
-builder.Services.AddLimsInfrastructure(connectionString, site.ReadOnly, builder.Configuration.GetConnectionString("Nas"));
+builder.Services.AddLimsInfrastructure(connectionString, site.ReadOnly, builder.Configuration.GetConnectionString("Nas"),
+    builder.Configuration.GetConnectionString("Phl"));
 // Brings NAS requests up to date every Nas:SyncEveryMinutes (0 = off, the default; set it on the server).
 builder.Services.AddHostedService<NasSyncScheduler>();
 

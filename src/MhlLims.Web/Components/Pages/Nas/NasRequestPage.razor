@@ -1,4 +1,5 @@
 @page "/nas/{Id:int}"
+@using MhlLims.Domain.Core
 @inject NasService Service
 
 <PageTitle>@(detail?.Nas.RequestDisplayId ?? "NAS request") · MHL LIMS</PageTitle>
@@ -45,14 +46,32 @@ else if (detail is not null)
             <p class="muted">Whole NAS request's estimate @Money(n.TotalEstimatedCost)</p>
             <p class="muted">Last read from NAS @n.LastSyncedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</p>
         </div>
-        @if (n.SupervisorName is not null || n.ProjectName is not null || n.FinancialAccount is not null)
+        @if (n.InOpenWork is not null || n.SupervisorName is not null || n.ProjectName is not null || n.FinancialAccount is not null)
         {
             <div class="card">
-                <h2>From the open-work spreadsheet</h2>
+                <h2>From NAS's open work</h2>
+                @if (n.InOpenWork == false)
+                {
+                    <p class="warn">Not in NAS's open work at the last import: finished or cancelled in NAS, most likely.@(detail.LastInOpenWork is DateTime seen ? $" Last listed {seen.ToLocalTime():yyyy-MM-dd}." : "")</p>
+                }
+                @if (NasOpenWork.IsWaiting(n.PendingEstimate, n.AuthorizedAmount, n.InOpenWork))
+                {
+                    <p class="warn">@WaitingText(n)</p>
+                }
+                @if (n.BilledAsOf is not null) { <p>NAS had billed @Money(n.TotalBilledAmount) on @n.BilledAsOf.Value.ToString("yyyy-MM-dd")</p> }
                 @if (n.SupervisorName is not null) { <p>Supervisor @n.SupervisorName</p> }
+                @if (n.InstituteDivision is not null) { <p>@n.InstituteDivision</p> }
                 @if (n.ProjectName is not null) { <p>@n.ProjectName</p> }
                 @if (n.FinancialAccount is not null) { <p class="muted">Account @n.FinancialAccount</p> }
-                @if (n.BilledAsOf is not null) { <p class="muted">Billed amount as of @n.BilledAsOf.Value.ToString("yyyy-MM-dd")</p> }
+                @if (n.AnnualBudget is not null) { <p class="muted">Annual FY budget @Money(n.AnnualBudget)</p> }
+                @if (n.ApprovalExpires is not null)
+                {
+                    <p class="@(n.ApprovalExpires < Today ? "warn" : "muted")">Approval @(n.ApprovalExpires < Today ? "expired" : "expires") @n.ApprovalExpires.Value.ToString("yyyy-MM-dd")</p>
+                }
+                @if (n.BillingStart is not null) { <p class="muted">Billing start @n.BillingStart.Value.ToString("yyyy-MM-dd")</p> }
+                @if (n.AuthorizedUsers is not null) { <p class="muted">Authorized users: @n.AuthorizedUsers</p> }
+                @if (n.NasComments is not null) { <p class="muted">Comments: @n.NasComments</p> }
+                @if (n.NasTags is not null) { <p class="muted">Tags: @n.NasTags</p> }
             </div>
         }
     </section>
@@ -109,6 +128,12 @@ else if (detail is not null)
     }
 
     private static string Money(decimal? amount) => amount?.ToString("C", Us) ?? "not set";
+
+    private static DateOnly Today => DateOnly.FromDateTime(DateTime.Today);
+
+    private static string WaitingText(NasRequest n) => n.AuthorizedAmount is decimal held
+        ? $"At the last import a new estimate of {Money(n.PendingEstimate)} was waiting for authorization in NAS; the LIMS counts the {Money(held)} authorized until NAS's feed has the new amount."
+        : $"At the last import an estimate of {Money(n.PendingEstimate)} was waiting for authorization in NAS; nothing is authorized yet.";
 
     private static string Day(DateTime? d) => d?.ToString("yyyy-MM-dd") ?? "—";
 

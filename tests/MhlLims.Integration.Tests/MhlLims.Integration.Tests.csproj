@@ -18,6 +18,10 @@
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The pilot's made-up NAS open-work export, checked against the database's NAS requests (never imported). -->
+    <None Include="..\..\pilot\samples\nas-open-work\NAS-open-work-sample.xlsx" Link="TestData\NAS-open-work-sample.xlsx" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <Using Include="Xunit" />
     <Using Include="Xunit.Abstractions" />
   </ItemGroup>

@@ -32,4 +32,5 @@ GO
 :r $(DbPath)\140_subject_details.sql
 :r $(DbPath)\150_request_assigned_to.sql
 :r $(DbPath)\160_billing_batch_file.sql
+:r $(DbPath)\170_nas_open_work_log.sql
 PRINT N'MHL LIMS database deployed.';

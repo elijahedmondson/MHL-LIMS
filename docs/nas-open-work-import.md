@@ -80,6 +80,17 @@ There are two ways to bring in the billed amount:
 
 Either way, the rules in `nasimport.mjs` for status, authorization, billed amount and what is left stay the same, and are ported to `MhlLims.Domain` when the NAS screens are built. One thing differs: in production a NAS request's row comes from `nas_information`, keyed by NAS's internal id, which the spreadsheet does not have. So the spreadsheet only updates rows already synchronized from `nas_information`; a row it lists that is not there yet is shown, not added (it arrives with the next nightly read). `db/020_core.sql` has the new nullable columns on `lims.NasRequest` and a `lims.NasExportImport` log. (Migration, December 2026: FASDATA's `nas_information.NasRequestId` turned out to be empty in every row, so the migration keys NAS requests by the CS number's digits instead; see `migration/docs/field-mapping.md`.)
 
+## Built in the production LIMS (Charges and billing part 3, December 2026)
+
+The import is built (`MhlLims.Domain.Core.NasOpenWork`, `NasOpenWorkService`, page `/nas/open-work`), as a monthly step for whoever does billing (option 1 above). What differs from the pilot:
+
+- **NAS's feed owns a NAS request's status and authorized amount, and adds NAS requests** (question 94: the authorization is `nas_information`'s MHL row). The import never changes either and never adds a NAS request. It keeps what only the spreadsheet has: Total Billed Amount (with the day of the import), a new estimate waiting for authorization (a "pending" status with an estimate that is not the feed's authorized amount, give or take NAS's whole dollars), supervisor, institute, project name, account, annual budget, approval expiry, billing start, authorized users, comments and tags. Where the spreadsheet's authorized estimate or status disagrees with the feed's, the check says so.
+- Rows for NAS requests the LIMS does not have are listed, not added: NAS's feed adds MHL's NAS requests, so one just authorized appears after the next NAS read, and importing the file again then fills in its billed amount.
+- Closing is the feed's too (its work-completed or cancelled date). A NAS request that was in an earlier export and is missing from this one is marked as no longer in open work; the NAS list says "missing from NAS open work for n days" once that passes 30 days (question 97). NAS requests never in an export (most of the migrated ones) are counted, not marked.
+- A column the file lacks, or a money or date cell it cannot read, leaves the LIMS's value as it was (the pilot blanked it).
+- Each import is logged in `lims.NasExportImport` with the file's SHA-256 (`db/170_nas_open_work_log.sql` adds that and a count of rows not in the LIMS); Added is always 0, and Closed counts the rows NAS shows as finished or cancelled. Each NAS request changed gets an audit line listing what changed.
+- Importing needs the "sync NAS" permission, takes exactly the plan that was checked (it re-reads the file and refuses if anything changed in between), and runs one at a time.
+
 ## Open questions (also in docs/open-questions.md)
 
 93. Should the investigator on a NAS request be NAS's Requester (the person who submitted it) or its Supervisor (the PI)? In the sample export about two thirds of rows name different people. `nas_information`, and therefore PHL.exe's lookup, gives only the requester. The pilot uses the requester and keeps the supervisor.

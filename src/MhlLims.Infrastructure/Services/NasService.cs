@@ -9,13 +9,19 @@ using Microsoft.Extensions.Logging;
 
 namespace MhlLims.Infrastructure.Services;
 
+/// <param name="Billed">NAS's Total Billed Amount at the last open-work import; null if never imported.</param>
+/// <param name="PendingEstimate">A new estimate NAS has not authorized yet (from the open-work import).</param>
+/// <param name="InOpenWork">False once an open-work import no longer lists it; null if never in one.</param>
+/// <param name="LastInOpenWork">When the last import that listed it ran (UTC).</param>
 public sealed record NasRow(int Id, string DisplayId, string Requester, string? Project, string? Status, DateTime? Submitted,
-    decimal? Authorized, decimal Charged, decimal Committed, decimal? Remaining, bool IsOver, int Requests, bool IsOpen, DateTime LastSyncedAt);
+    decimal? Authorized, decimal Charged, decimal Committed, decimal? Remaining, bool IsOver, int Requests, bool IsOpen, DateTime LastSyncedAt,
+    decimal? Billed, decimal? PendingEstimate, bool? InOpenWork, DateOnly? ApprovalExpires, DateTime? LastInOpenWork);
 
 public sealed record NasFundedRequest(int RequestId, string RequestNumber, string LabCode, string Status, DateOnly ReceivedDate, string Investigator,
     decimal Estimate, decimal Charged, decimal Released);
 
-public sealed record NasDetail(NasRequest Nas, NasBudget Budget, IReadOnlyList<NasFundedRequest> Requests);
+/// <param name="LastInOpenWork">When the last open-work import that listed it ran (UTC); null if none did.</param>
+public sealed record NasDetail(NasRequest Nas, NasBudget Budget, IReadOnlyList<NasFundedRequest> Requests, DateTime? LastInOpenWork = null);
 
 /// <summary>A check of NAS against the LIMS: the plan, or why it could not be made.</summary>
 public sealed record NasCheck(NasSyncPlan? Plan, string Source, IReadOnlyList<string> Problems);
@@ -72,6 +78,8 @@ public sealed class NasService(IDbContextFactory<LimsDbContext> factory, CallerA
             {
                 n.Id, n.RequestDisplayId, n.RequesterLastName, n.RequesterFirstName, n.CostpointProjectId, n.RequestStatus, n.DateSubmitted,
                 n.AuthorizedAmount, n.TotalBilledAmount, n.DateWorkCompleted, n.DateWorkCancelled, n.LastSyncedAt,
+                n.PendingEstimate, n.InOpenWork, n.ApprovalExpires,
+                LastInOpenWork = db.NasExportImports.Where(i => i.Id == n.LastExportImportId).Select(i => (DateTime?)i.ImportedAt).FirstOrDefault(),
             })
             .ToListAsync(ct);
 
@@ -82,7 +90,8 @@ public sealed class NasService(IDbContextFactory<LimsDbContext> factory, CallerA
                 var budget = NasBudget.Compute(n.AuthorizedAmount, n.TotalBilledAmount, s ?? []);
                 return new NasRow(n.Id, n.RequestDisplayId, Person(n.RequesterLastName, n.RequesterFirstName), n.CostpointProjectId, n.RequestStatus,
                     n.DateSubmitted, n.AuthorizedAmount, budget.Charged, budget.Committed, budget.Remaining, budget.IsOver, s?.Count ?? 0,
-                    n.DateWorkCompleted is null && n.DateWorkCancelled is null, n.LastSyncedAt);
+                    n.DateWorkCompleted is null && n.DateWorkCancelled is null, n.LastSyncedAt,
+                    n.TotalBilledAmount, n.PendingEstimate, n.InOpenWork, n.ApprovalExpires, n.LastInOpenWork);
             })
             .Where(r => !overOnly || r.IsOver)
             .OrderByDescending(r => r.Submitted ?? DateTime.MinValue).ThenByDescending(r => r.DisplayId, StringComparer.Ordinal)
@@ -116,7 +125,10 @@ public sealed class NasService(IDbContextFactory<LimsDbContext> factory, CallerA
             })
             .OrderByDescending(r => r.ReceivedDate).ThenBy(r => r.RequestNumber, StringComparer.Ordinal)
             .ToList();
-        return new NasDetail(nas, NasBudget.Compute(nas.AuthorizedAmount, nas.TotalBilledAmount, spends), funded);
+        var lastInOpenWork = nas.LastExportImportId is int importId
+            ? await db.NasExportImports.AsNoTracking().Where(i => i.Id == importId).Select(i => (DateTime?)i.ImportedAt).FirstOrDefaultAsync(ct)
+            : null;
+        return new NasDetail(nas, NasBudget.Compute(nas.AuthorizedAmount, nas.TotalBilledAmount, spends), funded, lastInOpenWork);
     }
 
     /// <summary>Reads NAS and says what a sync would change, without changing anything.</summary>
@@ -155,6 +167,10 @@ public sealed class NasService(IDbContextFactory<LimsDbContext> factory, CallerA
         {
             return await RunCoreAsync(account, ct);
         }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number == 50071)
+        {
+            return NasSyncResult.Fail("A NAS open-work import is running. Nothing was changed; try again in a moment.");
+        }
         catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
         {
             log.LogError(ex, "NAS sync failed.");
@@ -179,6 +195,10 @@ public sealed class NasService(IDbContextFactory<LimsDbContext> factory, CallerA
 
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+        // Not while a NAS open-work import is applying its plan, which was made from the authorized amounts read here.
+        await db.Database.ExecuteSqlRawAsync(
+            "DECLARE @r int; EXEC @r = sys.sp_getapplock @Resource = N'mhl-nas-open-work', @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 20000; " +
+            "IF @r < 0 THROW 50071, N'A NAS open-work import is running. Try again in a moment.', 1;", ct);
         var existing = await db.NasRequests.ToListAsync(ct);
         var (records, issues) = NasFeed.Choose(rows, existing.Select(n => n.RequestDisplayId));
         var plan = NasFeed.Plan(records, existing, issues, rows.Count);
@@ -225,7 +245,7 @@ public sealed class NasService(IDbContextFactory<LimsDbContext> factory, CallerA
     // ---------- helpers ----------
 
     /// <summary>For each NAS request: each request it funds with its estimate, charges (not void) and released charges.</summary>
-    private static async Task<Dictionary<int, List<NasRequestSpend>>> SpendsByNasAsync(LimsDbContext db, List<int> nasIds, CancellationToken ct)
+    internal static async Task<Dictionary<int, List<NasRequestSpend>>> SpendsByNasAsync(LimsDbContext db, List<int> nasIds, CancellationToken ct)
     {
         var result = new Dictionary<int, List<NasRequestSpend>>();
         if (nasIds.Count == 0) return result;

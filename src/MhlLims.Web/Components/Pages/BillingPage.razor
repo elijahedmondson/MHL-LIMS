@@ -21,6 +21,7 @@ else
     <div class="tabs">
         <button class="tab @(tab == "qc" ? "active" : "")" type="button" @onclick="@(() => tab = "qc")">Billing QC (@queue.Count)</button>
         <button class="tab @(tab == "batches" ? "active" : "")" type="button" @onclick="@(() => tab = "batches")">Billing batches</button>
+        <button class="tab @(tab == "phl" ? "active" : "")" type="button" @onclick="@(() => tab = "phl")">Compare with PHL.exe</button>
     </div>
 
     @if (tab == "qc")
@@ -61,7 +62,7 @@ else
             </table>
         }
     }
-    else
+    else if (tab == "batches")
     {
         <p class="hint">
             A batch takes the approved charges of MHL's requests dated in the period (pathology codes included, as PHL.exe has sent them since 2022),
@@ -159,6 +160,10 @@ else
                 </tbody>
             </table>
         }
+    }
+    else
+    {
+        <ParallelBillingPanel />
     }
 }
 

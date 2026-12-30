@@ -1,0 +1,139 @@
+@using MhlLims.Domain.Billing
+@inject ParallelBillingService Service
+
+@* Running billing alongside PHL.exe: the Billing page's "Compare with PHL.exe" tab. Reads both systems, writes nothing. *@
+<p class="hint">
+    While the LIMS runs alongside PHL.exe, enter the same work in both and compare a billing cycle here: PHL.exe's charges for MHL (lab HP) and
+    the LIMS's charges on MHL's requests, for the same charge dates, request by request and code by code. Two cycles in a row with nothing
+    different, and the same totals, are the sign the LIMS bills what PHL.exe bills. PHL.exe's charges are read from @Service.PhlSource, read-only.
+</p>
+@if (!Service.PhlConfigured)
+{
+    <p class="problems">PHL.exe's database is not set up for this copy of the LIMS. Set ConnectionStrings:Phl (or ConnectionStrings:Nas, the same FASDATA database) to compare.</p>
+}
+else
+{
+    <p>
+        <label class="inline">Charges dated from <input type="date" @bind="start" disabled="@busy" /></label>
+        <label class="inline">to <input type="date" @bind="end" disabled="@busy" /></label>
+        <button @onclick="CompareAsync" disabled="@busy">Compare</button>
+        <label class="inline"><input type="checkbox" @bind="showSame" /> Show requests that match too</label>
+    </p>
+}
+@if (busy) { <p class="muted">Reading PHL.exe and the LIMS…</p> }
+@foreach (var p in problems)
+{
+    <p class="problems">@p</p>
+}
+@if (result is { } c)
+{
+    <section class="card review">
+        <h2>@c.PeriodStart.ToString("yyyy-MM-dd") to @c.PeriodEnd.ToString("yyyy-MM-dd")</h2>
+        <table class="grid">
+            <thead><tr><th></th><th class="num">Lines</th><th class="num">Total</th></tr></thead>
+            <tbody>
+                <tr><td>PHL.exe</td><td class="num">@c.PhlLines</td><td class="num">@Money(c.PhlTotal)</td></tr>
+                <tr><td>LIMS</td><td class="num">@c.LimsLines</td><td class="num">@Money(c.LimsTotal)</td></tr>
+                <tr class="total"><td>Difference (LIMS − PHL.exe)</td><td></td><td class="num @(c.TotalsMatch ? "" : "warn")">@Money(c.Difference)</td></tr>
+            </tbody>
+        </table>
+        <p class="@(c.AllSame && c.TotalsMatch ? "ok" : "warn")">@Verdict(c)</p>
+        <p class="muted">@Notes(c)</p>
+    </section>
+
+    var shown = c.Requests.Where(r => showSame || r.Outcome != ParallelOutcome.Same).ToList();
+    if (shown.Count > 0)
+    {
+        <table class="grid">
+            <thead><tr><th>Request</th><th>Outcome</th><th class="num">PHL.exe</th><th class="num">LIMS</th><th class="num">Difference</th><th>Codes that differ</th></tr></thead>
+            <tbody>
+                @foreach (var r in shown)
+                {
+                    <tr>
+                        <td>
+                            @if (r.RequestId is int id)
+                            {
+                                <a href="@($"requests/{id}")">@r.RequestNumber</a>
+                            }
+                            else
+                            {
+                                @r.RequestNumber
+                            }
+                        </td>
+                        <td class="@(r.Outcome == ParallelOutcome.Same ? "" : "warn")">@OutcomeText(r.Outcome)</td>
+                        <td class="num">@Money(r.PhlAmount) <span class="muted">(@r.PhlLines)</span></td>
+                        <td class="num">@Money(r.LimsAmount) <span class="muted">(@r.LimsLines)</span></td>
+                        <td class="num">@(r.Difference == 0m ? "" : Money(r.Difference))</td>
+                        <td class="muted">
+                            @foreach (var d in r.Codes.Where(x => !x.Same))
+                            {
+                                <div>@CodeText(d)</div>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    private static readonly System.Globalization.CultureInfo Us = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+    private DateOnly start;
+    private DateOnly end;
+    private bool busy;
+    private bool showSame;
+    private ParallelComparison? result;
+    private IReadOnlyList<string> problems = [];
+
+    protected override void OnInitialized() => (start, end) = ParallelBilling.LastMonth(DateOnly.FromDateTime(DateTime.Today));
+
+    private async Task CompareAsync()
+    {
+        busy = true;
+        problems = [];
+        result = null;
+        try
+        {
+            var check = await Service.CompareAsync(start, end);
+            result = check.Comparison;
+            problems = check.Problems;
+        }
+        catch (Exception ex)
+        {
+            problems = [$"The comparison failed: {ex.Message}"];
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private static string Money(decimal amount) => amount.ToString("C", Us);
+
+    private static string CodeText(ParallelCode d) => $"{d.Code}: {d.Difference} ({Money(d.PhlAmount)} in PHL.exe, {Money(d.LimsAmount)} in the LIMS)";
+
+    private static string OutcomeText(ParallelOutcome o) => o switch
+    {
+        ParallelOutcome.Same => "same",
+        ParallelOutcome.Different => "different",
+        ParallelOutcome.OnlyInPhl => "only in PHL.exe",
+        _ => "only in the LIMS",
+    };
+
+    private static string Verdict(ParallelComparison c) =>
+        c.Requests.Count == 0 ? "Neither system has charges dated in this period."
+        : c.AllSame && c.TotalsMatch ? $"The same: {c.Requests.Count} {(c.Requests.Count == 1 ? "request" : "requests")}, every code with the same units and amount."
+        : $"{c.Count(ParallelOutcome.Different)} different, {c.Count(ParallelOutcome.OnlyInPhl)} only in PHL.exe, {c.Count(ParallelOutcome.OnlyInLims)} only in the LIMS; {c.Count(ParallelOutcome.Same)} the same.";
+
+    private static string Notes(ParallelComparison c)
+    {
+        var notes = new List<string>
+        {
+            $"PHL.exe: {c.PhlExtracted} of its {c.PhlLines} lines already extracted (sent in an Rpt080 file).",
+            $"LIMS: every line that is not void, approved or not ({c.LimsNotApproved} still pending billing QC).",
+        };
+        if (c.LimsMigrated > 0) notes.Add($"{c.LimsMigrated} LIMS lines came from PHL.exe with the migration, so they match by construction.");
+        return string.Join(" ", notes);
+    }
+}

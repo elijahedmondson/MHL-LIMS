@@ -78,6 +78,30 @@ public class NasRequest
     public int? LastExportImportId { get; set; }
 }
 
+/// <summary>
+/// One import of NAS's open-work spreadsheet (lims.NasExportImport; db/170_nas_open_work_log.sql): who, when, the file
+/// and what it did. In production Added is always 0 and Closed counts the rows NAS showed as finished or cancelled.
+/// </summary>
+public class NasExportImport
+{
+    public int Id { get; set; }
+    public DateTime ImportedAt { get; set; }
+    public string ImportedBy { get; set; } = string.Empty;
+    public string FileName { get; set; } = string.Empty;
+    public string? SheetName { get; set; }
+    public int RowsRead { get; set; }
+    public int Updated { get; set; }
+    public int Unchanged { get; set; }
+    public int Added { get; set; }
+    public int NotAuthorizedYet { get; set; }
+    public int OtherServiceArea { get; set; }
+    public int MissingFromFile { get; set; }
+    public int Closed { get; set; }
+    public int Problems { get; set; }
+    public int NotInLims { get; set; }
+    public string? FileSha256 { get; set; }
+}
+
 public class Study : IHasModifiedBy
 {
     public int Id { get; set; }
