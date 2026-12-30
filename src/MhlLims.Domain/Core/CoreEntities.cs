@@ -136,6 +136,8 @@ public class Request : IHasModifiedBy
     /// <summary>A follow-on request (270123A) on MHL numbers of its first request (270123): that request's id.</summary>
     public int? FollowOfRequestId { get; set; }
     public string? AnimalListFile { get; set; }   // the investigator's spreadsheet the animals came from
+    /// <summary>The team member assigned to the request (initials); "Contact" on the tracking form. PHL.exe's r_assign_team.</summary>
+    public string? AssignedTo { get; set; }
     public bool IsLegacy { get; set; }
     public string ModifiedBy { get; set; } = string.Empty;
     public byte[]? RowVer { get; set; }

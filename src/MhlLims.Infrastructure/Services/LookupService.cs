@@ -34,7 +34,8 @@ public sealed record RequestDetail(
     IReadOnlyList<SubjectRow> Subjects,
     IReadOnlyList<SectionCharges> Charges,
     decimal ChargedTotal,
-    decimal EstimateTotal);
+    decimal EstimateTotal,
+    string? AssignedTo = null);
 
 /// <summary>One request line for the same animal (the first line, and any follow-on or copied lines).</summary>
 public sealed record AnimalLine(int SubjectId, int RequestId, string RequestNumber, string LabCode, string RequestStatus,
@@ -258,7 +259,7 @@ public sealed class LookupService(LimsDbContext db)
             nasCharged, nasRequests,
             r.Project?.CostpointProjectId, r.Study?.ZapNumber, r.Study?.Title,
             areas, followOf, followOns,
-            subjects, bySection, bySection.Sum(s => s.Amount), estimateTotal);
+            subjects, bySection, bySection.Sum(s => s.Amount), estimateTotal, r.AssignedTo);
     }
 
     public async Task<SubjectDetail?> GetSubjectDetailAsync(int subjectId, CancellationToken ct = default)

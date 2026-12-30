@@ -2,7 +2,7 @@
 
 How the production LIMS gets built, in order. Each step ends with something staff can open and check. The pilot (`pilot/`) is the specification for each module's rules and screens (ADR 0005); the migrated data in `MhlLims_Dev` is the test data for anything that reads history.
 
-Updated 29 December 2026.
+Updated 30 December 2026.
 
 ## Done
 
@@ -33,18 +33,22 @@ Part 2, done:
 - **Follow-on requests:** "Make a follow-on request" on a request page opens New request for more work on its animals: the next letter (270123A, B ...), the animals chosen from the family, the first request's species, fixative and study; each MHL number gets a line on the follow-on pointing at its first line, which keeps the necropsy and pathology.
 - **Schema changes from now on** are idempotent numbered scripts listed in both `db/deploy_all.sql` and `db/upgrade.sql`; `Initialize-StageDatabase.ps1` applies new ones to an existing database.
 
-Still to come: part 3, the printable tracking form and labels.
+Part 3, done:
 
-Sign-in stays Windows authentication until NIH Login is set up (ADR 0006); only `Program.cs` and the sign-in step change then.
+- **The MHL Request Tracking Form** (`/requests/{id}/tracking-form`), laid out like PHL.exe's (d_cmp001) and the pilot's: the request at the top of every page (lab, request number and its barcode, investigator, tissue disposition, type, fixative, species, contact, pathologist, ZAP#, study, ACUC, IHC request, received and due dates, charge type, turnaround, description, NAS#, approved budget, estimated cost), then nine MHL numbers to a landscape letter page with a new page for each priority (STAT first), each with its own Code 128 barcode and inits / proc / units rows under every work area; areas the request does not include are shaded (open questions 43 and 44). "Fill in work already recorded in the LIMS" writes in who moved each MHL number on from each area, and when, for a form reprinted part way. It works for migrated requests too. Rules: `MhlLims.Domain.Printing.TrackingSheets`, `Code128` (SVG, no barcode fonts), with tests.
+- **Labels** (`/requests/{id}/labels`): one jar label for each MHL number (open question 116), laid out like the jar label PHL.exe printed (Req.ID, Study#, Inves., Fix, Tissue Disp; the MHL number, An#, Gr#), with a Code 128 barcode of the MHL number where the old label had a row of small symbols. For the lab's DYMO LabelWriter 450 Turbo on 30252 address labels (3-1/2 × 1-1/8 in), printed through its Windows driver from the browser, one label per page; letter paper to check them. The DYMO does not read ZPL (question 115), so there is no ZPL file. Some MHL numbers only, more copies, or a label for the request itself, for a reprint.
+- **Assigned to:** the team member a request is assigned to (initials of an active LIMS user), chosen on New request or changed on the request page, printed as Contact. Migrated requests keep PHL.exe's `r_assign_team` (`db/150_request_assigned_to.sql`, which also fills it in on the existing migration copy; the migration load now copies it).
+- **Printed automatically after Create** (question 116): the tracking form opens with the print dialog already open, then the labels with it open again, then the request page (`wwwroot/print.js`). A browser cannot print without its dialog; printing labels with no dialog through DYMO Connect is question 117.
+
+New request is complete. Sign-in stays Windows authentication until NIH Login is set up (ADR 0006); only `Program.cs` and the sign-in step change then.
 
 ## Next: replace PHL.exe
 
 Each module: port the rules from the pilot to `MhlLims.Domain` with tests (re-record the pilot's cases where it has them), then the screens, then a check against migrated data.
 
-1. **New request, parts 2 and 3** (see above).
-2. **Tracking.** Scan MHL# barcodes to move animals through the work areas, with automatic work charges as samples finish each section (pilot version 17 and answer batches 2–3).
-3. **Charges and billing.** The NAS open-work spreadsheet import (billed amounts) goes here too. Charge review, billing QC, weekly Rpt080 batches and file. Run billing alongside PHL.exe for two cycles until the totals match.
-4. **Cutover.** Final migration load into a fresh database, PHL.exe read-only. Before this: decide how Zaphod keeps finding MHL numbers (open question 107).
+1. **Tracking.** Scan MHL# barcodes (the tracking form's and labels') to move animals through the work areas, with automatic work charges as samples finish each section (pilot version 17 and answer batches 2–3).
+2. **Charges and billing.** The NAS open-work spreadsheet import (billed amounts) goes here too. Charge review, billing QC, weekly Rpt080 batches and file. Run billing alongside PHL.exe for two cycles until the totals match.
+3. **Cutover.** Final migration load into a fresh database, PHL.exe read-only. Before this: decide how Zaphod keeps finding MHL numbers (open question 107).
 
 ## Then
 

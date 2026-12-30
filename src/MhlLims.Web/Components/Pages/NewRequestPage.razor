@@ -133,6 +133,15 @@ else
                     <option value="S">STAT (half the turnaround, no surcharge)</option>
                 </select>
             </label>
+            <label>Assigned to (the tracking form's contact)
+                <select @bind="assignedTo" @bind:after="PreviewAsync">
+                    <option value="">Nobody yet</option>
+                    @foreach (var s in options.Staff)
+                    {
+                        <option value="@s.Code">@s.Code (@s.Name)</option>
+                    }
+                </select>
+            </label>
             @if (plan is null)
             {
             <label>Species
@@ -392,6 +401,7 @@ else
     private string typeCode = string.Empty;
     private DateOnly received = DateOnly.FromDateTime(DateTime.Today);
     private string priority = "R";
+    private string assignedTo = string.Empty;
     private string species = "MOUSE";
     private string fixative = "10%NBF";
     private string disposition = string.Empty;
@@ -609,7 +619,8 @@ else
         AnimalListFile: plan is null ? animalListFile : null,
         NewStudy: plan is null && studyMode == "new" ? new NewStudy(newStudyZap, newStudyTitle, newStudyAcuc) : null,
         FollowOfRequestId: plan?.RootId,
-        FollowOnSubjectIds: plan is null ? null : chosen.ToList());
+        FollowOnSubjectIds: plan is null ? null : chosen.ToList(),
+        AssignedTo: string.IsNullOrWhiteSpace(assignedTo) ? null : assignedTo);
 
     private async Task PreviewAsync()
     {
@@ -640,7 +651,8 @@ else
             }
             if (result.Ok && result.RequestId is int id)
             {
-                Nav.NavigateTo($"requests/{id}");
+                // Print the tracking form, then the labels, then show the request (open question 116).
+                Nav.NavigateTo($"requests/{id}/tracking-form?autoprint=true", replace: true);
                 return;
             }
             createProblems = result.Problems;

@@ -80,7 +80,8 @@ public sealed record NewRequestInput(
     int? NasRequestId, bool NoCharge, int? InvestigatorId, string? RequestTypeCode, DateOnly ReceivedDate, string? PriorityCode,
     string? SpeciesCode, string? FixativeCode, string? TissueDisposition, string? ZapNumber, string? Description,
     string? TypedRequestNumber, int Count, IReadOnlyList<NewAnimal> Animals, IReadOnlyList<NewEstimateLine> EstimateLines,
-    string? AnimalListFile = null, NewStudy? NewStudy = null, int? FollowOfRequestId = null, IReadOnlyList<int>? FollowOnSubjectIds = null)
+    string? AnimalListFile = null, NewStudy? NewStudy = null, int? FollowOfRequestId = null, IReadOnlyList<int>? FollowOnSubjectIds = null,
+    string? AssignedTo = null)
 {
     public bool IsFollowOn => FollowOfRequestId is not null;
 }
@@ -108,12 +109,12 @@ public static class NewRequestRules
     };
 
     /// <summary>Due date: the type's turnaround from the day received; STAT halves it (at least a day), with no surcharge (open question 4).</summary>
-    public static DateOnly? DueDate(DateOnly received, int? turnaroundDays, string? priority)
-    {
-        if (turnaroundDays is not int days) return null;
-        var d = priority == "S" ? Math.Max(1, (days + 1) / 2) : days;
-        return received.AddDays(d);
-    }
+    public static DateOnly? DueDate(DateOnly received, int? turnaroundDays, string? priority) =>
+        Turnaround(turnaroundDays, priority) is int d ? received.AddDays(d) : null;
+
+    /// <summary>Days to the due date: the request type's turnaround, halved for STAT (at least a day).</summary>
+    public static int? Turnaround(int? turnaroundDays, string? priority) =>
+        turnaroundDays is int days ? (priority == "S" ? Math.Max(1, (days + 1) / 2) : days) : null;
 
     /// <summary>Checks what the page sent, before anything is looked up. Problems are worded for the person at the form.</summary>
     public static IReadOnlyList<string> Check(NewRequestInput input, DateOnly today)
@@ -211,7 +212,7 @@ public static class NewRequestRules
 
     /// <summary>The next follow-on number of a first request (270123A, B ...); null after Z.</summary>
     public static string? FollowOnNumber(string rootNumber, IEnumerable<string> numbersInUse) =>
-        FollowOnCandidates(rootNumber, numbersInUse).FirstOrDefault();
+        FollowOnCandidates(rootNumber, numbersInUse) is { Count: > 0 } candidates ? candidates[0] : null;
 
     /// <summary>Dates of birth and requested necropsy dates are not kept for human samples or organoid lines (HIPAA); PDX keeps them.</summary>
     public static bool KeepsNoDates(string? speciesCode) => (speciesCode ?? string.Empty).ToUpperInvariant() is "HUMAN" or "ORGANOID";

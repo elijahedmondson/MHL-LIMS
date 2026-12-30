@@ -43,6 +43,7 @@ public static class DependencyInjection
         services.AddSingleton<INasFeedReader, SqlNasFeedReader>();
         services.AddScoped<NasService>();
         services.AddScoped<RequestIntakeService>();
+        services.AddScoped<RequestPrintService>();
         return services;
     }
 }

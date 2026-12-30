@@ -115,6 +115,7 @@ internal sealed class RequestConfiguration : IEntityTypeConfiguration<Request>
         b.Property(x => x.FixativeCode).HasMaxLength(20);
         b.Property(x => x.TissueDisposition).HasMaxLength(200);
         b.Property(x => x.AnimalListFile).HasMaxLength(200);
+        b.Property(x => x.AssignedTo).HasMaxLength(10);
         b.Property(x => x.ModifiedBy).HasMaxLength(100);
         b.Property(x => x.RowVer).IsRowVersion();
         b.HasOne(x => x.Investigator).WithMany().HasForeignKey(x => x.InvestigatorId);

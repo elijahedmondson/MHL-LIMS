@@ -15,7 +15,9 @@ public sealed record CodeOption(string Code, string Name);
 
 public sealed record RequestTypeOption(string Code, string Name, string StartAreaCode, int? TurnaroundDays);
 
-public sealed record IntakeOptions(IReadOnlyList<RequestTypeOption> RequestTypes, IReadOnlyList<CodeOption> Species, IReadOnlyList<CodeOption> Fixatives);
+/// <param name="Staff">Active LIMS users a request can be assigned to: initials and name (the tracking form's "Contact").</param>
+public sealed record IntakeOptions(IReadOnlyList<RequestTypeOption> RequestTypes, IReadOnlyList<CodeOption> Species, IReadOnlyList<CodeOption> Fixatives,
+    IReadOnlyList<CodeOption> Staff);
 
 public sealed record NasChoice(int Id, string DisplayId, string Requester, string? Supervisor, string? Project, string? Status, decimal? Authorized,
     decimal? Left, string? Description, bool WorkEnded);
@@ -69,7 +71,75 @@ public sealed class RequestIntakeService(IDbContextFactory<LimsDbContext> factor
             .Select(s => new CodeOption(s.Code, s.Name)).ToListAsync(ct);
         var fixatives = await db.Fixatives.AsNoTracking().Where(f => f.IsActive).OrderBy(f => f.Name)
             .Select(f => new CodeOption(f.Code, f.Name)).ToListAsync(ct);
-        return new IntakeOptions(types, species, fixatives);
+        return new IntakeOptions(types, species, fixatives, await StaffAsync(db, ct));
+    }
+
+    /// <summary>Who a request can be assigned to: active LIMS users (not the placeholders made for migrated history).</summary>
+    public async Task<IReadOnlyList<CodeOption>> StaffAsync(CancellationToken ct = default)
+    {
+        await using var db = await factory.CreateDbContextAsync(ct);
+        return await StaffAsync(db, ct);
+    }
+
+    private static async Task<IReadOnlyList<CodeOption>> StaffAsync(LimsDbContext db, CancellationToken ct) =>
+        await db.Users.AsNoTracking()
+            .Where(u => u.IsActive && u.Initials != "" && !u.AdAccount.StartsWith("LEGACY\\"))
+            .OrderBy(u => u.DisplayName).ThenBy(u => u.Initials)
+            .Select(u => new CodeOption(u.Initials, u.DisplayName))
+            .ToListAsync(ct);
+
+    /// <summary>
+    /// Assigns the request to a team member (their initials; blank for nobody), printed as "Contact" on the tracking
+    /// form (open question 43). Needs the permission to make requests; recorded in the audit log.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> AssignAsync(int requestId, string? initials, CancellationToken ct = default)
+    {
+        var who = caller.IsReadOnly ? null : await caller.CurrentAsync(ct);
+        if (who is null || !Policies.Allows(Policies.CreateRequests, who.Roles))
+            return [caller.IsReadOnly ? "This copy of the LIMS is read-only." : "You do not have permission to change requests."];
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var request = await db.Requests.FirstOrDefaultAsync(r => r.Id == requestId, ct);
+        if (request is null) return ["That request no longer exists."];
+        var value = string.IsNullOrWhiteSpace(initials) ? null : initials.Trim();
+        // Unchanged (a contact carried over from PHL.exe may not be a LIMS user): nothing to do.
+        if (string.Equals(request.AssignedTo, value, StringComparison.Ordinal)) return [];
+        if (value is not null)
+        {
+            var (staff, problem) = await StaffInitialsAsync(db, value, ct);
+            if (problem is not null) return [problem];
+            value = staff;
+        }
+        if (string.Equals(request.AssignedTo, value, StringComparison.Ordinal)) return [];
+        AuditLog.Add(db, who.Account, "lims.Request", request.Id.ToString(CultureInfo.InvariantCulture), "REQUEST_ASSIGNED",
+            new { number = request.RequestNumber, from = request.AssignedTo, to = value });
+        request.AssignedTo = value;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return ["Someone else changed this request just now. Reload the page and try again."];
+        }
+        catch (DbUpdateException ex)
+        {
+            return ["The database refused the change: " + (ex.InnerException?.Message ?? ex.Message)];
+        }
+        return [];
+    }
+
+    /// <summary>
+    /// A request is assigned to an active LIMS user, by their initials as the Users page has them (typed in any case).
+    /// Returns those initials, or why not.
+    /// </summary>
+    private static async Task<(string? Initials, string? Problem)> StaffInitialsAsync(LimsDbContext db, string typed, CancellationToken ct)
+    {
+        if (typed.Length > 10) return (null, "Assigned to: initials are at most 10 characters.");
+        // The database compares without regard to case, so "ef" finds EF; the user's own spelling is kept.
+        var match = await db.Users.AsNoTracking()
+            .Where(u => u.IsActive && u.Initials == typed && !u.AdAccount.StartsWith("LEGACY\\"))
+            .Select(u => u.Initials).FirstOrDefaultAsync(ct);
+        return match is null ? (null, $"Assigned to: {typed} are not the initials of an active LIMS user.") : (match, null);
     }
 
     /// <summary>NAS requests to choose from: a NAS number or requester's last name; open ones first, newest first.</summary>
@@ -364,6 +434,7 @@ public sealed class RequestIntakeService(IDbContextFactory<LimsDbContext> factor
             SpeciesCode = c.Root is not null ? c.Root.SpeciesCode : input.SpeciesCode!.Trim().ToUpperInvariant(),
             FixativeCode = c.Root is not null ? c.Root.FixativeCode : input.FixativeCode!.Trim().ToUpperInvariant(),
             TissueDisposition = string.IsNullOrWhiteSpace(input.TissueDisposition) ? null : input.TissueDisposition.Trim().ToUpperInvariant(),
+            AssignedTo = c.AssignedTo,
             IsLegacy = false,
         };
         foreach (var area in plan.Areas) request.Areas.Add(new RequestArea { AreaCode = area });
@@ -434,7 +505,7 @@ public sealed class RequestIntakeService(IDbContextFactory<LimsDbContext> factor
             {
                 number, typed = typed is not null, type = request.RequestTypeCode, nas = c.Nas?.RequestDisplayId, noCharge = input.NoCharge,
                 mhl = $"{phls[0]}–{phls[^1]}", count = phls.Count, estimate = c.EstimateTotal, followOf = c.Root?.RequestNumber,
-                newStudy = newZap, animalList = request.AnimalListFile,
+                newStudy = newZap, animalList = request.AnimalListFile, assignedTo = request.AssignedTo,
             });
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
@@ -450,7 +521,7 @@ public sealed class RequestIntakeService(IDbContextFactory<LimsDbContext> factor
 
     private sealed record Checked(IReadOnlyList<string> Problems, IReadOnlyList<string> Warnings, RequestType? Type, NasRequest? Nas,
         StudyChoice? Study, DateOnly? Due, IReadOnlyList<PricedLine> Estimate, decimal EstimateTotal, PriceCatalog? Catalog, decimal? NasLeftAfter,
-        Request? Root, IReadOnlyList<Subject> Origins, string? FollowOnNumber);
+        Request? Root, IReadOnlyList<Subject> Origins, string? FollowOnNumber, string? AssignedTo);
 
     private static async Task<Checked> CheckAsync(LimsDbContext db, NewRequestInput input, CancellationToken ct)
     {
@@ -532,6 +603,15 @@ public sealed class RequestIntakeService(IDbContextFactory<LimsDbContext> factor
         var typed = NewRequestRules.NormalizeTypedNumber(input.TypedRequestNumber);
         if (typed is not null && await RequestNumberProblemAsync(db, typed, ct) is { } numberProblem) problems.Add(numberProblem);
 
+        // ---- who the request is assigned to (the tracking form's "Contact"); optional ----
+        string? assignedTo = null;
+        if (!string.IsNullOrWhiteSpace(input.AssignedTo))
+        {
+            var (staff, staffProblem) = await StaffInitialsAsync(db, input.AssignedTo.Trim(), ct);
+            if (staffProblem is not null) problems.Add(staffProblem);
+            assignedTo = staff;
+        }
+
         var due = NewRequestRules.DueDate(input.ReceivedDate, type?.TurnaroundDays, input.PriorityCode);
 
         // ---- the starting estimate, priced on the received date ----
@@ -581,7 +661,7 @@ public sealed class RequestIntakeService(IDbContextFactory<LimsDbContext> factor
                 if (leftAfter < 0) warnings.Add($"The estimate is {(-leftAfter.Value).ToString("C", CultureInfo.GetCultureInfo("en-US"))} more than is left on NAS# {nas.RequestDisplayId}.");
             }
         }
-        return new Checked(problems, warnings, type, nas, study, due, estimate, total, catalogUsed, leftAfter, root, origins, followOnNumber);
+        return new Checked(problems, warnings, type, nas, study, due, estimate, total, catalogUsed, leftAfter, root, origins, followOnNumber, assignedTo);
     }
 
     /// <summary>Why a number cannot be used, or null: in use (or a follow-on of it), base in use, or the Rpt080 trans ID clashes.</summary>

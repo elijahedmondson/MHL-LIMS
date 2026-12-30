@@ -1,0 +1,83 @@
+@rendermode InteractiveServer
+@inject RequestIntakeService Intake
+
+@* Who the request is assigned to: printed as "Contact" on the tracking form (open question 43). *@
+<p class="assigned">
+    Assigned to (the tracking form's contact): <strong>@(current ?? "nobody yet")</strong>
+    @if (canChange && !editing)
+    {
+        <button class="secondary small" type="button" @onclick="StartAsync">Change</button>
+    }
+    @if (editing)
+    {
+        <select @bind="choice">
+            <option value="">Nobody</option>
+            @if (current is not null && !staff.Any(s => s.Code == current))
+            {
+                <option value="@current">@current (as it was)</option>
+            }
+            @foreach (var s in staff)
+            {
+                <option value="@s.Code">@s.Code (@s.Name)</option>
+            }
+        </select>
+        <button class="small" type="button" @onclick="SaveAsync" disabled="@busy">Save</button>
+        <button class="secondary small" type="button" @onclick="Cancel" disabled="@busy">Cancel</button>
+    }
+    @foreach (var p in problems)
+    {
+        <span class="error"> @p</span>
+    }
+</p>
+
+@code {
+    [Parameter] public int RequestId { get; set; }
+    [Parameter] public string? Current { get; set; }
+
+    private string? current;
+    private bool canChange;
+    private bool editing;
+    private bool busy;
+    private string choice = string.Empty;
+    private IReadOnlyList<CodeOption> staff = [];
+    private IReadOnlyList<string> problems = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        current = Current;
+        canChange = !Intake.IsReadOnly && await Intake.CallerCanCreateAsync();
+    }
+
+    private async Task StartAsync()
+    {
+        problems = [];
+        staff = await Intake.StaffAsync();
+        choice = current ?? string.Empty;
+        editing = true;
+    }
+
+    private void Cancel()
+    {
+        editing = false;
+        problems = [];
+    }
+
+    private async Task SaveAsync()
+    {
+        busy = true;
+        try
+        {
+            problems = await Intake.AssignAsync(RequestId, choice);
+            if (problems.Count == 0)
+            {
+                current = string.IsNullOrWhiteSpace(choice) ? null : staff.FirstOrDefault(s => string.Equals(s.Code, choice, StringComparison.OrdinalIgnoreCase))?.Code ?? choice;
+                editing = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            problems = [$"The change could not be saved: {ex.Message}"];
+        }
+        finally { busy = false; }
+    }
+}

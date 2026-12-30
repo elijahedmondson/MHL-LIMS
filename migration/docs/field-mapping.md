@@ -26,7 +26,8 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 | `r_fixative` | `FixativeCode` | missing codes added to `ref.Fixative` | Known |
 | `r_species_abbrev`, `r_species_name` | `SpeciesCode` | `legacy.MapValue` `SPECIES`, else the abbreviation; missing codes added to `ref.Species` | Known |
 | `r_assign_path`, `r_pa_name` | `AssignedPathologistUserId` | resolved through `legacy.UserResolve` | Known (are these names or codes? check) |
-| `r_assign_team`, `r_web_id`, `r_est_turn`, `r_dev`, `r_project`, `r_part`, `r_app_budget`, `r_odrs_budget`, `r_deliverable`, `r_division`, `r_update_*` | `legacy.RequestSource` | no column in `lims.Request`; kept so nothing is lost | Known |
+| `r_assign_team` | `AssignedTo` (and `legacy.RequestSource`) | trimmed, first 10 characters; printed as "Contact" on the tracking form (`db/150_request_assigned_to.sql`, which also fills it in on a copy loaded before) | Known |
+| `r_web_id`, `r_est_turn`, `r_dev`, `r_project`, `r_part`, `r_app_budget`, `r_odrs_budget`, `r_deliverable`, `r_division`, `r_update_*` | `legacy.RequestSource` | no column in `lims.Request`; kept so nothing is lost | Known |
 
 ### `phl_phl_no` → `lims.Subject` (+ `legacy.SubjectSource`)
 

@@ -9,7 +9,7 @@ public class AnimalListsTests
     private static readonly DateOnly Today = new(2026, 11, 10);
     private static string Sample(string name) => Path.Combine(AppContext.BaseDirectory, "TestData", "animal-lists", name);
 
-    private static IReadOnlyList<IReadOnlyList<string>> Grid(params string[][] rows) => rows;
+    private static string[][] Grid(params string[][] rows) => rows;
 
     [Fact]
     public void The_header_is_found_below_a_title_and_unknown_columns_are_noted()

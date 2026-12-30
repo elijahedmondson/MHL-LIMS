@@ -27,6 +27,19 @@ else if (detail is not null)
         <p>@detail.Description</p>
     }
 
+    @if (Created && !detail.IsLegacy)
+    {
+        <div class="created">
+            <strong>Request @detail.RequestNumber is made</strong>, with @detail.Subjects.Count MHL @(detail.Subjects.Count == 1 ? "number" : "numbers") at accessioning.
+            Its tracking form and labels went to the printer; print them again here if one did not come out.
+        </div>
+    }
+    <p class="print-links">
+        <a class="button-link" href="@($"requests/{detail.RequestId}/tracking-form")">Tracking form</a>
+        <a class="button-link" href="@($"requests/{detail.RequestId}/labels")">Labels</a>
+    </p>
+    <AssignedToEditor RequestId="detail.RequestId" Current="@detail.AssignedTo" />
+
     @if (detail.FollowOf is not null || detail.FollowOns.Count > 0)
     {
         <p class="family">
@@ -154,6 +167,8 @@ else if (detail is not null)
 
 @code {
     [Parameter] public int Id { get; set; }
+    /// <summary>Set after Create, once the tracking form and labels have printed (?created=true).</summary>
+    [SupplyParameterFromQuery(Name = "created")] public bool Created { get; set; }
     private RequestDetail? detail;
     private bool loaded;
 

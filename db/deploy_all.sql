@@ -30,4 +30,5 @@ GO
 :r $(DbPath)\130_seed_ihc_catalog.sql
 -- Later changes (idempotent; also listed in upgrade.sql for existing databases)
 :r $(DbPath)\140_subject_details.sql
+:r $(DbPath)\150_request_assigned_to.sql
 PRINT N'MHL LIMS database deployed.';

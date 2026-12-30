@@ -1,0 +1,177 @@
+@page "/requests/{Id:int}/labels"
+@rendermode InteractiveServer
+@using MhlLims.Domain.Printing
+@inject RequestPrintService Print
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+
+<PageTitle>Labels @(set?.RequestNumber) · MHL LIMS</PageTitle>
+
+@if (loaded && set is null)
+{
+    <h1>Request not found</h1>
+    <p><a href="/">Back to lookup</a></p>
+}
+else if (set is not null)
+{
+    var jars = set.Chosen(skip);
+    <div class="noprint">
+        <p class="crumbs"><a href="@($"requests/{Id}")">@set.RequestNumber</a></p>
+        <h1>Labels for @set.RequestNumber</h1>
+        @if (AutoPrint)
+        {
+            <div class="created">
+                The print dialog opens for the labels: choose the DYMO LabelWriter. When it closes, the request page comes back.
+            </div>
+        }
+        <p class="muted">
+            One jar label for each MHL number, laid out like the labels PHL.exe printed, for @RequestLabels.Stock on the
+            DYMO LabelWriter 450 Turbo, with a barcode of the MHL number for scanning. In the print dialog choose the DYMO;
+            if the labels come out small or cut off, open More settings and set Margins to None and Scale to Default (100).
+            @if (set.LeftOff > 0)
+            {
+                <text> @set.LeftOff cancelled MHL @(set.LeftOff == 1 ? "number is" : "numbers are") left off.</text>
+            }
+        </p>
+        <div class="toolbar">
+            <label class="inline"><input type="checkbox" @bind="requestLabel" /> Request label</label>
+            <label class="inline">Copies of each jar label
+                <select @bind="copies">
+                    @for (var n = 1; n <= 4; n++)
+                    {
+                        var value = n;
+                        <option value="@value">@value</option>
+                    }
+                </select>
+            </label>
+            <span class="muted">Print on:</span>
+            <label class="inline"><input type="radio" name="printOn" checked="@roll" @onchange="@(() => roll = true)" /> the DYMO (one label per page)</label>
+            <label class="inline"><input type="radio" name="printOn" checked="@(!roll)" @onchange="@(() => roll = false)" /> letter paper (to check them)</label>
+        </div>
+        <div class="toolbar">
+            <button type="button" onclick="window.print()" disabled="@(LabelCount == 0)">Print @LabelCount @(LabelCount == 1 ? "label" : "labels")</button>
+            <a href="@($"requests/{Id}/tracking-form")">Tracking form</a>
+        </div>
+        @if (set.AnimalLabels.Count > 0)
+        {
+            <details open="@(set.AnimalLabels.Count <= 24)">
+                <summary>MHL numbers (@jars.Count of @set.AnimalLabels.Count chosen)</summary>
+                <p>
+                    <button class="secondary small" type="button" @onclick="ChooseAll">All</button>
+                    <button class="secondary small" type="button" @onclick="ChooseNone">None</button>
+                </p>
+                <ul class="choices label-choices">
+                    @foreach (var l in set.AnimalLabels)
+                    {
+                        var id = l.SubjectId ?? 0;
+                        <li>
+                            <label class="inline">
+                                <input type="checkbox" checked="@(!skip.Contains(id))" @onchange="@(e => Toggle(id, e))" />
+                                <span>@l.PhlNumber</span> <span class="muted">@ChoiceText(l)</span>
+                            </label>
+                        </li>
+                    }
+                </ul>
+            </details>
+        }
+    </div>
+    <div class="labels @(roll ? "roll" : "sheet")">
+        @if (requestLabel)
+        {
+            @LabelBox(set.RequestLabel)
+        }
+        @foreach (var l in jars)
+        {
+            for (var c = 0; c < copies; c++)
+            {
+                @LabelBox(l)
+            }
+        }
+    </div>
+    @if (roll)
+    {
+        @* The whole printout is labels, so every page is one 30252 label (as well as the named page in app.css). *@
+        <style>@@page { size: 3.5in 1.125in; margin: 0; }</style>
+    }
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    /// <summary>Set after Create, from the tracking form (?autoprint=true): print at once, then show the request (open question 116).</summary>
+    [SupplyParameterFromQuery(Name = "autoprint")] public bool AutoPrint { get; set; }
+    private RequestLabelSet? set;
+    private bool loaded;
+    private bool autoPrinted;
+    private bool requestLabel;       // off: one label per MHL number (open question 116); tick it for a label with the request's own barcode
+    private int copies = 1;          // one jar label per MHL number (open question 116)
+    private bool roll = true;        // the DYMO: one label per page
+    private HashSet<int> skip = new();
+
+    protected override async Task OnParametersSetAsync()
+    {
+        set = await Print.LabelsAsync(Id);
+        loaded = true;
+    }
+
+    // Runs only once the page is interactive (never while it is prerendered), after the labels have loaded.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!AutoPrint || autoPrinted || set is null) return;
+        autoPrinted = true;
+        var request = Nav.ToAbsoluteUri($"requests/{Id}?created=true").ToString();
+        try
+        {
+            await JS.InvokeVoidAsync("mhlLims.printThen", request);
+        }
+        catch (JSException)
+        {
+            // print.js did not load (an old cached page): the Print button still works.
+        }
+    }
+
+    private int LabelCount => set is null ? 0 : (requestLabel ? 1 : 0) + set.Chosen(skip).Count * copies;
+
+    private void Toggle(int subjectId, ChangeEventArgs e)
+    {
+        if (e.Value is bool on && on) skip.Remove(subjectId); else skip.Add(subjectId);
+    }
+
+    private void ChooseAll() => skip.Clear();
+
+    private void ChooseNone()
+    {
+        if (set is null) return;
+        skip = set.AnimalLabels.Where(l => l.SubjectId is not null).Select(l => l.SubjectId!.Value).ToHashSet();
+    }
+
+    private static string ChoiceText(JarLabel l) =>
+        (l.Restricted ? "ID# " : "An# ") + l.AnimalNumber + (l.Group is null ? string.Empty : " · Gr# " + l.Group);
+
+    // The layout of PHL.exe's jar label (app.css .label.jar), with the barcode where it had a row of small symbols.
+    private RenderFragment LabelBox(JarLabel l) =>
+        @<div class="label jar">
+            <div class="j-req"><span class="k">Req.ID</span> <span class="big">@l.RequestNumber</span></div>
+            <div class="j-phl">
+                @if (l.IsRequestLabel)
+                {
+                    <span class="k">@RequestLabels.CountText(l.Count)</span>
+                }
+                else
+                {
+                    <span class="k">MHL#</span> <span class="big">@l.PhlNumber</span>
+                }
+            </div>
+            <div class="j-study">Study# @l.Study</div>
+            <div class="j-an">
+                @if (!l.IsRequestLabel)
+                {
+                    <span>@(l.Restricted ? "ID#" : "An#") @l.AnimalNumber</span>
+                    <span>Gr# @l.Group</span>
+                }
+            </div>
+            <div class="j-inv">Inves.: @l.Investigator</div>
+            <div class="j-fix">Fix: @l.Fixative</div>
+            <div class="j-disp">Tissue Disp: @l.TissueDisposition</div>
+            <div class="j-bar">@((MarkupString)Code128.Svg(l.Barcode, 30))</div>
+        </div>;
+}

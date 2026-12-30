@@ -1,0 +1,179 @@
+@page "/requests/{Id:int}/tracking-form"
+@rendermode InteractiveServer
+@using MhlLims.Domain.Printing
+@inject RequestPrintService Print
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+
+<PageTitle>Tracking form @(form?.Sheet.Header.RequestNumber) · MHL LIMS</PageTitle>
+
+@if (loaded && form is null)
+{
+    <h1>Request not found</h1>
+    <p><a href="/">Back to lookup</a></p>
+}
+else if (form is not null)
+{
+    var sheet = form.Sheet;
+    var h = sheet.Header;
+    if (AutoPrint)
+    {
+        <div class="created noprint">
+            <strong>Request @h.RequestNumber is made.</strong> The print dialog opens for its tracking form (letter paper, landscape);
+            when it closes, the labels come next.
+        </div>
+    }
+    <div class="toolbar noprint">
+        <a href="@($"requests/{Id}")">Back to @h.RequestNumber</a>
+        <label class="inline"><input type="checkbox" @bind="showDone" /> Fill in work already recorded in the LIMS</label>
+        <button type="button" onclick="window.print()" disabled="@(sheet.Pages.Count == 0)">Print tracking form</button>
+        <a href="@($"requests/{Id}/labels")">Labels</a>
+    </div>
+    <p class="muted noprint">
+        @sheet.Count MHL @(sheet.Count == 1 ? "number" : "numbers") on @sheet.Pages.Count @(sheet.Pages.Count == 1 ? "page" : "pages"), nine to a page and a new page for each priority.
+        Print it landscape on letter paper (Edge and Chrome pick landscape by themselves). Shaded columns are work areas this request does not include.
+        @if (form.LeftOff > 0)
+        {
+            <text> @form.LeftOff cancelled MHL @(form.LeftOff == 1 ? "number is" : "numbers are") left off.</text>
+        }
+    </p>
+    @if (sheet.Pages.Count == 0)
+    {
+        <p>This request has no MHL numbers to print.</p>
+    }
+    <div class="ts-sheets">
+        @foreach (var p in sheet.Pages)
+        {
+            <section class="ts-page">
+                <div class="ts-head">
+                    <div class="ts-left">
+                        <div class="ts-lab">@h.LabName</div>
+                        <div class="ts-req">Request Id: <b>@h.RequestNumber</b></div>
+                        <div class="ts-bar">@Bar(h.RequestNumber, 34)</div>
+                        <div class="ts-bartext">@h.RequestNumber</div>
+                    </div>
+                    <div class="ts-mid">
+                        <div class="ts-title">MHL Request Tracking Form</div>
+                        <div>@F("Investigator", TrackingSheets.Cut(h.Investigator, 50))@F("Tissue Disp", h.TissueDisposition)</div>
+                        <div>@F("Request Type", h.RequestTypeCode)@F("Fixative", h.Fixative)@F("Species", h.Species)</div>
+                        <div>@F("Contact", h.Contact)@F("Pathologist", TrackingSheets.Cut(h.Pathologist, 60), "strong")</div>
+                        <div>
+                            @F("ZAP#", h.ZapNumber)
+                            @if (!string.IsNullOrWhiteSpace(h.StudyTitle)) { @F("Study", TrackingSheets.Cut(h.StudyTitle, 70)) }
+                            @if (!string.IsNullOrWhiteSpace(h.AcucProtocol)) { @F("ACUC", h.AcucProtocol) }
+                            @if (!string.IsNullOrWhiteSpace(h.IhcRequestNumber)) { @F("IHC Request Id", h.IhcRequestNumber) }
+                        </div>
+                    </div>
+                    <div class="ts-right">
+                        <div>Received Date: <b>@TrackingSheets.ShortDate(h.Received)</b></div>
+                        <div class="ts-due">Due Date: @TrackingSheets.ShortDate(h.Due)</div>
+                        <div>Charge Type: @h.ChargeType</div>
+                        @if (h.TurnaroundDays is int days)
+                        {
+                            <div class="ts-small">Est. turnaround: @days @(days == 1 ? "day" : "days")</div>
+                        }
+                    </div>
+                </div>
+                <div class="ts-desc"><b>Description:</b> @TrackingSheets.Cut(h.Description, 420)</div>
+                <div class="ts-money">
+                    @F("NAS#", h.NasNumber)@F("Approved Budget Amt", h.ApprovedBudget is decimal b ? Money(b) : null)@F("Estimated Cost", Money(h.EstimatedCost))
+                    <span class="ts-prio">Priority: @p.PriorityName</span><span class="ts-pg">Page @p.Number of @p.Of</span>
+                </div>
+                <table class="ts-table">
+                    <thead>
+                        <tr>
+                            <th class="ts-phl">MHL No</th>
+                            @foreach (var c in sheet.Columns)
+                            {
+                                <th class="ts-area @Off(c)">@HeadLabel(c.Label)</th>
+                                <th class="ts-date @Off(c)">Date</th>
+                            }
+                            <th class="ts-lbl"></th>
+                        </tr>
+                    </thead>
+                    @foreach (var row in p.Rows)
+                    {
+                        <tbody class="ts-row">
+                            @for (var i = 0; i < Kinds.Length; i++)
+                            {
+                                var sub = i;
+                                <tr class="ts-sub">
+                                    @if (sub == 0)
+                                    {
+                                        <td class="ts-phl" rowspan="3">
+                                            <div class="ts-phlbox">
+                                                <b>@row.Animal.PhlNumber</b>
+                                                <span class="ts-phlbar">@Bar(row.Animal.PhlNumber, 20)</span>
+                                                <span>@row.Caption</span>
+                                            </div>
+                                        </td>
+                                    }
+                                    @foreach (var c in sheet.Columns)
+                                    {
+                                        WorkDone? done = showDone && row.Done.TryGetValue(c.AreaCode, out var w) ? w : null;
+                                        <td class="ts-area @Off(c)">@(done is not null && sub == 0 ? done.By : "")</td>
+                                        <td class="ts-date @Off(c)">@(done is not null ? TrackingSheets.DateParts(done.Date)[sub] : "")</td>
+                                    }
+                                    <td class="ts-lbl">@Kinds[sub]</td>
+                                </tr>
+                            }
+                        </tbody>
+                    }
+                </table>
+                <div class="ts-foot">Printed @TrackingSheets.ShortDate(h.PrintedOn) · MHL LIMS</div>
+            </section>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+    /// <summary>Set by New request after Create (?autoprint=true): print at once, then go on to the labels (open question 116).</summary>
+    [SupplyParameterFromQuery(Name = "autoprint")] public bool AutoPrint { get; set; }
+    private TrackingForm? form;
+    private bool loaded;
+    private bool showDone;
+    private bool autoPrinted;
+    private static readonly string[] Kinds = ["inits", "proc", "units"];
+    private static readonly System.Globalization.CultureInfo Us = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+
+    protected override async Task OnParametersSetAsync()
+    {
+        form = await Print.TrackingFormAsync(Id);
+        loaded = true;
+    }
+
+    // Runs only once the page is interactive (never while it is prerendered), after the form has loaded.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!AutoPrint || autoPrinted || form is null) return;
+        autoPrinted = true;
+        var labels = Nav.ToAbsoluteUri($"requests/{Id}/labels?autoprint=true").ToString();
+        if (form.Sheet.Pages.Count == 0)
+        {
+            Nav.NavigateTo(labels, forceLoad: true, replace: true);
+            return;
+        }
+        try
+        {
+            await JS.InvokeVoidAsync("mhlLims.printThen", labels);
+        }
+        catch (JSException)
+        {
+            // print.js did not load (an old cached page): the Print button still works.
+        }
+    }
+
+    private static string Off(SheetColumn c) => c.InRequest ? string.Empty : "ts-off";
+
+    private static string Money(decimal amount) => amount.ToString("C", Us);
+
+    private static MarkupString Bar(string value, int height) => (MarkupString)Code128.Svg(value, height);
+
+    // "Hema/Blood Chem" breaks after the slash so the column stays narrow.
+    private static MarkupString HeadLabel(string label) =>
+        (MarkupString)System.Net.WebUtility.HtmlEncode(label).Replace("/", "/<br>", StringComparison.Ordinal);
+
+    private RenderFragment F(string label, string? value, string cls = "") =>
+        @<span class="ts-f @cls"><b>@label:</b> @value</span>;
+}

@@ -102,9 +102,10 @@ BEGIN TRY
 
     INSERT INTO lims.Request (RequestNumber, LabCode, RequestTypeCode, InvestigatorId, ProjectId, NasRequestId, Status, ChargeType,
                               DefaultPriorityCode, ReceivedDate, DueDate, CompletedDate, Description, SpeciesCode, FixativeCode,
-                              AssignedPathologistUserId, TissueDisposition, IsLegacy)
+                              AssignedPathologistUserId, TissueDisposition, AssignedTo, IsLegacy)
     SELECT RequestNumber, LabCode, RequestTypeCode, InvestigatorId, ProjectId, NasRequestId, Status, ChargeTypeCode,
-           N'R', ReceivedDate, DueDate, CompletedDate, [Description], SpeciesCode, FixativeCode, PathologistUserId, LEFT(TissueDisp, 200), 1
+           N'R', ReceivedDate, DueDate, CompletedDate, [Description], SpeciesCode, FixativeCode, PathologistUserId, LEFT(TissueDisp, 200),
+           LEFT(AssignTeam, 10), 1   -- r_assign_team: "Contact" on the tracking form (db/150_request_assigned_to.sql)
     FROM #Req
     ORDER BY LabCode, ReqId;
     SET @cReq = @@ROWCOUNT;

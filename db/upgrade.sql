@@ -12,4 +12,5 @@ SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
 GO
 :r $(DbPath)\140_subject_details.sql
+:r $(DbPath)\150_request_assigned_to.sql
 PRINT N'MHL LIMS schema upgrades applied.';
