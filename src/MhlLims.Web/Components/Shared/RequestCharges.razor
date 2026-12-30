@@ -296,7 +296,7 @@ else
     private static bool InFilter(RequestChargeRow c, string key) =>
         key == "all" || (key == "open" ? c.Status is "Pending" or "Approved" : c.Status == key);
 
-    private List<ChargeRow> Shown => data?.Lines.Where(c => InFilter(c, filter)).ToList() ?? [];
+    private List<RequestChargeRow> Shown => data?.Lines.Where(c => InFilter(c, filter)).ToList() ?? [];
 
     private int PendingCount => data?.Lines.Count(c => c.Status == "Pending") ?? 0;
 
