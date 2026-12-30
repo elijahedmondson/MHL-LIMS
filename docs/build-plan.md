@@ -16,9 +16,9 @@ Updated 30 December 2026.
 | Reference data | The code lists page (`/admin/reference-data`) for the lab manager, and the audit log (`audit.EventLog`) for reference data, price list and user changes (`MhlLims.Domain.Core.ReferenceRules`). |
 | NAS | NAS requests read from NAS's feed (check, then apply; on a schedule on the server), with each one's budget (`/nas`; `MhlLims.Domain.Core.NasFeed`, `NasBudget`). |
 
-## Now: New request
+## Done: New request
 
-**New request** (`/requests/new`), in parts. Part 1, done:
+**New request** (`/requests/new`), in three parts. Part 1:
 
 - One page in five sections: the NAS request that pays (or "no charge"); the investigator (suggested from the NAS request's supervisor or requester, or added); the request (type, received date, priority, species, fixative, what happens to the tissue, an existing study's ZAP#, and a request number typed by hand only for one carried over from PHL.exe); how many MHL numbers, with an optional animal list pasted from the investigator's spreadsheet (ID and sex); and the starting estimate from the request type's plan (`RequestTypePlans`, the pilot's), with units that can be changed or lines left out.
 - "Check the request" shows the next request number, the due date (STAT halves the turnaround, no surcharge), the priced estimate and what would be left on the NAS request, with any problems and warnings. Create runs every check again.
@@ -26,27 +26,37 @@ Updated 30 December 2026.
 - Human material (human donors, PDX, organoids) can only be entered by someone with the human tissue role. Rules: `MhlLims.Domain.Core.NewRequestRules`, with tests.
 - **Before running alongside PHL.exe:** both systems would hand out numbers from the same contract-year ranges. Agree how to keep them apart first (open question 107).
 
-Part 2, done:
+Part 2:
 
 - **The investigator's spreadsheet** (.xlsx or CSV), read with the pilot's rules (`MhlLims.Domain.Core.AnimalLists`, `Spreadsheets`, no outside libraries): the header row found by its usual names in the first 25 rows of any sheet, the list ending at an empty or totals line, dates typed in several ways or stored as Excel day numbers, merged group cells filled in, no dates of birth for human samples, and every problem and warning shown before the list is used. Each MHL number keeps the animal's ID, sex, group, strain, genotype, date of birth, age, cage, notes, the necropsy date asked for and the tissues wanted (new columns, `db/140_subject_details.sql`).
 - **Studies and groups:** an existing study (ZAP#) or a new one made with the request (the next ZAP number, or one typed); the list's groups become the study's groups (the study's spelling wins), each with its treatment; an animal's own different treatment goes into its notes.
 - **Follow-on requests:** "Make a follow-on request" on a request page opens New request for more work on its animals: the next letter (270123A, B ...), the animals chosen from the family, the first request's species, fixative and study; each MHL number gets a line on the follow-on pointing at its first line, which keeps the necropsy and pathology.
 - **Schema changes from now on** are idempotent numbered scripts listed in both `db/deploy_all.sql` and `db/upgrade.sql`; `Initialize-StageDatabase.ps1` applies new ones to an existing database.
 
-Part 3, done:
+Part 3:
 
 - **The MHL Request Tracking Form** (`/requests/{id}/tracking-form`), laid out like PHL.exe's (d_cmp001) and the pilot's: the request at the top of every page (lab, request number and its barcode, investigator, tissue disposition, type, fixative, species, contact, pathologist, ZAP#, study, ACUC, IHC request, received and due dates, charge type, turnaround, description, NAS#, approved budget, estimated cost), then nine MHL numbers to a landscape letter page with a new page for each priority (STAT first), each with its own Code 128 barcode and inits / proc / units rows under every work area; areas the request does not include are shaded (open questions 43 and 44). "Fill in work already recorded in the LIMS" writes in who moved each MHL number on from each area, and when, for a form reprinted part way. It works for migrated requests too. Rules: `MhlLims.Domain.Printing.TrackingSheets`, `Code128` (SVG, no barcode fonts), with tests.
 - **Labels** (`/requests/{id}/labels`): one jar label for each MHL number (open question 116), laid out like the jar label PHL.exe printed (Req.ID, Study#, Inves., Fix, Tissue Disp; the MHL number, An#, Gr#), with a Code 128 barcode of the MHL number where the old label had a row of small symbols. For the lab's DYMO LabelWriter 450 Turbo on 30252 address labels (3-1/2 × 1-1/8 in), printed through its Windows driver from the browser, one label per page; letter paper to check them. The DYMO does not read ZPL (question 115), so there is no ZPL file. Some MHL numbers only, more copies, or a label for the request itself, for a reprint.
 - **Assigned to:** the team member a request is assigned to (initials of an active LIMS user), chosen on New request or changed on the request page, printed as Contact. Migrated requests keep PHL.exe's `r_assign_team` (`db/150_request_assigned_to.sql`, which also fills it in on the existing migration copy; the migration load now copies it).
 - **Printed automatically after Create** (question 116): the tracking form opens with the print dialog already open, then the labels with it open again, then the request page (`wwwroot/print.js`). A browser cannot print without its dialog; printing labels with no dialog through DYMO Connect is question 117.
 
-New request is complete. Sign-in stays Windows authentication until NIH Login is set up (ADR 0006); only `Program.cs` and the sign-in step change then.
+Sign-in stays Windows authentication until NIH Login is set up (ADR 0006); only `Program.cs` and the sign-in step change then.
+
+## Now: Tracking
+
+**Tracking**, in parts. Part 1, done:
+
+- **The Tracking page** (`/tracking`), a scan station: choose the work area and who did the work (the person signed in, by default; open question 113), then scan. A jar label, the tracking form, a block or slide barcode (27000123-B3-S02) or the lab's slide label (its GUID and request) moves that MHL number there at once; typed numbers work too. A request number lists its MHL numbers to move several at once. Each scan shows where it came from and went, or why it did not move, with "Move back" for a scan made by mistake. Scans are handled one at a time in the order scanned, each with the area and person chosen when it was scanned.
+- **On the request page:** select MHL numbers, choose the area and who did the work, Move; and Complete request (PHL.exe's rule: every MHL number not cancelled has reached a final area; no MHL number can move while it is checked).
+- **The rules** (`MhlLims.Domain.Tracking.TrackingRules`, with tests): which line of an animal a scan means when it is on a follow-on too (based on the pilot's: the request named on a slide label, else the open line whose next step is that area); no moves on cancelled or completed requests (more work on a completed request is a follow-on) or for cancelled MHL numbers; a move to an area the request does not include goes ahead with a warning. Each move is a tracking event (append-only) with who did the work and who recorded it, and one audit line per request; moves of one request wait for each other, so a jar scanned twice moves once. Moving needs the new permission `lims.samples.move` (lab staff, IHC staff, pathologists, the lab manager).
+
+Still to come: part 2, the work charges as samples move on (pilot version 17, open questions 109–112): trim/embed when an MHL number leaves Embed, microtomy and staining as it leaves those areas, one block per block the necropsy made or the estimate's share, and the investigator's recut (HP004002 per extra slide).
 
 ## Next: replace PHL.exe
 
 Each module: port the rules from the pilot to `MhlLims.Domain` with tests (re-record the pilot's cases where it has them), then the screens, then a check against migrated data.
 
-1. **Tracking.** Scan MHL# barcodes (the tracking form's and labels') to move animals through the work areas, with automatic work charges as samples finish each section (pilot version 17 and answer batches 2–3).
+1. **Tracking, part 2** (see above).
 2. **Charges and billing.** The NAS open-work spreadsheet import (billed amounts) goes here too. Charge review, billing QC, weekly Rpt080 batches and file. Run billing alongside PHL.exe for two cycles until the totals match.
 3. **Cutover.** Final migration load into a fresh database, PHL.exe read-only. Before this: decide how Zaphod keeps finding MHL numbers (open question 107).
 

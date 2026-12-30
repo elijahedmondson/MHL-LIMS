@@ -109,31 +109,7 @@ else if (detail is not null)
         </div>
     </section>
 
-    <h2>Animals and samples (@detail.Subjects.Count)</h2>
-    <table class="grid">
-        <thead>
-            <tr><th>MHL#</th><th>Animal</th><th>Group</th><th>Sex</th><th>Priority</th><th>Where now</th><th>Since</th><th>Necropsy</th><th>Pathology</th></tr>
-        </thead>
-        <tbody>
-            @foreach (var s in detail.Subjects)
-            {
-                <tr>
-                    <td>
-                        <a href="@($"subjects/{s.SubjectId}")">@s.PhlNumber</a>
-                        @if (s.IsFollowOnLine) { <span class="muted" title="The animal's records are on its first request"> (follow-on)</span> }
-                    </td>
-                    <td>@s.AnimalNumber</td>
-                    <td>@s.GroupCode</td>
-                    <td>@s.Sex</td>
-                    <td>@s.Priority</td>
-                    <td title="@s.CurrentArea">@(s.CurrentAreaName ?? "not yet tracked")</td>
-                    <td>@(s.ArrivedAt?.ToString("yyyy-MM-dd"))</td>
-                    <td>@(s.NecropsyDate is null ? "" : $"{s.NecropsyDate.Value:yyyy-MM-dd} {s.NecropsyStatus}")</td>
-                    <td>@(s.PathologyStatus is null ? "" : $"{s.PathologyStatus}, {s.Diagnoses} diagnos{(s.Diagnoses == 1 ? "is" : "es")}")</td>
-                </tr>
-            }
-        </tbody>
-    </table>
+    <RequestAnimals RequestId="detail.RequestId" Status="@detail.Status" AreaCodes="detail.AreaCodes" />
 
     <h2>Charges by section</h2>
     @if (detail.Charges.Count == 0)

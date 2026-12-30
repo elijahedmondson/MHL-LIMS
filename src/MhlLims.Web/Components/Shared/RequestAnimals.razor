@@ -1,0 +1,200 @@
+@rendermode InteractiveServer
+@using MhlLims.Domain.Tracking
+@inject TrackingService Tracking
+@inject LookupService Lookup
+@inject NavigationManager Nav
+
+@* The request's MHL numbers, with Move (select, choose the area and who did the work) and Complete request (tracking, part 1). *@
+<h2>Animals and samples (@rows.Count)</h2>
+@if (canMove && isOpen)
+{
+    <div class="toolbar move-bar">
+        <label class="inline">Move selected to
+            <select @bind="area">
+                @foreach (var a in areas)
+                {
+                    <option value="@a.Code">@AreaLabel(a)</option>
+                }
+            </select>
+        </label>
+        <label class="inline">done by
+            <select @bind="doneBy">
+                <option value="0">Choose…</option>
+                @foreach (var s in staff)
+                {
+                    <option value="@s.UserId">@s.Initials (@s.Name)</option>
+                }
+            </select>
+        </label>
+        <input class="note-box" @bind="note" maxlength="1000" placeholder="note (optional)" aria-label="Note on the move" />
+        <button type="button" @onclick="MoveAsync" disabled="@(selected.Count == 0 || busy)">Move @selected.Count</button>
+        <button class="secondary" type="button" @onclick="CompleteAsync" disabled="@busy" title="Every MHL number must have reached Complete">Complete request</button>
+        <a href="tracking">Scan instead</a>
+    </div>
+}
+@if (message is not null)
+{
+    <p class="ok">@message</p>
+}
+@if (problems.Count > 0)
+{
+    <ul class="problems">
+        @foreach (var p in problems)
+        {
+            <li>@p</li>
+        }
+    </ul>
+}
+@if (warnings.Count > 0)
+{
+    <ul class="warnings">
+        @foreach (var w in warnings)
+        {
+            <li>@w</li>
+        }
+    </ul>
+}
+<table class="grid">
+    <thead>
+        <tr>
+            @if (canMove && isOpen)
+            {
+                <th><input type="checkbox" checked="@AllChosen" @onchange="ChooseAll" aria-label="Select all" /></th>
+            }
+            <th>MHL#</th><th>Animal</th><th>Group</th><th>Sex</th><th>Priority</th><th>Where now</th><th>Since</th><th>Necropsy</th><th>Pathology</th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var s in rows)
+        {
+            var id = s.SubjectId;
+            var cancelled = s.Status == "Cancelled";
+            <tr class="@(cancelled ? "inactive-row" : "")">
+                @if (canMove && isOpen)
+                {
+                    <td><input type="checkbox" checked="@selected.Contains(id)" disabled="@cancelled" @onchange="@(e => Toggle(id, e))" aria-label="@($"Select {s.PhlNumber}")" /></td>
+                }
+                <td>
+                    <a href="@($"subjects/{s.SubjectId}")">@s.PhlNumber</a>
+                    @if (s.IsFollowOnLine)
+                    {
+                        <span class="muted" title="The animal's records are on its first request"> (follow-on)</span>
+                    }
+                </td>
+                <td>@s.AnimalNumber</td>
+                <td>@s.GroupCode</td>
+                <td>@s.Sex</td>
+                <td>@s.Priority</td>
+                <td title="@s.CurrentArea">@(cancelled ? "cancelled" : s.CurrentAreaName ?? "not yet tracked")</td>
+                <td>@(s.ArrivedAt?.ToString("yyyy-MM-dd"))</td>
+                <td>@(s.NecropsyDate is null ? "" : $"{s.NecropsyDate.Value:yyyy-MM-dd} {s.NecropsyStatus}")</td>
+                <td>@(s.PathologyStatus is null ? "" : $"{s.PathologyStatus}, {s.Diagnoses} diagnos{(s.Diagnoses == 1 ? "is" : "es")}")</td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+@code {
+    [Parameter, EditorRequired] public int RequestId { get; set; }
+    [Parameter] public string Status { get; set; } = string.Empty;
+    [Parameter] public IReadOnlyList<string>? AreaCodes { get; set; }
+
+    private IReadOnlyList<SubjectRow> rows = [];
+    private bool canMove;
+    private bool isOpen;
+    private bool busy;
+    private IReadOnlyList<AreaOption> areas = [];
+    private IReadOnlyList<StaffOption> staff = [];
+    private string area = string.Empty;
+    private int doneBy;
+    private string note = string.Empty;
+    private HashSet<int> selected = new();
+    private string? message;
+    private IReadOnlyList<string> problems = [];
+    private List<string> warnings = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        // The rows are read here rather than passed in: a large request's rows would not fit in the message that
+        // starts an interactive component.
+        rows = await Lookup.GetSubjectRowsAsync(RequestId);
+        isOpen = Status == "Open";
+        canMove = isOpen && await Tracking.CallerCanMoveAsync();
+        if (!canMove) return;
+        areas = await Tracking.AreasAsync();
+        staff = await Tracking.StaffAsync();
+        // The first of the request's own areas after accessioning, as a starting choice.
+        area = areas.FirstOrDefault(a => a.Code != TrackingRules.Entry && (AreaCodes ?? []).Contains(a.Code))?.Code
+               ?? areas.FirstOrDefault()?.Code ?? string.Empty;
+        var me = await Tracking.CurrentUserIdAsync();
+        doneBy = me is int id && staff.Any(s => s.UserId == id) ? id : 0;
+    }
+
+    private string AreaLabel(AreaOption a) =>
+        TrackingRules.InTrack(a.Code, AreaCodes ?? []) ? a.Name : a.Name + " (not on this request)";
+
+    private bool AllChosen => rows.Any(r => r.Status != "Cancelled") && rows.Where(r => r.Status != "Cancelled").All(r => selected.Contains(r.SubjectId));
+
+    private void ChooseAll(ChangeEventArgs e)
+    {
+        selected = e.Value is bool on && on ? rows.Where(r => r.Status != "Cancelled").Select(r => r.SubjectId).ToHashSet() : new HashSet<int>();
+    }
+
+    private void Toggle(int subjectId, ChangeEventArgs e)
+    {
+        if (e.Value is bool on && on) selected.Add(subjectId); else selected.Remove(subjectId);
+    }
+
+    private async Task MoveAsync()
+    {
+        if (busy || selected.Count == 0) return;
+        var ids = selected.ToList();
+        busy = true;
+        message = null;
+        problems = [];
+        warnings = [];
+        try
+        {
+            var outcome = await Tracking.MoveAsync(ids, area, doneBy, note);
+            problems = outcome.Problems.Concat(outcome.Lines.Where(l => l.Problem is not null).Select(l => l.Problem!)).ToList();
+            var already = outcome.Lines.Count(l => !l.Moved && l.Problem is null);
+            warnings = outcome.Lines.Where(l => l.Moved && l.Warning is not null).Select(l => l.Warning!).Distinct().ToList();
+            if (already > 0) warnings.Add($"{already} {(already == 1 ? "was" : "were")} already there.");
+            if (outcome.Moved > 0)
+            {
+                var to = outcome.Lines.First(l => l.Moved).ToName;
+                message = $"Moved {outcome.Moved} to {to}.";
+                selected.Clear();
+                note = string.Empty;
+                rows = await Lookup.GetSubjectRowsAsync(RequestId);
+            }
+        }
+        catch (Exception ex)
+        {
+            problems = [$"The move could not be made: {ex.Message}"];
+        }
+        finally { busy = false; }
+    }
+
+    private async Task CompleteAsync()
+    {
+        if (busy) return;
+        busy = true;
+        message = null;
+        warnings = [];
+        try
+        {
+            problems = await Tracking.CompleteRequestAsync(RequestId, DateOnly.FromDateTime(DateTime.Today));
+            if (problems.Count == 0)
+            {
+                Nav.NavigateTo(Nav.Uri, forceLoad: true);   // the whole page shows the request as complete
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            problems = [$"The request could not be completed: {ex.Message}"];
+        }
+        finally { busy = false; }
+    }
+}

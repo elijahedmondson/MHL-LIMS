@@ -1,0 +1,341 @@
+@page "/tracking"
+@rendermode InteractiveServer
+@using MhlLims.Domain.Tracking
+@inject TrackingService Tracking
+
+<PageTitle>Tracking · MHL LIMS</PageTitle>
+
+<h1>Tracking</h1>
+<p class="hint">
+    Scan the barcode on a jar label, the tracking form, a block or a slide label to move that MHL number to the work area chosen here.
+    Scan a request number to move several of its MHL numbers at once.
+</p>
+
+@if (!loaded)
+{
+    <p class="muted">Loading…</p>
+}
+else if (!allowed)
+{
+    <p class="problems">@(Tracking.IsReadOnly ? "This copy of the LIMS is read-only, so nothing can be moved here." : "Your LIMS roles do not include moving MHL numbers. Ask the lab manager or a LIMS administrator if you need it.")</p>
+}
+else
+{
+    <section class="card step scan-station">
+        <div class="form-grid">
+            <label>Move to
+                <select @bind="area" @bind:after="AreaChanged">
+                    @foreach (var a in areas)
+                    {
+                        <option value="@a.Code">@a.Name</option>
+                    }
+                </select>
+            </label>
+            <label>Done by
+                <select @bind="doneBy" @bind:after="Refocus">
+                    <option value="0">Choose…</option>
+                    @foreach (var s in staff)
+                    {
+                        <option value="@s.UserId">@s.Initials (@s.Name)</option>
+                    }
+                </select>
+            </label>
+            <label>Note on each move (optional)
+                <input @bind="note" maxlength="1000" placeholder="for example: recut for the lab" />
+            </label>
+        </div>
+        <form class="scan-row" @onsubmit="SubmitAsync" @onsubmit:preventDefault>
+            <input @ref="scanBox" class="scan-box" @bind="scanText" autocomplete="off" spellcheck="false" disabled="@(!interactive)"
+                   placeholder="@(interactive ? "Scan, or type an MHL number or request number and press Enter" : "Getting ready…")" aria-label="Scan" />
+            <button type="submit" disabled="@(!interactive)">Move</button>
+        </form>
+        <p class="muted small-print">Moved this session: <strong>@MovedCount</strong>@(queue.Count > 0 || working ? $" · working ({queue.Count} waiting)" : "")</p>
+    </section>
+
+    @if (requestScan is not null)
+    {
+        <section class="card step">
+            <h2>Request @requestScan.RequestNumber</h2>
+            <p>
+                <button class="secondary small" type="button" @onclick="ChooseAll">All</button>
+                <button class="secondary small" type="button" @onclick="ChooseNone">None</button>
+                <span class="muted">Those already at @AreaName(area) or cancelled are not ticked.</span>
+            </p>
+            <table class="grid">
+                <thead><tr><th></th><th>MHL#</th><th>Animal</th><th>Where now</th></tr></thead>
+                <tbody>
+                    @foreach (var l in requestScan.RequestLines)
+                    {
+                        var id = l.SubjectId;
+                        <tr class="@(l.Cancelled ? "inactive-row" : "")">
+                            <td><input type="checkbox" checked="@chosen.Contains(id)" disabled="@l.Cancelled" @onchange="@(e => Toggle(id, e))" aria-label="@($"Move {l.PhlNumber}")" /></td>
+                            <td>@l.PhlNumber</td>
+                            <td>@l.AnimalNumber</td>
+                            <td>@(l.Cancelled ? "cancelled" : l.CurrentAreaName ?? "not yet tracked")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            <p>
+                <button type="button" @onclick="MoveChosen" disabled="@(chosen.Count == 0)">Move @chosen.Count to @AreaName(area)</button>
+                <button class="secondary" type="button" @onclick="CloseRequest">Close</button>
+            </p>
+        </section>
+    }
+
+    @if (results.Count > 0)
+    {
+        <h2>This session</h2>
+        <table class="grid scan-results">
+            <thead><tr><th>Time</th><th>Scanned</th><th>MHL#</th><th>Request</th><th>From</th><th>To</th><th>Result</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var r in results)
+                {
+                    <tr class="@(r.Problem is not null ? "problem-row" : r.Moved ? "" : "inactive-row")">
+                        <td>@r.At.ToString("HH:mm:ss")</td>
+                        <td>@r.Scanned</td>
+                        <td>@r.PhlNumber</td>
+                        <td>@r.RequestNumber</td>
+                        <td>@r.FromName</td>
+                        <td>@r.ToName</td>
+                        <td>
+                            @if (r.Problem is not null)
+                            {
+                                <span class="error">@r.Problem</span>
+                            }
+                            else
+                            {
+                                <text>@(r.IsUndo ? "Moved back" : r.Moved ? "Moved" : "Not moved")</text>
+                            }
+                            @if (r.Messages.Count > 0)
+                            {
+                                <div class="warnings">@string.Join(" ", r.Messages)</div>
+                            }
+                        </td>
+                        <td>
+                            @if (CanUndo(r))
+                            {
+                                <button class="secondary small" type="button" @onclick="() => Undo(r)">Move back</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    private sealed class ScanRow
+    {
+        public DateTime At { get; init; }
+        public string Scanned { get; init; } = string.Empty;
+        public int? SubjectId { get; init; }
+        public string? PhlNumber { get; init; }
+        public string? RequestNumber { get; init; }
+        public string? From { get; init; }
+        public string? FromName { get; init; }
+        public string? ToName { get; init; }
+        public bool Moved { get; init; }
+        public bool IsUndo { get; init; }
+        public bool Undone { get; set; }
+        public string? Problem { get; init; }
+        public List<string> Messages { get; init; } = [];
+    }
+
+    /// <summary>The settings in force when something was scanned or clicked, so queued work keeps them.</summary>
+    private sealed record Settings(string Area, int DoneBy, string Note);
+
+    private bool loaded;
+    private bool allowed;
+    private bool interactive;
+    private bool working;
+    private IReadOnlyList<AreaOption> areas = [];
+    private IReadOnlyList<StaffOption> staff = [];
+    private string area = string.Empty;
+    private int doneBy;
+    private string note = string.Empty;
+    private string scanText = string.Empty;
+    private ElementReference scanBox;
+    private bool focusPending;
+    // Every scan and click that moves something goes through this one queue, in order, one at a time.
+    private readonly Queue<Func<Task>> queue = new();
+    private readonly List<ScanRow> results = [];
+    private ScanOutcome? requestScan;
+    private HashSet<int> chosen = new();
+
+    private int MovedCount => results.Count(r => r.Moved && !r.IsUndo && !r.Undone);
+
+    protected override async Task OnInitializedAsync()
+    {
+        allowed = await Tracking.CallerCanMoveAsync();
+        if (allowed)
+        {
+            areas = await Tracking.AreasAsync();
+            staff = await Tracking.StaffAsync();
+            area = areas.FirstOrDefault(a => a.Code != TrackingRules.Entry)?.Code ?? areas.FirstOrDefault()?.Code ?? string.Empty;
+            // The person signed in did the work unless someone else is chosen; nobody is chosen for them otherwise.
+            var me = await Tracking.CurrentUserIdAsync();
+            doneBy = me is int id && staff.Any(s => s.UserId == id) ? id : 0;
+        }
+        loaded = true;
+    }
+
+    // Runs only once the page is interactive (never while it is prerendered).
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!interactive && loaded && allowed)
+        {
+            interactive = true;   // until now Enter would have reloaded the prerendered page
+            focusPending = true;
+            StateHasChanged();
+            return;
+        }
+        if (!focusPending || !interactive) return;
+        focusPending = false;
+        try { await scanBox.FocusAsync(); }
+        catch (Exception) { /* the page is closing, or the box is not there yet */ }
+    }
+
+    private void Refocus() => focusPending = true;
+
+    private void AreaChanged()
+    {
+        if (requestScan is not null)
+            chosen = requestScan.RequestLines.Where(l => !l.Cancelled && l.CurrentArea != area).Select(l => l.SubjectId).ToHashSet();
+        focusPending = true;
+    }
+
+    private string AreaName(string code) => areas.FirstOrDefault(a => a.Code == code)?.Name ?? code;
+
+    private Settings Now() => new(area, doneBy, note);
+
+    private Task SubmitAsync()
+    {
+        var text = scanText;
+        scanText = string.Empty;
+        focusPending = true;
+        if (string.IsNullOrWhiteSpace(text)) return Task.CompletedTask;
+        var settings = Now();
+        return RunAsync(() => ScanAsync(text, settings));
+    }
+
+    private Task MoveChosen()
+    {
+        if (requestScan is null || chosen.Count == 0) return Task.CompletedTask;
+        var number = requestScan.RequestNumber ?? string.Empty;
+        var ids = chosen.ToList();
+        var settings = Now();
+        requestScan = null;
+        chosen = new HashSet<int>();
+        focusPending = true;
+        return RunAsync(async () => Record(number, await Tracking.MoveAsync(ids, settings.Area, settings.DoneBy, settings.Note), null, isUndo: false));
+    }
+
+    private Task Undo(ScanRow row)
+    {
+        if (row.SubjectId is not int id || row.From is null || row.Undone) return Task.CompletedTask;
+        var settings = Now();
+        focusPending = true;
+        return RunAsync(async () =>
+        {
+            var outcome = await Tracking.MoveAsync([id], row.From, settings.DoneBy, "Moved back: scanned by mistake");
+            if (outcome.Moved > 0) row.Undone = true;
+            Record(row.Scanned, outcome, null, isUndo: true);
+        });
+    }
+
+    private bool CanUndo(ScanRow r) =>
+        r.Moved && !r.IsUndo && !r.Undone && r.From is not null && TrackingRules.IsLineArea(r.From) && areas.Any(a => a.Code == r.From);
+
+    // Runs queued work one item at a time, in order; a failure is shown on its row and the rest still run.
+    private async Task RunAsync(Func<Task> work)
+    {
+        queue.Enqueue(work);
+        if (working) return;
+        working = true;
+        try
+        {
+            while (queue.Count > 0)
+            {
+                var next = queue.Dequeue();
+                try
+                {
+                    await next();
+                }
+                catch (Exception ex)
+                {
+                    Add(new ScanRow { At = DateTime.Now, Problem = $"That could not be done: {ex.Message}" });
+                }
+                StateHasChanged();
+            }
+        }
+        finally
+        {
+            working = false;
+            focusPending = true;
+        }
+    }
+
+    private async Task ScanAsync(string text, Settings settings)
+    {
+        var trimmed = text.Trim();
+        var shown = trimmed.Length > 40 ? trimmed[..40] + "…" : trimmed;
+        var found = await Tracking.ResolveAsync(text, settings.Area);
+        if (found.Problem is not null)
+        {
+            Add(new ScanRow { At = DateTime.Now, Scanned = shown, PhlNumber = found.PhlNumber, RequestNumber = found.RequestNumber, Problem = found.Problem, Messages = Notes(found.Note) });
+            return;
+        }
+        if (found.Kind == ScanKind.RequestNumber)
+        {
+            requestScan = found;
+            chosen = found.RequestLines.Where(l => !l.Cancelled && l.CurrentArea != area).Select(l => l.SubjectId).ToHashSet();
+            return;
+        }
+        var outcome = await Tracking.MoveAsync([found.Line!.SubjectId], settings.Area, settings.DoneBy, settings.Note);
+        Record(shown, outcome, found.Note, isUndo: false);
+    }
+
+    private void Record(string scanned, MoveOutcome outcome, string? note, bool isUndo)
+    {
+        foreach (var p in outcome.Problems) Add(new ScanRow { At = DateTime.Now, Scanned = scanned, Problem = p });
+        foreach (var l in outcome.Lines)
+        {
+            var messages = Notes(note);
+            if (l.Warning is not null) messages.Add(l.Warning);
+            Add(new ScanRow
+            {
+                At = DateTime.Now, Scanned = scanned, SubjectId = l.SubjectId, PhlNumber = l.PhlNumber, RequestNumber = l.RequestNumber,
+                From = l.From, FromName = l.FromName ?? "not tracked", ToName = l.ToName, Moved = l.Moved, IsUndo = isUndo, Problem = l.Problem, Messages = messages,
+            });
+        }
+    }
+
+    private void Add(ScanRow row)
+    {
+        results.Insert(0, row);
+        if (results.Count > 300) results.RemoveAt(results.Count - 1);
+    }
+
+    private static List<string> Notes(string? note) => string.IsNullOrWhiteSpace(note) ? [] : [note];
+
+    private void Toggle(int subjectId, ChangeEventArgs e)
+    {
+        if (e.Value is bool on && on) chosen.Add(subjectId); else chosen.Remove(subjectId);
+    }
+
+    private void ChooseAll()
+    {
+        if (requestScan is null) return;
+        chosen = requestScan.RequestLines.Where(l => !l.Cancelled).Select(l => l.SubjectId).ToHashSet();
+    }
+
+    private void ChooseNone() => chosen.Clear();
+
+    private void CloseRequest()
+    {
+        requestScan = null;
+        focusPending = true;
+    }
+}

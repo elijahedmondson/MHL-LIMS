@@ -44,6 +44,7 @@ public static class DependencyInjection
         services.AddScoped<NasService>();
         services.AddScoped<RequestIntakeService>();
         services.AddScoped<RequestPrintService>();
+        services.AddScoped<TrackingService>();
         return services;
     }
 }

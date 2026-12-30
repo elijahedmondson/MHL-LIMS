@@ -50,6 +50,9 @@ public static class Policies
     /// <summary>Make new requests (New request page) and add investigators while doing so.</summary>
     public const string CreateRequests = "lims.requests.create";
 
+    /// <summary>Move MHL numbers through the work areas (scanning or on the request page) and complete requests.</summary>
+    public const string MoveSamples = "lims.samples.move";
+
     public static IReadOnlyList<Policy> All { get; } =
     [
         new(View, "Search and view records",
@@ -60,6 +63,7 @@ public static class Policies
         new(ManageReferenceData, "Change the code lists (reference data)", [Roles.LabManager]),
         new(SyncNas, "Bring NAS requests up to date from NAS", [Roles.LabStaff, Roles.IhcStaff, Roles.Billing, Roles.LabManager]),
         new(CreateRequests, "Make new requests", [Roles.LabStaff, Roles.IhcStaff, Roles.LabManager]),
+        new(MoveSamples, "Move MHL numbers through the work areas and complete requests", [Roles.LabStaff, Roles.IhcStaff, Roles.Pathologist, Roles.LabManager]),
     ];
 
     public static Policy Get(string name) =>

@@ -35,7 +35,8 @@ public sealed record RequestDetail(
     IReadOnlyList<SectionCharges> Charges,
     decimal ChargedTotal,
     decimal EstimateTotal,
-    string? AssignedTo = null);
+    string? AssignedTo = null,
+    IReadOnlyList<string>? AreaCodes = null);
 
 /// <summary>One request line for the same animal (the first line, and any follow-on or copied lines).</summary>
 public sealed record AnimalLine(int SubjectId, int RequestId, string RequestNumber, string LabCode, string RequestStatus,
@@ -158,51 +159,7 @@ public sealed class LookupService(LimsDbContext db)
         var areaNames = await AreaNamesAsync(ct);
         var typeName = await db.RequestTypes.AsNoTracking().Where(t => t.Code == r.RequestTypeCode).Select(t => t.Name).FirstOrDefaultAsync(ct);
 
-        // Groups: migration copies the first line's study and group onto follow-on lines, so each line's own GroupId is right.
-        var groupIds = r.Subjects.Where(s => s.GroupId is not null).Select(s => s.GroupId!.Value).Distinct().ToList();
-        var groupCodes = groupIds.Count == 0
-            ? new Dictionary<int, string>()
-            : await db.StudyGroups.AsNoTracking().Where(g => groupIds.Contains(g.Id)).ToDictionaryAsync(g => g.Id, g => g.GroupCode, ct);
-
-        // Latest tracking event per line = where it is now.
-        var current = await CurrentAreasAsync(r.Subjects.Select(s => s.Id).ToList(), ct);
-
-        // Animal records live on the animal's first line, and so do its details (animal number, sex): migration writes
-        // them there only. Follow-on lines show the first line's values where their own are blank.
-        var animalIds = r.Subjects.Select(AnimalLineId).Distinct().ToList();
-        var originIds = r.Subjects.Where(s => s.OriginSubjectId is not null).Select(s => s.OriginSubjectId!.Value).Distinct().ToList();
-        var origins = originIds.Count == 0
-            ? new Dictionary<int, (string? AnimalNumber, string? Sex)>()
-            : (await db.Subjects.AsNoTracking().Where(x => originIds.Contains(x.Id))
-                    .Select(x => new { x.Id, x.AnimalNumber, x.Sex }).ToListAsync(ct))
-                .ToDictionary(x => x.Id, x => (x.AnimalNumber, x.Sex));
-        var necropsies = await db.Necropsies.AsNoTracking()
-            .Where(n => animalIds.Contains(n.SubjectId))
-            .Select(n => new { n.SubjectId, n.NecropsyDate, n.Status })
-            .ToListAsync(ct);
-        var necropsyBy = necropsies.GroupBy(n => n.SubjectId).ToDictionary(g => g.Key, g => g.First());
-        var cases = await db.PathologyCases.AsNoTracking()
-            .Where(c => animalIds.Contains(c.SubjectId))
-            .Select(c => new { c.SubjectId, c.Status, Diagnoses = c.Tissues.SelectMany(t => t.Diagnoses).Count() })
-            .ToListAsync(ct);
-        var caseBy = cases.GroupBy(c => c.SubjectId).ToDictionary(g => g.Key, g => g.First());
-
-        var subjects = r.Subjects
-            .OrderBy(s => s.PhlNumber, StringComparer.Ordinal)
-            .Select(s =>
-            {
-                current.TryGetValue(s.Id, out var loc);
-                var animalId = AnimalLineId(s);
-                necropsyBy.TryGetValue(animalId, out var nec);
-                caseBy.TryGetValue(animalId, out var pc);
-                string? group = s.GroupId is int gid && groupCodes.TryGetValue(gid, out var code) ? code : null;
-                var origin = s.OriginSubjectId is int oid && origins.TryGetValue(oid, out var o) ? o : default;
-                return new SubjectRow(s.Id, s.PhlNumber, s.AnimalNumber ?? origin.AnimalNumber, group, s.Sex ?? origin.Sex,
-                    s.PriorityCode, s.Status.ToString(),
-                    loc?.ToAreaCode, loc is null ? null : AreaName(areaNames, loc.ToAreaCode), loc?.PerformedAt,
-                    s.OriginSubjectId is not null, nec?.NecropsyDate, nec?.Status.ToString(), pc?.Status.ToString(), pc?.Diagnoses ?? 0);
-            })
-            .ToList();
+        var subjects = await SubjectRowsAsync(r.Subjects, areaNames, ct);
 
         var charges = await db.ChargeLines.AsNoTracking()
             .Where(c => c.RequestId == requestId && c.Status != ChargeLineStatus.Void)
@@ -259,7 +216,66 @@ public sealed class LookupService(LimsDbContext db)
             nasCharged, nasRequests,
             r.Project?.CostpointProjectId, r.Study?.ZapNumber, r.Study?.Title,
             areas, followOf, followOns,
-            subjects, bySection, bySection.Sum(s => s.Amount), estimateTotal, r.AssignedTo);
+            subjects, bySection, bySection.Sum(s => s.Amount), estimateTotal, r.AssignedTo,
+            r.Areas.Select(a => a.AreaCode.ToUpperInvariant()).Distinct().ToList());
+    }
+
+    /// <summary>A request's MHL number lines as the request page lists them (for the part of the page that moves them).</summary>
+    public async Task<IReadOnlyList<SubjectRow>> GetSubjectRowsAsync(int requestId, CancellationToken ct = default)
+    {
+        var lines = await db.Subjects.AsNoTracking().Where(s => s.RequestId == requestId).ToListAsync(ct);
+        return await SubjectRowsAsync(lines, await AreaNamesAsync(ct), ct);
+    }
+
+    private async Task<List<SubjectRow>> SubjectRowsAsync(IReadOnlyCollection<Subject> lines, Dictionary<string, WorkArea> areaNames, CancellationToken ct)
+    {
+        // Groups: migration copies the first line's study and group onto follow-on lines, so each line's own GroupId is right.
+        var groupIds = lines.Where(s => s.GroupId is not null).Select(s => s.GroupId!.Value).Distinct().ToList();
+        var groupCodes = groupIds.Count == 0
+            ? new Dictionary<int, string>()
+            : await db.StudyGroups.AsNoTracking().Where(g => groupIds.Contains(g.Id)).ToDictionaryAsync(g => g.Id, g => g.GroupCode, ct);
+
+        // Latest tracking event per line = where it is now.
+        var current = await CurrentAreasAsync(lines.Select(s => s.Id).ToList(), ct);
+
+        // Animal records live on the animal's first line, and so do its details (animal number, sex): migration writes
+        // them there only. Follow-on lines show the first line's values where their own are blank.
+        var animalIds = lines.Select(AnimalLineId).Distinct().ToList();
+        var originIds = lines.Where(s => s.OriginSubjectId is not null).Select(s => s.OriginSubjectId!.Value).Distinct().ToList();
+        var origins = originIds.Count == 0
+            ? new Dictionary<int, (string? AnimalNumber, string? Sex)>()
+            : (await db.Subjects.AsNoTracking().Where(x => originIds.Contains(x.Id))
+                    .Select(x => new { x.Id, x.AnimalNumber, x.Sex }).ToListAsync(ct))
+                .ToDictionary(x => x.Id, x => (x.AnimalNumber, x.Sex));
+        var necropsies = await db.Necropsies.AsNoTracking()
+            .Where(n => animalIds.Contains(n.SubjectId))
+            .Select(n => new { n.SubjectId, n.NecropsyDate, n.Status })
+            .ToListAsync(ct);
+        var necropsyBy = necropsies.GroupBy(n => n.SubjectId).ToDictionary(g => g.Key, g => g.First());
+        var cases = await db.PathologyCases.AsNoTracking()
+            .Where(c => animalIds.Contains(c.SubjectId))
+            .Select(c => new { c.SubjectId, c.Status, Diagnoses = c.Tissues.SelectMany(t => t.Diagnoses).Count() })
+            .ToListAsync(ct);
+        var caseBy = cases.GroupBy(c => c.SubjectId).ToDictionary(g => g.Key, g => g.First());
+
+        var subjects = lines
+            .OrderBy(s => s.PhlNumber, StringComparer.Ordinal)
+            .Select(s =>
+            {
+                current.TryGetValue(s.Id, out var loc);
+                var animalId = AnimalLineId(s);
+                necropsyBy.TryGetValue(animalId, out var nec);
+                caseBy.TryGetValue(animalId, out var pc);
+                string? group = s.GroupId is int gid && groupCodes.TryGetValue(gid, out var code) ? code : null;
+                var origin = s.OriginSubjectId is int oid && origins.TryGetValue(oid, out var o) ? o : default;
+                return new SubjectRow(s.Id, s.PhlNumber, s.AnimalNumber ?? origin.AnimalNumber, group, s.Sex ?? origin.Sex,
+                    s.PriorityCode, s.Status.ToString(),
+                    loc?.ToAreaCode, loc is null ? null : AreaName(areaNames, loc.ToAreaCode), loc?.PerformedAt,
+                    s.OriginSubjectId is not null, nec?.NecropsyDate, nec?.Status.ToString(), pc?.Status.ToString(), pc?.Diagnoses ?? 0);
+            })
+            .ToList();
+
+        return subjects;
     }
 
     public async Task<SubjectDetail?> GetSubjectDetailAsync(int subjectId, CancellationToken ct = default)
