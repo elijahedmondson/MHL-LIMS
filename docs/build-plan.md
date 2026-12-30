@@ -68,7 +68,15 @@ Part 2: **work charges as samples move on** (pilot version 17; open questions 10
 - **The Billing page** (`/billing`): the requests with charges pending QC or approved and waiting for a billing batch, with the last review.
 - Permissions: `lims.charges.enter` (lab staff, IHC staff, pathologists, the lab manager, billing) and `lims.charges.review` (billing). Every change goes in the audit log. Rules: `MhlLims.Domain.Billing.ChargeEntryRules`, with tests.
 
-Still to come: part 2, **billing batches** (the period's approved charges of MHL requests, the warnings the pilot gives (two requests with the same Rpt080 trans ID, project numbers not in the Costpoint form), release, and the Rpt080 file kept as sent; open questions 9 and 10 still need a real Rpt080 file to check the format against); part 3, **the NAS open-work import** (billed amounts) and **running billing alongside PHL.exe** for two cycles until the totals match.
+Part 2, done: **billing batches and the Rpt080 file** (the Billing page's Billing batches tab; `MhlLims.Domain.Billing.BillingBatchRules`, with tests):
+
+- A period of charge dates (offered from the earliest approved charge not yet billed, or the day after the last batch, to today); the batch takes every approved charge of MHL's requests dated in it, pathology codes included (by the request's lab: open questions 11 and 108).
+- **Preview**: the charges by request (investigator, NAS#, project, count, amount), the Rpt080 file line by line, and the pilot's warnings: two requests the extract would show with the same trans ID (question 89), project numbers not in the Costpoint form the center number is cut from (question 95), and approved charges dated before the period that would be left out.
+- **Release** (the billing role, after ticking that the charges were checked): refused unless it takes exactly the charges previewed and makes exactly the file previewed; every line is locked as billed into the batch in one serializable transaction (one release at a time), and the **file is kept exactly as sent** (`db/160_billing_batch_file.sql`), named as PHL.exe named it (HP271231.txt, with -2 … if that name was used, PHL.exe's own files included). Names in the file are kept to plain ASCII (accents dropped), so it reads the same as ANSI or UTF-8. Audit lines for the batch and each request. The preview also warns about approved charges dated after the period, and approved charges on another lab's (migrated PA) requests, which no batch takes.
+- **Batches list**, migrated PHL.exe batches included, with **Download the file** for those the LIMS released (`/billing/batches/{id}/file`, billing only).
+- The file's layout is inferred from PHL.exe's report d_rep080 (`Rpt080Extract`): before the first real batch, compare it with a real Rpt080 file, its encoding and its trans date (the LIMS uses the period's end; PHL.exe probably the day the extract was run), and confirm who receives it (open questions 9 and 10).
+
+Still to come: part 3, **the NAS open-work import** (billed amounts, pilot version 15) and **running billing alongside PHL.exe** for two cycles until the totals match.
 
 ## Next: replace PHL.exe
 

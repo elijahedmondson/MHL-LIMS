@@ -31,4 +31,5 @@ GO
 -- Later changes (idempotent; also listed in upgrade.sql for existing databases)
 :r $(DbPath)\140_subject_details.sql
 :r $(DbPath)\150_request_assigned_to.sql
+:r $(DbPath)\160_billing_batch_file.sql
 PRINT N'MHL LIMS database deployed.';

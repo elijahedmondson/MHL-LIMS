@@ -2,14 +2,11 @@
 @rendermode InteractiveServer
 @using MhlLims.Domain.Billing
 @inject ChargeService Charges
+@inject BillingService Billing
 
 <PageTitle>Billing · MHL LIMS</PageTitle>
 
 <h1>Billing</h1>
-<p class="hint">
-    Billing QC: the requests with charges waiting for review (pending) or for a billing batch (approved). Open a request to check
-    its charges, approve them, and record the review. Billing batches and the Rpt080 file come next.
-</p>
 
 @if (!loaded)
 {
@@ -17,50 +14,178 @@
 }
 else if (!allowed)
 {
-    <p class="problems">@(Charges.IsReadOnly ? "This copy of the LIMS is read-only." : "Billing QC needs the billing role. Ask a LIMS administrator if you need it.")</p>
-}
-else if (queue.Count == 0)
-{
-    <p>No charges are waiting for billing QC or for a billing batch.</p>
+    <p class="problems">@(Charges.IsReadOnly ? "This copy of the LIMS is read-only." : "Billing needs the billing role. Ask a LIMS administrator if you need it.")</p>
 }
 else
 {
-    <p>
-        <strong>@queue.Sum(q => q.Pending)</strong> pending charges (@Money(queue.Sum(q => q.PendingAmount))) on @queue.Count(q => q.Pending > 0) requests;
-        <strong>@queue.Sum(q => q.Approved)</strong> approved, waiting for a billing batch (@Money(queue.Sum(q => q.ApprovedAmount))).
-    </p>
-    <table class="grid">
-        <thead>
-            <tr><th>Request</th><th>Investigator</th><th>Status</th><th class="num">Pending</th><th class="num">Pending amount</th><th class="num">Approved</th><th class="num">Approved amount</th><th>Last review</th></tr>
-        </thead>
-        <tbody>
-            @foreach (var q in queue)
-            {
-                <tr>
-                    <td><a href="@($"requests/{q.RequestId}")">@q.RequestNumber</a></td>
-                    <td>@q.Investigator</td>
-                    <td>@q.Status</td>
-                    <td class="num">@q.Pending</td>
-                    <td class="num">@Money(q.PendingAmount)</td>
-                    <td class="num">@q.Approved</td>
-                    <td class="num">@Money(q.ApprovedAmount)</td>
-                    <td>@ReviewText(q)</td>
-                </tr>
-            }
-        </tbody>
-    </table>
+    <div class="tabs">
+        <button class="tab @(tab == "qc" ? "active" : "")" type="button" @onclick="@(() => tab = "qc")">Billing QC (@queue.Count)</button>
+        <button class="tab @(tab == "batches" ? "active" : "")" type="button" @onclick="@(() => tab = "batches")">Billing batches</button>
+    </div>
+
+    @if (tab == "qc")
+    {
+        <p class="hint">
+            The requests with charges waiting for review (pending) or for a billing batch (approved). Open a request to check its charges,
+            approve them, and record the review.
+        </p>
+        @if (queue.Count == 0)
+        {
+            <p>No charges are waiting for billing QC or for a billing batch.</p>
+        }
+        else
+        {
+            <p>
+                <strong>@queue.Sum(q => q.Pending)</strong> pending charges (@Money(queue.Sum(q => q.PendingAmount))) on @queue.Count(q => q.Pending > 0) requests;
+                <strong>@queue.Sum(q => q.Approved)</strong> approved, waiting for a billing batch (@Money(queue.Sum(q => q.ApprovedAmount))).
+            </p>
+            <table class="grid">
+                <thead>
+                    <tr><th>Request</th><th>Investigator</th><th>Status</th><th class="num">Pending</th><th class="num">Pending amount</th><th class="num">Approved</th><th class="num">Approved amount</th><th>Last review</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var q in queue)
+                    {
+                        <tr>
+                            <td><a href="@($"requests/{q.RequestId}")">@q.RequestNumber</a></td>
+                            <td>@q.Investigator</td>
+                            <td>@q.Status</td>
+                            <td class="num">@q.Pending</td>
+                            <td class="num">@Money(q.PendingAmount)</td>
+                            <td class="num">@q.Approved</td>
+                            <td class="num">@Money(q.ApprovedAmount)</td>
+                            <td>@ReviewText(q)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
+    else
+    {
+        <p class="hint">
+            A batch takes the approved charges of MHL's requests dated in the period (pathology codes included, as PHL.exe has sent them since 2022),
+            locks them as billed, and makes the Rpt080 file for C&amp;SS. Preview first; release when it is right. The file's layout follows PHL.exe's
+            report and has not yet been checked against a real Rpt080 file (open question 10).
+        </p>
+        <section class="card step">
+            <div class="add-row">
+                <label class="inline">From <input type="date" @bind="start" @bind:after="ClearPreview" /></label>
+                <label class="inline">to <input type="date" @bind="end" @bind:after="ClearPreview" max="@DateTime.Today.ToString("yyyy-MM-dd")" /></label>
+                <button type="button" disabled="@busy" @onclick="PreviewAsync">Preview the batch</button>
+            </div>
+        </section>
+        @if (message is not null)
+        {
+            <p class="ok">@message</p>
+        }
+        @if (problems.Count > 0)
+        {
+            <ul class="problems">
+                @foreach (var p in problems)
+                {
+                    <li>@p</li>
+                }
+            </ul>
+        }
+        @if (preview is { Problems.Count: 0 } pv)
+        {
+            <section class="card step">
+                <h2>@pv.FileName: @pv.LineCount charges, @Money(pv.Total), on @pv.Requests.Count @(pv.Requests.Count == 1 ? "request" : "requests")</h2>
+                @if (pv.Warnings.Count > 0)
+                {
+                    <ul class="warnings">
+                        @foreach (var w in pv.Warnings)
+                        {
+                            <li>@w</li>
+                        }
+                    </ul>
+                }
+                <table class="grid">
+                    <thead><tr><th>Request</th><th>Investigator</th><th>NAS#</th><th>Project</th><th class="num">Charges</th><th class="num">Amount</th></tr></thead>
+                    <tbody>
+                        @foreach (var r in pv.Requests)
+                        {
+                            <tr>
+                                <td><a href="@($"requests/{r.RequestId}")">@r.RequestNumber</a></td>
+                                <td>@r.Investigator</td>
+                                <td>@r.NasNumber</td>
+                                <td>@r.Project</td>
+                                <td class="num">@r.Lines</td>
+                                <td class="num">@Money(r.Amount)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                <details>
+                    <summary>The Rpt080 file (@pv.Records.Count @(pv.Records.Count == 1 ? "line" : "lines"): trans ID, date, center, requestor, units, code, CSAS number)</summary>
+                    <pre class="file-text">@pv.FileText</pre>
+                </details>
+                <p>
+                    <label class="inline"><input type="checkbox" @bind="confirmed" /> I have checked these charges and want to send them to billing</label>
+                    <button type="button" disabled="@(busy || !confirmed)" @onclick="ReleaseAsync">Release the batch</button>
+                </p>
+                <p class="muted">Releasing locks the charges as billed: after that they are corrected with adjustments, which go in a later batch.</p>
+            </section>
+        }
+
+        <h2>Batches</h2>
+        @if (batches.Count == 0)
+        {
+            <p class="muted">No batches yet.</p>
+        }
+        else
+        {
+            <table class="grid">
+                <thead><tr><th>File</th><th>Period</th><th>Released</th><th>By</th><th class="num">Charges</th><th class="num">Total</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var b in batches)
+                    {
+                        <tr>
+                            <td>@(b.FileName is null ? "(none)" : BillingBatchRules.ShortName(b.FileName))</td>
+                            <td>@b.PeriodStart.ToString("yyyy-MM-dd") to @b.PeriodEnd.ToString("yyyy-MM-dd")</td>
+                            <td>@ReleasedText(b)</td>
+                            <td>@(b.IsMigrated ? "from PHL.exe" : b.ReleasedBy)</td>
+                            <td class="num">@b.LineCount</td>
+                            <td class="num">@Money(b.Total)</td>
+                            <td>
+                                @if (b.HasFile)
+                                {
+                                    <a href="@($"billing/batches/{b.Id}/file")" download data-enhance-nav="false">Download the file</a>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
 }
 
 @code {
     private static readonly System.Globalization.CultureInfo Us = System.Globalization.CultureInfo.GetCultureInfo("en-US");
     private bool loaded;
     private bool allowed;
+    private bool busy;
+    private string tab = "qc";
     private IReadOnlyList<QueueRow> queue = [];
+    private IReadOnlyList<BatchRow> batches = [];
+    private DateOnly start;
+    private DateOnly end;
+    private BatchPreview? preview;
+    private bool confirmed;
+    private string? message;
+    private IReadOnlyList<string> problems = [];
 
     protected override async Task OnInitializedAsync()
     {
         allowed = await Charges.CallerCanReviewAsync();
-        if (allowed) queue = await Charges.QueueAsync();
+        if (allowed)
+        {
+            queue = await Charges.QueueAsync();
+            batches = await Billing.BatchesAsync();
+            (start, end) = await Billing.DefaultPeriodAsync();
+        }
         loaded = true;
     }
 
@@ -69,4 +194,74 @@ else
     private static string ReviewText(QueueRow q) => q.LastReviewAt is not DateTime at
         ? "not reviewed"
         : $"{at.ToLocalTime():yyyy-MM-dd}: {(q.LastReviewOutcome == BillingReviewOutcome.Ok ? "looked right" : "corrections needed")}";
+
+    // A migrated batch's release time is PHL.exe's extract date, not a moment in UTC: show the date as it is.
+    private static string ReleasedText(BatchRow b) =>
+        b.IsMigrated ? b.PeriodEnd.ToString("yyyy-MM-dd") : b.ReleasedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? string.Empty;
+
+    private void ClearPreview()
+    {
+        preview = null;
+        confirmed = false;
+        problems = [];
+        message = null;
+    }
+
+    private async Task PreviewAsync()
+    {
+        if (busy) return;
+        busy = true;
+        message = null;
+        problems = [];
+        confirmed = false;
+        try
+        {
+            preview = await Billing.PreviewAsync(start, end);
+            problems = preview.Problems;
+        }
+        catch (Exception ex)
+        {
+            problems = [$"The preview could not be made: {ex.Message}"];
+        }
+        finally { busy = false; }
+    }
+
+    private async Task ReleaseAsync()
+    {
+        if (busy || preview is null || !confirmed) return;
+        busy = true;
+        message = null;
+        problems = [];
+        ReleaseResult result;
+        try
+        {
+            result = await Billing.ReleaseAsync(preview.PeriodStart, preview.PeriodEnd, preview.LineIds, preview.FileText);
+        }
+        catch (Exception ex)
+        {
+            result = ReleaseResult.Fail($"The batch could not be released: {ex.Message}");
+        }
+        problems = result.Problems;
+        confirmed = false;
+        if (result.Ok)
+        {
+            message = $"Released {result.FileName}: {result.LineCount} charges, {Money(result.Total)}. Download the file below and send it as PHL.exe's was sent.";
+            preview = null;
+            try
+            {
+                queue = await Charges.QueueAsync();
+                batches = await Billing.BatchesAsync();
+                (start, end) = await Billing.DefaultPeriodAsync();
+            }
+            catch (Exception ex)
+            {
+                problems = [$"The batch was released, but the lists could not be refreshed ({ex.Message}). Reload the page."];
+            }
+        }
+        else if (problems.Any(p => p.Contains("changed since the preview", StringComparison.Ordinal)))
+        {
+            preview = null;   // stale: preview again
+        }
+        busy = false;
+    }
 }

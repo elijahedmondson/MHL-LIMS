@@ -58,9 +58,23 @@ public static class Rpt080Extract
         return rest.Length > 10 ? rest[..10] : rest;
     }
 
-    /// <summary>PHL ran f_replace_commas on text fields; commas would break the delimited file.</summary>
-    public static string Clean(string text) =>
-        text.Replace(",", " ", StringComparison.Ordinal).Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal).Trim();
+    /// <summary>
+    /// PHL ran f_replace_commas on text fields; commas would break the delimited file. Accents are dropped and anything
+    /// else outside plain ASCII is written "?", so the file reads the same whether C&amp;SS opens it as ANSI (as PHL.exe
+    /// most likely wrote it) or UTF-8 (open question 10).
+    /// </summary>
+    public static string Clean(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var flat = text.Replace(",", " ", StringComparison.Ordinal).Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal).Trim();
+        var sb = new StringBuilder(flat.Length);
+        foreach (var ch in flat.Normalize(NormalizationForm.FormD))
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(ch) == UnicodeCategory.NonSpacingMark) continue;
+            sb.Append(ch is >= ' ' and <= '~' ? ch : '?');
+        }
+        return sb.ToString();
+    }
 
     public static string Write(IEnumerable<Rpt080Record> records)
     {

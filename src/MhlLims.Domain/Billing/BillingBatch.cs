@@ -31,6 +31,9 @@ public class BillingBatch
     public int? LineCount { get; set; }
     public decimal? TotalAmount { get; set; }
 
+    /// <summary>The billing file as it was sent (db/160_billing_batch_file.sql); null for batches migrated from PHL.exe.</summary>
+    public string? ExportText { get; set; }
+
     public static BillingBatch Open(string labCode, DateOnly periodStart, DateOnly periodEnd, int createdByUserId, DateTime utcNow)
     {
         if (string.IsNullOrWhiteSpace(labCode)) throw new DomainException("A billing batch needs a lab.");

@@ -108,6 +108,7 @@ internal sealed class BillingBatchConfiguration : IEntityTypeConfiguration<Billi
         b.Property(x => x.ExportFormat).HasMaxLength(20);
         b.Property(x => x.ExportFileName).HasMaxLength(260);
         b.Property(x => x.TotalAmount).HasPrecision(14, 2);
+        b.Property(x => x.ExportText);   // nvarchar(max)
     }
 }
 

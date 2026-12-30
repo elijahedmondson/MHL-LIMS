@@ -1,3 +1,4 @@
+using System.Text;
 using MhlLims.Domain.Security;
 using MhlLims.Infrastructure;
 using MhlLims.Infrastructure.Data;
@@ -52,5 +53,11 @@ app.UseAuthorization();
 app.UseAntiforgery();
 app.MapStaticAssets();
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
+// A released billing batch's Rpt080 file, exactly as it was sent (the Billing page links here). Billing only.
+app.MapGet("/billing/batches/{id:int}/file", async (int id, MhlLims.Infrastructure.Services.BillingService billing, CancellationToken ct) =>
+        await billing.FileAsync(id, ct) is { } file
+            ? Results.File(new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(file.Text), "text/plain; charset=utf-8", file.Name)
+            : Results.NotFound())
+    .RequireAuthorization(Policies.ReviewCharges);
 
 app.Run();
