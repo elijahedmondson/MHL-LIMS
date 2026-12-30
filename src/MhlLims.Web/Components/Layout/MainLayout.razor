@@ -17,6 +17,9 @@
             <AuthorizeView Policy="@Policies.MoveSamples">
                 <NavLink href="/tracking">Tracking</NavLink>
             </AuthorizeView>
+            <AuthorizeView Policy="@Policies.ReviewCharges">
+                <NavLink href="/billing">Billing</NavLink>
+            </AuthorizeView>
             <AuthorizeView Policy="@Policies.ManageUsers">
                 <NavLink href="/admin/users">Users</NavLink>
             </AuthorizeView>

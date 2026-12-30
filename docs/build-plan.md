@@ -42,23 +42,37 @@ Part 3:
 
 Sign-in stays Windows authentication until NIH Login is set up (ADR 0006); only `Program.cs` and the sign-in step change then.
 
-## Now: Tracking
+## Done: Tracking
 
-**Tracking**, in parts. Part 1, done:
+**Tracking**, in two parts. Part 1:
 
 - **The Tracking page** (`/tracking`), a scan station: choose the work area and who did the work (the person signed in, by default; open question 113), then scan. A jar label, the tracking form, a block or slide barcode (27000123-B3-S02) or the lab's slide label (its GUID and request) moves that MHL number there at once; typed numbers work too. A request number lists its MHL numbers to move several at once. Each scan shows where it came from and went, or why it did not move, with "Move back" for a scan made by mistake. Scans are handled one at a time in the order scanned, each with the area and person chosen when it was scanned.
 - **On the request page:** select MHL numbers, choose the area and who did the work, Move; and Complete request (PHL.exe's rule: every MHL number not cancelled has reached a final area; no MHL number can move while it is checked).
 - **The rules** (`MhlLims.Domain.Tracking.TrackingRules`, with tests): which line of an animal a scan means when it is on a follow-on too (based on the pilot's: the request named on a slide label, else the open line whose next step is that area); no moves on cancelled or completed requests (more work on a completed request is a follow-on) or for cancelled MHL numbers; a move to an area the request does not include goes ahead with a warning. Each move is a tracking event (append-only) with who did the work and who recorded it, and one audit line per request; moves of one request wait for each other, so a jar scanned twice moves once. Moving needs the new permission `lims.samples.move` (lab staff, IHC staff, pathologists, the lab manager).
 
-Still to come: part 2, the work charges as samples move on (pilot version 17, open questions 109–112): trim/embed when an MHL number leaves Embed, microtomy and staining as it leaves those areas, one block per block the necropsy made or the estimate's share, and the investigator's recut (HP004002 per extra slide).
+Part 2: **work charges as samples move on** (pilot version 17; open questions 109–112; `MhlLims.Domain.Billing.WorkCharges`, with the pilot's test cases):
+
+- Moving an MHL number on from Embedding charges trim/embed (leaving Trimming charges nothing: question 110), from Microtomy the microtomy section, from Staining the staining section; a move to a later area also counts the request's areas it skipped, and a move straight to Complete only the area it leaves (question 111). Once per MHL number and section.
+- Units: one block, first slide and H&E per block the animal's approved necropsy made, on the request that made the blocks (question 109); otherwise the MHL number's share of the estimate's lines for the section, shared so they add up to the estimate; with no estimate line for the section, the request type's usual work. Labor, reagents and custom stains are never charged this way. A code the request already has entered by hand or migrated from PHL.exe, for all its MHL numbers or for this one, is not charged again.
+- **The investigator's recut** (question 112): on the request page, moving MHL numbers back to Microtomy offers "Investigator's recut" with the extra slides each; they are charged (HP004002) once, when the MHL number leaves Microtomy again. A recut for the lab's own reasons charges nothing.
+- A voided work charge is made again only after the MHL number has come back to the section; "Move back" on the Tracking page (only for the line's latest move) voids the charges the mistaken scan made (not those already billed) and charges nothing itself. Each charge points at the move that made it (`ChargeLine.SourceEventId`; a recut's, at the move back that asked for it), is pending for billing QC, and the page says what was charged and what was not, and why. A charge that cannot be made (no price list in effect, an unpriced code, a closed project) is listed, not retried: charge it by hand.
+- Only requests made in the LIMS: work on requests carried over from PHL.exe is charged by hand, as before (open question 119). The decisions are one pure function (`WorkCharges.PlanFor`) with tests for each rule.
+
+## Now: Charges and billing
+
+**Charges and billing**, in parts. Part 1, done: **charges on the request page and billing QC**.
+
+- **Charges** on the request page: every line with its date, MHL number, code, description, units, price, amount and status, where it came from (as the samples moved on, entered by hand, from PHL.exe, an adjustment), who entered it, the billing file it went in, and why a void line was voided; filters for to bill, pending, approved, billed, void and all.
+- **Add a charge** by hand: the section and its codes with today's prices, units, the charge date (between the received date and today), the whole request or one MHL number, and a description (needed for labor, reagents and custom stains, and for pathologist labor PA001004: open question 22). It warns when the samples moving on already charged the code. Not on requests marked no charge or cancelled, or on closed projects.
+- **Correct or void** a pending charge (anyone who enters charges); **billing QC** (the billing role): approve one or all pending, return an approved one, void an approved one, **adjust** a billed one (a new line for the difference, never reversing more than was charged), and record a review ("charges look right" or "corrections needed", like the worksheet's Billing QC row; `billing.BillingReview`).
+- **The Billing page** (`/billing`): the requests with charges pending QC or approved and waiting for a billing batch, with the last review.
+- Permissions: `lims.charges.enter` (lab staff, IHC staff, pathologists, the lab manager, billing) and `lims.charges.review` (billing). Every change goes in the audit log. Rules: `MhlLims.Domain.Billing.ChargeEntryRules`, with tests.
+
+Still to come: part 2, **billing batches** (the period's approved charges of MHL requests, the warnings the pilot gives (two requests with the same Rpt080 trans ID, project numbers not in the Costpoint form), release, and the Rpt080 file kept as sent; open questions 9 and 10 still need a real Rpt080 file to check the format against); part 3, **the NAS open-work import** (billed amounts) and **running billing alongside PHL.exe** for two cycles until the totals match.
 
 ## Next: replace PHL.exe
 
-Each module: port the rules from the pilot to `MhlLims.Domain` with tests (re-record the pilot's cases where it has them), then the screens, then a check against migrated data.
-
-1. **Tracking, part 2** (see above).
-2. **Charges and billing.** The NAS open-work spreadsheet import (billed amounts) goes here too. Charge review, billing QC, weekly Rpt080 batches and file. Run billing alongside PHL.exe for two cycles until the totals match.
-3. **Cutover.** Final migration load into a fresh database, PHL.exe read-only. Before this: decide how Zaphod keeps finding MHL numbers (open question 107).
+1. **Cutover.** Final migration load into a fresh database, PHL.exe read-only. Before this: decide how Zaphod keeps finding MHL numbers (open question 107).
 
 ## Then
 

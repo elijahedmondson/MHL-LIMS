@@ -110,3 +110,16 @@ internal sealed class BillingBatchConfiguration : IEntityTypeConfiguration<Billi
         b.Property(x => x.TotalAmount).HasPrecision(14, 2);
     }
 }
+
+internal sealed class BillingReviewConfiguration : IEntityTypeConfiguration<BillingReview>
+{
+    public void Configure(EntityTypeBuilder<BillingReview> b)
+    {
+        b.ToTable("BillingReview", "billing");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).HasColumnName("BillingReviewId");
+        b.Property(x => x.Outcome).HasSnakeCaseEnumConversion(20);
+        b.Property(x => x.Comment).HasMaxLength(1000);
+        b.HasIndex(x => new { x.RequestId, x.ReviewedAt });
+    }
+}

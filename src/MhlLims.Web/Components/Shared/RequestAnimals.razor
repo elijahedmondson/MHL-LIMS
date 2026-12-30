@@ -4,7 +4,8 @@
 @inject LookupService Lookup
 @inject NavigationManager Nav
 
-@* The request's MHL numbers, with Move (select, choose the area and who did the work) and Complete request (tracking, part 1). *@
+@* The request's MHL numbers, with Move (select, choose the area and who did the work) and Complete request (tracking, part 1).
+   Moves charge the histology work done, and moving back to Microtomy can record an investigator's recut (part 2). *@
 <h2>Animals and samples (@rows.Count)</h2>
 @if (canMove && isOpen)
 {
@@ -31,10 +32,28 @@
         <button class="secondary" type="button" @onclick="CompleteAsync" disabled="@busy" title="Every MHL number must have reached Complete">Complete request</button>
         <a href="tracking">Scan instead</a>
     </div>
+    @if (area == "MICRO" && Charged)
+    {
+        <div class="toolbar recut-row">
+            <label class="inline"><input type="checkbox" @bind="recut" /> Investigator's recut</label>
+            <label class="inline">extra slides each <input class="small-number" type="number" min="1" max="50" @bind="recutSlides" disabled="@(!recut)" /></label>
+            <span class="muted">charged as HP004002 when they move on from Microtomy again; a recut for the lab's own reasons is not charged.</span>
+        </div>
+    }
+    @if (Charged && (AreaCodes ?? []).Any(a => a is "EMBED" or "MICRO" or "STAIN"))
+    {
+        <p class="muted small-print">Moving MHL numbers on from Embedding, Microtomy or Staining charges that work, once per MHL number: one per block the necropsy made, or its share of the estimate.</p>
+    }
 }
 @if (message is not null)
 {
-    <p class="ok">@message</p>
+    <p class="ok">
+        @message
+        @if (chargedSomething)
+        {
+            <button class="secondary small" type="button" @onclick="Reload">Reload the page</button> <span class="muted">to see them under Charges</span>
+        }
+    </p>
 }
 @if (problems.Count > 0)
 {
@@ -98,6 +117,8 @@
     [Parameter, EditorRequired] public int RequestId { get; set; }
     [Parameter] public string Status { get; set; } = string.Empty;
     [Parameter] public IReadOnlyList<string>? AreaCodes { get; set; }
+    /// <summary>The request is charged (charge type C): its moves make work charges, and an investigator's recut can be recorded.</summary>
+    [Parameter] public bool Charged { get; set; }
 
     private IReadOnlyList<SubjectRow> rows = [];
     private bool canMove;
@@ -108,6 +129,9 @@
     private string area = string.Empty;
     private int doneBy;
     private string note = string.Empty;
+    private bool recut;
+    private bool chargedSomething;
+    private int recutSlides = 1;
     private HashSet<int> selected = new();
     private string? message;
     private IReadOnlyList<string> problems = [];
@@ -151,21 +175,26 @@
         var ids = selected.ToList();
         busy = true;
         message = null;
+        chargedSomething = false;
         problems = [];
         warnings = [];
         try
         {
-            var outcome = await Tracking.MoveAsync(ids, area, doneBy, note);
+            decimal? slides = recut && area == "MICRO" && Charged ? recutSlides : null;
+            var outcome = await Tracking.MoveAsync(ids, area, doneBy, note, slides);
             problems = outcome.Problems.Concat(outcome.Lines.Where(l => l.Problem is not null).Select(l => l.Problem!)).ToList();
             var already = outcome.Lines.Count(l => !l.Moved && l.Problem is null);
             warnings = outcome.Lines.Where(l => l.Moved && l.Warning is not null).Select(l => l.Warning!).Distinct().ToList();
             if (already > 0) warnings.Add($"{already} {(already == 1 ? "was" : "were")} already there.");
+            if (outcome.Work is { } work) warnings.AddRange(work.Skipped);
             if (outcome.Moved > 0)
             {
                 var to = outcome.Lines.First(l => l.Moved).ToName;
-                message = $"Moved {outcome.Moved} to {to}.";
+                message = $"Moved {outcome.Moved} to {to}.{(slides is decimal n ? $" Investigator's recut recorded: {n:0.##} extra slide{(n == 1 ? "" : "s")} each, charged when they move on from Microtomy." : "")}{ChargedText(outcome.Work)}";
+                chargedSomething = outcome.Work?.Charges > 0;
                 selected.Clear();
                 note = string.Empty;
+                recut = false;
                 rows = await Lookup.GetSubjectRowsAsync(RequestId);
             }
         }
@@ -175,6 +204,16 @@
         }
         finally { busy = false; }
     }
+
+    // "Charged HP003003 × 9 for 3 MHL numbers, HP004001 × 9 for 3 ($261.06)."
+    private static string ChargedText(WorkSummary? work)
+    {
+        if (work is null || work.Charges == 0) return string.Empty;
+        var codes = string.Join(", ", work.ByCode.Select(c => $"{c.ChargeCode} × {c.Units:0.##} for {c.MhlNumbers} MHL {(c.MhlNumbers == 1 ? "number" : "numbers")}"));
+        return $" Charged {codes} ({work.Amount.ToString("C", System.Globalization.CultureInfo.GetCultureInfo("en-US"))}).";
+    }
+
+    private void Reload() => Nav.NavigateTo(Nav.Uri, forceLoad: true);
 
     private async Task CompleteAsync()
     {

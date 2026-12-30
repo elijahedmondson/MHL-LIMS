@@ -53,6 +53,12 @@ public static class Policies
     /// <summary>Move MHL numbers through the work areas (scanning or on the request page) and complete requests.</summary>
     public const string MoveSamples = "lims.samples.move";
 
+    /// <summary>Add charges by hand, correct or void pending ones.</summary>
+    public const string EnterCharges = "lims.charges.enter";
+
+    /// <summary>Billing QC: approve and return charges, void approved ones, adjust billed ones, record reviews; release billing batches.</summary>
+    public const string ReviewCharges = "lims.charges.review";
+
     public static IReadOnlyList<Policy> All { get; } =
     [
         new(View, "Search and view records",
@@ -64,6 +70,8 @@ public static class Policies
         new(SyncNas, "Bring NAS requests up to date from NAS", [Roles.LabStaff, Roles.IhcStaff, Roles.Billing, Roles.LabManager]),
         new(CreateRequests, "Make new requests", [Roles.LabStaff, Roles.IhcStaff, Roles.LabManager]),
         new(MoveSamples, "Move MHL numbers through the work areas and complete requests", [Roles.LabStaff, Roles.IhcStaff, Roles.Pathologist, Roles.LabManager]),
+        new(EnterCharges, "Add charges by hand and correct or void pending ones", [Roles.LabStaff, Roles.IhcStaff, Roles.Pathologist, Roles.LabManager, Roles.Billing]),
+        new(ReviewCharges, "Billing QC: approve, return, adjust; billing batches", [Roles.Billing]),
     ];
 
     public static Policy Get(string name) =>

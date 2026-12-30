@@ -109,36 +109,9 @@ else if (detail is not null)
         </div>
     </section>
 
-    <RequestAnimals RequestId="detail.RequestId" Status="@detail.Status" AreaCodes="detail.AreaCodes" />
+    <RequestAnimals RequestId="detail.RequestId" Status="@detail.Status" AreaCodes="detail.AreaCodes" Charged="@(detail.ChargeTypeCode == MhlLims.Domain.Core.RequestChargeType.Charge)" />
 
-    <h2>Charges by section</h2>
-    @if (detail.Charges.Count == 0)
-    {
-        <p class="muted">No charges.</p>
-    }
-    else
-    {
-        <table class="grid narrow">
-            <thead><tr><th>Section</th><th class="num">Lines</th><th class="num">Released</th><th class="num">Not released yet</th><th class="num">Total</th></tr></thead>
-            <tbody>
-                @foreach (var c in detail.Charges)
-                {
-                    <tr>
-                        <td>@c.SectionCode</td><td class="num">@c.Lines</td>
-                        <td class="num">@c.Released.ToString("C")</td><td class="num">@c.NotReleased.ToString("C")</td>
-                        <td class="num">@c.Amount.ToString("C")</td>
-                    </tr>
-                }
-                <tr class="total">
-                    <td>Total</td><td class="num">@detail.Charges.Sum(c => c.Lines)</td>
-                    <td class="num">@detail.Charges.Sum(c => c.Released).ToString("C")</td>
-                    <td class="num">@detail.Charges.Sum(c => c.NotReleased).ToString("C")</td>
-                    <td class="num">@detail.ChargedTotal.ToString("C")</td>
-                </tr>
-            </tbody>
-        </table>
-        <p class="muted">Void lines are left out. Each animal's own charges are on its page.</p>
-    }
+    <RequestCharges RequestId="detail.RequestId" />
 }
 
 @code {

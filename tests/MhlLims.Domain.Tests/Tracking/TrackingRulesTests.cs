@@ -139,7 +139,8 @@ public class TrackingRulesTests
         var first = Line(1, 10, "270123", true, NecPath, "TRIMM", true);
         var cancelled = Line(2, 20, "270123A", true, NecPath, "TRIMM", false) with { Cancelled = true };
         Assert.Same(first, TrackingRules.PickLine([first, cancelled], null, "EMBED"));
-        Assert.Same(first, TrackingRules.PickLine([first with { RequestOpen = false }, cancelled], null, "EMBED"));
+        var closed = first with { RequestOpen = false };
+        Assert.Same(closed, TrackingRules.PickLine([closed, cancelled], null, "EMBED"));
     }
 
     [Fact]

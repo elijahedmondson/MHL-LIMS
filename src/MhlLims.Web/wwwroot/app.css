@@ -92,6 +92,13 @@ a.button-link { display: inline-block; background: var(--teal); color: #fff; tex
 .scan-results td { vertical-align: top; }
 .move-bar select, .move-bar .note-box { padding: .3rem .45rem; border: 1px solid var(--line); border-radius: 4px; }
 .move-bar .note-box { width: 14rem; }
+.recut-row { margin-top: -.4rem; font-size: .9rem; }
+/* Charges on the request page. */
+.charges td { vertical-align: top; }
+.actions-cell { white-space: nowrap; }
+.actions-cell button { margin: 0 .15rem .15rem 0; }
+.grid tr.editor-row td { background: #f3f8f9; }
+.editor-row input.name { min-width: 18rem; width: auto; }
 
 /* The MHL Request Tracking Form: a landscape letter page each (pilot/web/app.css .ts-*). */
 .ts-sheets { overflow-x: auto; padding-bottom: 8px; }

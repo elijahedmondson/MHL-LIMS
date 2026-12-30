@@ -25,11 +25,16 @@ public sealed record TrackLine(int SubjectId, string PhlNumber, string? AnimalNu
 public sealed record ScanOutcome(ScanKind Kind, string? PhlNumber, string? RequestNumber, TrackLine? Line, IReadOnlyList<TrackLine> RequestLines,
     string? Problem, string? Note);
 
-/// <summary>What happened to one line on a move: moved, already there (<paramref name="Moved"/> false, no problem), or refused.</summary>
+/// <summary>
+/// What happened to one line on a move: moved, already there (<paramref name="Moved"/> false, no problem), or refused.
+/// <paramref name="Charged"/>: the work charges the move made for it ("HP003003 × 3, HP004001 × 3"); <paramref name="EventId"/>:
+/// the move's tracking event, to undo a scan made by mistake.
+/// </summary>
 public sealed record MovedLine(int SubjectId, string PhlNumber, int RequestId, string RequestNumber, string? From, string? FromName, string To, string ToName,
-    bool Moved, string? Problem, string? Warning);
+    bool Moved, string? Problem, string? Warning, string? Charged = null, long? EventId = null);
 
-public sealed record MoveOutcome(IReadOnlyList<MovedLine> Lines, IReadOnlyList<string> Problems)
+/// <summary>A move's result: each line, problems that stopped it all, and the work charges it made (part 2).</summary>
+public sealed record MoveOutcome(IReadOnlyList<MovedLine> Lines, IReadOnlyList<string> Problems, WorkSummary? Work = null)
 {
     public int Moved => Lines.Count(l => l.Moved);
     public static MoveOutcome Fail(string problem) => new([], [problem]);
@@ -39,7 +44,8 @@ public sealed record MoveOutcome(IReadOnlyList<MovedLine> Lines, IReadOnlyList<s
 /// Tracking (part 1): moving MHL numbers through the work areas, by scanning their barcodes (the Tracking page) or from
 /// the request page, and completing requests. Every move is a tracking event (append-only) saying who did the work (open
 /// question 113) and who recorded it; one audit line per request. Rules: <see cref="TrackingRules"/>.
-/// Work charges as samples move on are part 2.
+/// Part 2: the moves charge the histology work done (<see cref="Domain.Billing.WorkCharges"/>, made by WorkChargeMaker in
+/// the same transaction), and an investigator's recut is recorded on the move back to Microtomy.
 /// </summary>
 public sealed class TrackingService(IDbContextFactory<LimsDbContext> factory, CallerAccess caller)
 {
@@ -120,8 +126,33 @@ public sealed class TrackingService(IDbContextFactory<LimsDbContext> factory, Ca
     /// Moves MHL number lines to a work area, as the work of <paramref name="doneByUserId"/>. Each line is checked
     /// (<see cref="TrackingRules.CheckMove"/>); those that cannot move are listed with the reason, and the rest move
     /// together. Moves of one request's lines wait for each other, so two scans of one jar cannot both move it.
+    /// <paramref name="recutSlides"/>: an investigator's recut (open question 112): MHL numbers sent back to Microtomy for
+    /// that many extra slides each, charged (HP004002) when they move on from Microtomy again.
     /// </summary>
-    public async Task<MoveOutcome> MoveAsync(IReadOnlyCollection<int> subjectIds, string? toArea, int doneByUserId, string? note, CancellationToken ct = default)
+    public Task<MoveOutcome> MoveAsync(IReadOnlyCollection<int> subjectIds, string? toArea, int doneByUserId, string? note,
+        decimal? recutSlides = null, CancellationToken ct = default) =>
+        MoveCoreAsync(subjectIds, toArea, doneByUserId, note, recutSlides, null, ct);
+
+    /// <summary>
+    /// Undoes a scan made by mistake: moves the MHL number back to where that move took it from, if it has not moved on
+    /// since, and voids the work charges that move made (those not yet billed; a billed one is corrected with an adjustment).
+    /// </summary>
+    public async Task<MoveOutcome> UndoMoveAsync(long eventId, int doneByUserId, CancellationToken ct = default)
+    {
+        await using (var db = await factory.CreateDbContextAsync(ct))
+        {
+            var ev = await db.TrackingEvents.AsNoTracking()
+                .Where(e => e.Id == eventId && e.EntityType == TrackedEntityType.Subject)
+                .Select(e => new { e.EntityId, e.FromAreaCode, e.ToAreaCode }).FirstOrDefaultAsync(ct);
+            if (ev is null) return MoveOutcome.Fail("That move is no longer in the LIMS.");
+            if (ev.FromAreaCode is null || !TrackingRules.IsLineArea(ev.FromAreaCode))
+                return MoveOutcome.Fail("That move cannot be undone here (it came from an area the LIMS does not move to); move it by hand.");
+            return await MoveCoreAsync([ev.EntityId], ev.FromAreaCode, doneByUserId, "Moved back: scanned by mistake", null, (eventId, ev.ToAreaCode), ct);
+        }
+    }
+
+    private async Task<MoveOutcome> MoveCoreAsync(IReadOnlyCollection<int> subjectIds, string? toArea, int doneByUserId, string? note,
+        decimal? recutSlides, (long EventId, string ToArea)? undo, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(subjectIds);
         var who = caller.IsReadOnly ? null : await caller.CurrentAsync(ct);
@@ -132,6 +163,8 @@ public sealed class TrackingService(IDbContextFactory<LimsDbContext> factory, Ca
         var ids = subjectIds.Distinct().ToList();
         if (ids.Count == 0) return MoveOutcome.Fail("Choose at least one MHL number.");
         if (ids.Count > MaxLinesPerMove) return MoveOutcome.Fail($"At most {MaxLinesPerMove} MHL numbers can be moved at once.");
+        if (recutSlides is decimal slides && Domain.Billing.WorkCharges.RecutProblem(to, slides) is { } recutProblem) return MoveOutcome.Fail(recutProblem);
+        var recut = recutSlides is not null;
 
         await using var db = await factory.CreateDbContextAsync(ct);
         var doneBy = await db.Users.AsNoTracking()
@@ -151,19 +184,30 @@ public sealed class TrackingService(IDbContextFactory<LimsDbContext> factory, Ca
         var lines = await db.Subjects.AsNoTracking().Where(s => ids.Contains(s.Id))
             .Select(s => new { s.Id, s.PhlNumber, s.Status, s.RequestId }).ToListAsync(ct);
         var requests = await db.Requests.AsNoTracking().Where(r => requestIds.Contains(r.Id))
-            .Select(r => new { r.Id, r.RequestNumber, r.Status, Areas = r.Areas.Select(a => a.AreaCode).ToList() })
+            .Select(r => new { r.Id, r.RequestNumber, r.Status, r.ChargeType, Areas = r.Areas.Select(a => a.AreaCode).ToList() })
             .ToDictionaryAsync(r => r.Id, ct);
         var current = await CurrentAreasAsync(db, lines.Select(l => l.Id).ToList(), ct);
+        // An undo is only for the line's latest move: one made since (on this page or another) is undone by hand.
+        long? latestEvent = null;
+        if (undo is not null && lines.Count == 1)
+            latestEvent = await db.TrackingEvents.AsNoTracking()
+                .Where(e => e.EntityType == TrackedEntityType.Subject && e.EntityId == lines[0].Id)
+                .OrderByDescending(e => e.PerformedAt).ThenByDescending(e => e.Id)
+                .Select(e => (long?)e.Id).FirstOrDefaultAsync(ct);
+        var microIndex = TrackingRules.LineAreas.ToList().IndexOf(Domain.Billing.WorkCharges.MicrotomyArea);
 
         var now = DateTime.Now;   // tracking times are local (lab) time, as in the migrated PHL.exe history
-        var comment = TrackingRules.Note(note);
+        var comment = TrackingRules.Note(note) ?? (recut ? Domain.Billing.WorkCharges.RecutNote(recutSlides!.Value) : null);
         var results = new List<MovedLine>();
+        var added = new List<(TrackingEvent Event, string PhlNumber)>();
         foreach (var l in lines.OrderBy(x => x.PhlNumber, StringComparer.Ordinal))
         {
             var r = requests[l.RequestId];
             var from = current.GetValueOrDefault(l.Id);
             var fromName = from is null ? null : names.GetValueOrDefault(from, from);
             var (check, reason) = TrackingRules.CheckMove(l.PhlNumber, r.RequestNumber, r.Status, l.Status, from, to);
+            if (undo is { } u && check != MoveCheck.Refused && (!string.Equals(from, u.ToArea, StringComparison.OrdinalIgnoreCase) || latestEvent != u.EventId))
+                (check, reason) = (MoveCheck.Refused, $"{l.PhlNumber} has moved since that scan; move it by hand.");
             if (check == MoveCheck.Refused)
             {
                 results.Add(new MovedLine(l.Id, l.PhlNumber, l.RequestId, r.RequestNumber, from, fromName, to, toName, false, reason, null));
@@ -174,11 +218,27 @@ public sealed class TrackingService(IDbContextFactory<LimsDbContext> factory, Ca
                 results.Add(new MovedLine(l.Id, l.PhlNumber, l.RequestId, r.RequestNumber, from, fromName, to, toName, false, null, $"Already at {toName}."));
                 continue;
             }
-            db.TrackingEvents.Add(new TrackingEvent
+            // An investigator's recut is charged, so only on a charged request, and only for samples already past Microtomy.
+            if (recut && r.ChargeType != RequestChargeType.Charge)
+            {
+                results.Add(new MovedLine(l.Id, l.PhlNumber, l.RequestId, r.RequestNumber, from, fromName, to, toName, false,
+                    $"Request {r.RequestNumber} is not charged, so an investigator's recut on it would not be charged.", null));
+                continue;
+            }
+            if (recut && !(from is not null && TrackingRules.LineAreas.ToList().IndexOf(from.ToUpperInvariant()) > microIndex))
+            {
+                results.Add(new MovedLine(l.Id, l.PhlNumber, l.RequestId, r.RequestNumber, from, fromName, to, toName, false,
+                    $"{l.PhlNumber} has not been past Microtomy, so it is not a recut.", null));
+                continue;
+            }
+            var ev = new TrackingEvent
             {
                 EntityType = TrackedEntityType.Subject, EntityId = l.Id, RequestId = l.RequestId, FromAreaCode = from, ToAreaCode = to,
                 PerformedByUserId = doneBy.Id, PerformedAt = now, Comment = comment,
-            });
+                IsRedo = recut, Units = recut ? recutSlides : null, ProcedureCode = recut ? Domain.Billing.WorkCharges.RecutProcedureCode : null,
+            };
+            db.TrackingEvents.Add(ev);
+            added.Add((ev, l.PhlNumber));
             var warning = TrackingRules.InTrack(to, r.Areas.Select(a => a.ToUpperInvariant())) ? null : $"{toName} is not one of request {r.RequestNumber}'s work areas.";
             results.Add(new MovedLine(l.Id, l.PhlNumber, l.RequestId, r.RequestNumber, from, fromName, to, toName, true, null, warning));
         }
@@ -190,21 +250,46 @@ public sealed class TrackingService(IDbContextFactory<LimsDbContext> factory, Ca
             {
                 to, count = moved.Count, doneBy = doneBy.Initials, recordedBy = who.Initials,
                 mhl = moved.Take(50).Select(x => x.PhlNumber).ToList(), more = Math.Max(0, moved.Count - 50), note = comment,
+                recutSlides = recut ? recutSlides : null,
             });
         }
-        if (results.Any(x => x.Moved))
+        if (added.Count == 0) return new MoveOutcome(results, [], WorkSummary.None);
+
+        WorkSummary work;
+        try
         {
-            try
+            await db.SaveChangesAsync(ct);   // the events' ids, which the work charges point at
+            // Undoing a mistaken scan charges nothing (it only puts the line back); other moves charge the work they finish.
+            var (summary, chargedBySubject) = undo is not null
+                ? (WorkSummary.None, (IReadOnlyDictionary<int, string>)new Dictionary<int, string>())
+                : await WorkChargeMaker.ChargeAsync(db,
+                    added.Select(a => new ChargeableMove(a.Event.EntityId, a.PhlNumber, a.Event.RequestId, a.Event.FromAreaCode, a.Event.ToAreaCode, a.Event.Id)).ToList(),
+                    who.UserId, who.Account, names, ct);
+            var undone = undo is { } u2 ? await VoidChargesOfAsync(db, u2.EventId, who.Account, ct) : null;
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            work = summary;
+            var eventOf = added.ToDictionary(a => a.Event.EntityId, a => a.Event.Id);
+            for (var i = 0; i < results.Count; i++)
             {
-                await db.SaveChangesAsync(ct);
-                await tx.CommitAsync(ct);
-            }
-            catch (DbUpdateException ex)
-            {
-                return MoveOutcome.Fail("The database refused the move: " + (ex.InnerException?.Message ?? ex.Message));
+                if (!results[i].Moved) continue;
+                results[i] = results[i] with
+                {
+                    Charged = chargedBySubject.TryGetValue(results[i].SubjectId, out var charged) ? charged : null,
+                    EventId = eventOf.TryGetValue(results[i].SubjectId, out var id) ? id : null,
+                    Warning = undone is null ? results[i].Warning : string.Join(" ", new[] { results[i].Warning, undone }.Where(x => !string.IsNullOrEmpty(x))),
+                };
             }
         }
-        return new MoveOutcome(results, []);
+        catch (DbUpdateConcurrencyException)
+        {
+            return MoveOutcome.Fail("A charge changed while this was being saved (billing QC, perhaps). Nothing was moved; try again.");
+        }
+        catch (DbUpdateException ex)
+        {
+            return MoveOutcome.Fail("The database refused the move: " + (ex.InnerException?.Message ?? ex.Message));
+        }
+        return new MoveOutcome(results, [], work);
     }
 
     /// <summary>
@@ -255,6 +340,31 @@ public sealed class TrackingService(IDbContextFactory<LimsDbContext> factory, Ca
     }
 
     // ---------- helpers ----------
+
+    /// <summary>
+    /// Voids the work charges a mistaken move made (pending or approved; a released one stays, to be corrected with an
+    /// adjustment), with an audit line. Returns what was done, for the person who undid the scan, or null if nothing.
+    /// </summary>
+    private static async Task<string?> VoidChargesOfAsync(LimsDbContext db, long eventId, string account, CancellationToken ct)
+    {
+        var lines = await db.ChargeLines
+            .Where(c => c.SourceEventId == eventId && c.SourceType == Domain.Billing.ChargeSourceType.Event && c.Status != Domain.Billing.ChargeLineStatus.Void)
+            .ToListAsync(ct);
+        if (lines.Count == 0) return null;
+        var voided = lines.Where(c => c.Status != Domain.Billing.ChargeLineStatus.Released).ToList();
+        var billed = lines.Where(c => c.Status == Domain.Billing.ChargeLineStatus.Released).ToList();
+        foreach (var c in voided) c.Void();
+        AuditLog.Add(db, account, "lims.Request", lines[0].RequestId.ToString(CultureInfo.InvariantCulture), "WORK_CHARGES_VOIDED", new
+        {
+            eventId, voided = voided.Select(c => new { c.ChargeCode, c.Units }).ToList(), billed = billed.Select(c => new { c.ChargeCode, c.Units }).ToList(),
+        });
+        static string Text(IEnumerable<Domain.Billing.ChargeLine> cs) =>
+            string.Join(", ", cs.Select(c => string.Create(CultureInfo.InvariantCulture, $"{c.ChargeCode} × {c.Units:0.##}")));
+        var parts = new List<string>();
+        if (voided.Count > 0) parts.Add($"The charges that scan made were voided ({Text(voided)}).");
+        if (billed.Count > 0) parts.Add($"Already billed, so not voided: {Text(billed)}; correct with an adjustment.");
+        return string.Join(" ", parts);
+    }
 
     /// <summary>Holds the request's row lock until the transaction ends (moves and completion of one request take turns).</summary>
     private static async Task LockRequestAsync(LimsDbContext db, int requestId, CancellationToken ct) =>

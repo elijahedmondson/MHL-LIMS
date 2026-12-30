@@ -131,6 +131,7 @@ else
         public DateTime At { get; init; }
         public string Scanned { get; init; } = string.Empty;
         public int? SubjectId { get; init; }
+        public long? EventId { get; init; }
         public string? PhlNumber { get; init; }
         public string? RequestNumber { get; init; }
         public string? From { get; init; }
@@ -232,21 +233,22 @@ else
         return RunAsync(async () => Record(number, await Tracking.MoveAsync(ids, settings.Area, settings.DoneBy, settings.Note), null, isUndo: false));
     }
 
+    // Moves it back where that scan took it from, and voids the work charges that scan made.
     private Task Undo(ScanRow row)
     {
-        if (row.SubjectId is not int id || row.From is null || row.Undone) return Task.CompletedTask;
+        if (row.EventId is not long eventId || row.Undone) return Task.CompletedTask;
         var settings = Now();
         focusPending = true;
         return RunAsync(async () =>
         {
-            var outcome = await Tracking.MoveAsync([id], row.From, settings.DoneBy, "Moved back: scanned by mistake");
+            var outcome = await Tracking.UndoMoveAsync(eventId, settings.DoneBy);
             if (outcome.Moved > 0) row.Undone = true;
             Record(row.Scanned, outcome, null, isUndo: true);
         });
     }
 
     private bool CanUndo(ScanRow r) =>
-        r.Moved && !r.IsUndo && !r.Undone && r.From is not null && TrackingRules.IsLineArea(r.From) && areas.Any(a => a.Code == r.From);
+        r.Moved && !r.IsUndo && !r.Undone && r.EventId is not null && r.From is not null && TrackingRules.IsLineArea(r.From) && areas.Any(a => a.Code == r.From);
 
     // Runs queued work one item at a time, in order; a failure is shown on its row and the rest still run.
     private async Task RunAsync(Func<Task> work)
@@ -300,13 +302,21 @@ else
     private void Record(string scanned, MoveOutcome outcome, string? note, bool isUndo)
     {
         foreach (var p in outcome.Problems) Add(new ScanRow { At = DateTime.Now, Scanned = scanned, Problem = p });
+        // What the moves did not charge, and why, goes with the first line moved.
+        var skipped = outcome.Work?.Skipped ?? [];
         foreach (var l in outcome.Lines)
         {
             var messages = Notes(note);
             if (l.Warning is not null) messages.Add(l.Warning);
+            if (l.Charged is not null) messages.Add($"Charged {l.Charged}.");
+            if (l.Moved && skipped.Count > 0)
+            {
+                messages.AddRange(skipped);
+                skipped = [];
+            }
             Add(new ScanRow
             {
-                At = DateTime.Now, Scanned = scanned, SubjectId = l.SubjectId, PhlNumber = l.PhlNumber, RequestNumber = l.RequestNumber,
+                At = DateTime.Now, Scanned = scanned, SubjectId = l.SubjectId, EventId = l.EventId, PhlNumber = l.PhlNumber, RequestNumber = l.RequestNumber,
                 From = l.From, FromName = l.FromName ?? "not tracked", ToName = l.ToName, Moved = l.Moved, IsUndo = isUndo, Problem = l.Problem, Messages = messages,
             });
         }

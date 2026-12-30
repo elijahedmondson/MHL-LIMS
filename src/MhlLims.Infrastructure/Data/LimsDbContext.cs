@@ -50,6 +50,7 @@ public class LimsDbContext(DbContextOptions<LimsDbContext> options) : DbContext(
     public DbSet<EstimateLine> EstimateLines => Set<EstimateLine>();
     public DbSet<ChargeLine> ChargeLines => Set<ChargeLine>();
     public DbSet<BillingBatch> BillingBatches => Set<BillingBatch>();
+    public DbSet<BillingReview> BillingReviews => Set<BillingReview>();
 
     // IHC (db/060_ihc.sql)
     public DbSet<Assay> Assays => Set<Assay>();

@@ -36,7 +36,8 @@ public sealed record RequestDetail(
     decimal ChargedTotal,
     decimal EstimateTotal,
     string? AssignedTo = null,
-    IReadOnlyList<string>? AreaCodes = null);
+    IReadOnlyList<string>? AreaCodes = null,
+    RequestChargeType ChargeTypeCode = RequestChargeType.Charge);
 
 /// <summary>One request line for the same animal (the first line, and any follow-on or copied lines).</summary>
 public sealed record AnimalLine(int SubjectId, int RequestId, string RequestNumber, string LabCode, string RequestStatus,
@@ -217,7 +218,7 @@ public sealed class LookupService(LimsDbContext db)
             r.Project?.CostpointProjectId, r.Study?.ZapNumber, r.Study?.Title,
             areas, followOf, followOns,
             subjects, bySection, bySection.Sum(s => s.Amount), estimateTotal, r.AssignedTo,
-            r.Areas.Select(a => a.AreaCode.ToUpperInvariant()).Distinct().ToList());
+            r.Areas.Select(a => a.AreaCode.ToUpperInvariant()).Distinct().ToList(), r.ChargeType);
     }
 
     /// <summary>A request's MHL number lines as the request page lists them (for the part of the page that moves them).</summary>

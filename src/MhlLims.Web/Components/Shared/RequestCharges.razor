@@ -1,0 +1,386 @@
+@rendermode InteractiveServer
+@using MhlLims.Domain.Billing
+@inject ChargeService Charges
+
+@* A request's charges (Charges and billing, part 1): every line with where it came from, adding one by hand, correcting
+   or voiding a pending one, and billing QC (approve, return, adjust a billed one, record a review). *@
+<h2>Charges</h2>
+@if (data is null)
+{
+    <p class="muted">@(loadProblem ?? "Loading…")</p>
+}
+else
+{
+    <p>
+        Charged <strong>@Money(data.Charged)</strong>
+        <span class="muted">(billed @Money(data.Released), not billed yet @Money(data.NotReleased))</span>
+        @if (data.Estimate > 0)
+        {
+            <span class="muted"> · estimate @Money(data.Estimate)</span>
+        }
+    </p>
+    @if (data.Lines.Count > 0)
+    {
+        <div class="tabs">
+            @foreach (var (key, label) in Filters)
+            {
+                var k = key;
+                <button class="tab @(filter == k ? "active" : "")" type="button" @onclick="() => filter = k">@label (@Count(k))</button>
+            }
+        </div>
+        <table class="grid charges">
+            <thead>
+                <tr><th>Date</th><th>MHL#</th><th>Code</th><th>Description</th><th class="num">Units</th><th class="num">Price</th><th class="num">Amount</th><th>Status</th><th></th></tr>
+            </thead>
+            <tbody>
+                @foreach (var c in Shown)
+                {
+                    var line = c;
+                    <tr class="@(line.Status == "Void" ? "void-row" : "")">
+                        <td>@line.Date.ToString("yyyy-MM-dd")</td>
+                        <td>@line.PhlNumber</td>
+                        <td>@line.ChargeCode</td>
+                        <td>
+                            @line.CodeDescription
+                            @if (!string.IsNullOrWhiteSpace(line.Description))
+                            {
+                                <div class="muted">@line.Description</div>
+                            }
+                            <div class="muted small-print">@SourceText(line)</div>
+                            @if (line.VoidReason is not null)
+                            {
+                                <div class="muted small-print">Void: @line.VoidReason</div>
+                            }
+                        </td>
+                        <td class="num">@line.Units.ToString("0.##")</td>
+                        <td class="num">@Money(line.UnitPrice)</td>
+                        <td class="num">@Money(line.Amount)</td>
+                        <td>@StatusText(line)</td>
+                        <td class="actions-cell">
+                            @if (line.Status == "Pending")
+                            {
+                                if (data.CanEnter && !line.IsAdjustment)
+                                {
+                                    <button class="secondary small" type="button" disabled="@busy" @onclick="() => StartEdit(line)">Edit</button>
+                                }
+                                if (data.CanReview)
+                                {
+                                    <button class="small" type="button" disabled="@busy" @onclick="() => RunAsync(() => Charges.ApproveAsync(line.Id, line.RowVer))">Approve</button>
+                                }
+                                if (data.CanEnter && (!line.IsAdjustment || data.CanReview))
+                                {
+                                    <button class="secondary small" type="button" disabled="@busy" @onclick="() => StartVoid(line)">Void</button>
+                                }
+                            }
+                            else if (line.Status == "Approved" && data.CanReview)
+                            {
+                                <button class="secondary small" type="button" disabled="@busy" @onclick="() => RunAsync(() => Charges.ReturnAsync(line.Id, line.RowVer))">Return</button>
+                                <button class="secondary small" type="button" disabled="@busy" @onclick="() => StartVoid(line)">Void</button>
+                            }
+                            else if (line.Status == "Released" && !line.IsAdjustment && data.CanReview)
+                            {
+                                <button class="secondary small" type="button" disabled="@busy" @onclick="() => StartAdjust(line)">Adjust</button>
+                            }
+                        </td>
+                    </tr>
+                    @if (editing == line.Id)
+                    {
+                        <tr class="editor-row">
+                            <td colspan="9">
+                                <label class="inline">Units <input class="small-number" type="number" step="0.01" min="0.01" @bind="editUnits" /></label>
+                                <label class="inline">Description <input class="name" @bind="editNote" maxlength="500" /></label>
+                                <button class="small" type="button" disabled="@busy" @onclick="() => RunAsync(() => Charges.EditAsync(line.Id, line.RowVer, editUnits, editNote))">Save</button>
+                                <button class="secondary small" type="button" @onclick="Cancel">Cancel</button>
+                            </td>
+                        </tr>
+                    }
+                    @if (voiding == line.Id)
+                    {
+                        <tr class="editor-row">
+                            <td colspan="9">
+                                <label class="inline">Why void it? <input class="name" @bind="reason" maxlength="300" placeholder="for example: entered twice" /></label>
+                                <button class="small" type="button" disabled="@busy" @onclick="() => RunAsync(() => Charges.VoidAsync(line.Id, line.RowVer, reason))">Void @line.ChargeCode</button>
+                                <button class="secondary small" type="button" @onclick="Cancel">Cancel</button>
+                            </td>
+                        </tr>
+                    }
+                    @if (adjusting == line.Id)
+                    {
+                        <tr class="editor-row">
+                            <td colspan="9">
+                                <label class="inline">Change in units <input class="small-number" type="number" step="0.01" @bind="delta" /></label>
+                                <label class="inline">Reason <input class="name" @bind="reason" maxlength="300" /></label>
+                                <span class="muted">negative to take units off; the adjustment is billed in a later batch</span>
+                                <button class="small" type="button" disabled="@busy" @onclick="() => RunAsync(() => Charges.AdjustAsync(line.Id, delta, reason))">Adjust</button>
+                                <button class="secondary small" type="button" @onclick="Cancel">Cancel</button>
+                            </td>
+                        </tr>
+                    }
+                }
+                <tr class="total">
+                    <td colspan="6">@(filter == "all" ? "Total, not counting void lines" : $"Shown: {Shown.Count} lines (void lines are not in the total)")</td>
+                    <td class="num">@Money(Shown.Where(c => c.Status != "Void").Sum(c => c.Amount))</td>
+                    <td colspan="2"></td>
+                </tr>
+            </tbody>
+        </table>
+    }
+    else
+    {
+        <p class="muted">No charges yet. Moving MHL numbers on from Embedding, Microtomy or Staining charges that work; add any others below.</p>
+    }
+
+    @if (message is not null)
+    {
+        <p class="ok">@message</p>
+    }
+    @if (warning is not null)
+    {
+        <p class="warnings">@warning</p>
+    }
+    @if (problems.Count > 0)
+    {
+        <ul class="problems">
+            @foreach (var p in problems)
+            {
+                <li>@p</li>
+            }
+        </ul>
+    }
+
+    @if (data.CanReview && PendingCount > 0)
+    {
+        <p><button type="button" disabled="@busy" @onclick="ApproveAll">Approve all @PendingCount pending</button></p>
+    }
+
+    @if (data.CanEnter && data.AcceptsCharges && options is not null)
+    {
+        <section class="card step">
+            <h3>Add a charge</h3>
+            <div class="form-grid">
+                <label>Section
+                    <select @bind="section" @bind:after="SectionChanged">
+                        @foreach (var s in options.Sections)
+                        {
+                            <option value="@s.Code">@s.Name</option>
+                        }
+                    </select>
+                </label>
+                <label>Charge code
+                    <select @bind="code">
+                        @foreach (var c in Codes)
+                        {
+                            <option value="@c.Code">@c.Code @c.Description @(c.Price is decimal p ? Money(p) : "(not priced)")</option>
+                        }
+                    </select>
+                </label>
+                <label>Units <input type="number" step="0.01" min="0.01" @bind="units" /></label>
+                <label>Charge date <input type="date" @bind="date" min="@data.Received.ToString("yyyy-MM-dd")" max="@DateTime.Today.ToString("yyyy-MM-dd")" /></label>
+                <label>MHL#
+                    <select @bind="subjectId">
+                        <option value="0">Whole request</option>
+                        @foreach (var l in options.Lines)
+                        {
+                            <option value="@l.SubjectId">@l.PhlNumber</option>
+                        }
+                    </select>
+                </label>
+                <label>Description of the work @(SelectedCode?.NeedsDescription == true ? "(needed for this code)" : "(optional)")
+                    <input @bind="note" maxlength="500" />
+                </label>
+            </div>
+            <p>
+                <button type="button" disabled="@(busy || string.IsNullOrEmpty(code))" @onclick="AddAsync">Add charge</button>
+                <span class="muted">@Preview</span>
+            </p>
+        </section>
+    }
+    else if (!data.AcceptsCharges)
+    {
+        <p class="muted">@data.WhyNot</p>
+    }
+
+    @if (data.CanReview)
+    {
+        <section class="card step">
+            <h3>Billing QC</h3>
+            <p class="muted">Record that someone has checked this request's charges, like the Billing QC row of the worksheet.</p>
+            <label class="block">Comment (needed for corrections) <input @bind="reviewComment" maxlength="1000" /></label>
+            <p>
+                <button class="secondary" type="button" disabled="@busy" @onclick="() => RunAsync(() => Charges.ReviewAsync(RequestId, BillingReviewOutcome.Ok, reviewComment))">Charges look right</button>
+                <button class="secondary" type="button" disabled="@busy" @onclick="() => RunAsync(() => Charges.ReviewAsync(RequestId, BillingReviewOutcome.CorrectionsNeeded, reviewComment))">Corrections needed</button>
+            </p>
+        </section>
+    }
+    @if (data.Reviews.Count > 0)
+    {
+        <table class="grid narrow">
+            <thead><tr><th>Reviewed</th><th>By</th><th>Outcome</th></tr></thead>
+            <tbody>
+                @foreach (var v in data.Reviews)
+                {
+                    <tr>
+                        <td>@v.At.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td>
+                        <td>@v.By</td>
+                        <td>@(v.Outcome == BillingReviewOutcome.Ok ? "Charges look right" : "Corrections needed")@(v.Comment is null ? "" : $": {v.Comment}")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public int RequestId { get; set; }
+
+    private static readonly (string Key, string Label)[] Filters =
+        [("open", "To bill"), ("Pending", "Pending"), ("Approved", "Approved"), ("Released", "Billed"), ("Void", "Void"), ("all", "All")];
+    private static readonly System.Globalization.CultureInfo Us = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+
+    private ChargeSheet? data;
+    private ChargeOptions? options;
+    private string? loadProblem;
+    private string filter = "open";
+    private bool busy;
+    private string? message;
+    private string? warning;
+    private IReadOnlyList<string> problems = [];
+
+    private int? editing;
+    private int? voiding;
+    private int? adjusting;
+    private decimal editUnits;
+    private string? editNote;
+    private string? reason;
+    private decimal delta;
+
+    private string section = string.Empty;
+    private string code = string.Empty;
+    private decimal units = 1;
+    private DateOnly date = DateOnly.FromDateTime(DateTime.Today);
+    private int subjectId;
+    private string? note;
+    private string? reviewComment;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        if (data is not null)
+        {
+            var open = data.Lines.Count(c => c.Status is "Pending" or "Approved");
+            filter = open > 0 ? "open" : "all";
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            data = await Charges.RequestChargesAsync(RequestId);
+            if (data is null) { loadProblem = "That request no longer exists."; return; }
+            if (data.CanEnter && data.AcceptsCharges && options is null)
+            {
+                options = await Charges.OptionsAsync(RequestId);
+                section = options.Sections.FirstOrDefault()?.Code ?? string.Empty;
+                SectionChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            loadProblem = $"The charges could not be read: {ex.Message}";
+        }
+    }
+
+    private int Count(string key) => data?.Lines.Count(c => InFilter(c, key)) ?? 0;
+
+    private static bool InFilter(RequestChargeRow c, string key) =>
+        key == "all" || (key == "open" ? c.Status is "Pending" or "Approved" : c.Status == key);
+
+    private List<ChargeRow> Shown => data?.Lines.Where(c => InFilter(c, filter)).ToList() ?? [];
+
+    private int PendingCount => data?.Lines.Count(c => c.Status == "Pending") ?? 0;
+
+    private IReadOnlyList<ChargeCodeOption> Codes => options?.Sections.FirstOrDefault(s => s.Code == section)?.Codes ?? [];
+
+    private ChargeCodeOption? SelectedCode => Codes.FirstOrDefault(c => c.Code == code);
+
+    private string Preview => SelectedCode is { Price: decimal p } && units > 0
+        ? $"{units:0.##} × {Money(p)} = {Money(Math.Round(units * p, 2, MidpointRounding.AwayFromZero))} at today's prices"
+        : SelectedCode is { Price: null } ? "This code has no price on the current price list and cannot be charged." : string.Empty;
+
+    private void SectionChanged() => code = Codes.FirstOrDefault()?.Code ?? string.Empty;
+
+    private static string Money(decimal amount) => amount.ToString("C", Us);
+
+    private static string SourceText(RequestChargeRow c) =>
+        c.Source + (c.IsAdjustment && c.AdjustsId is int a ? $" (of charge {a})" : "") + " · " + c.EnteredBy;
+
+    private static string StatusText(RequestChargeRow c) =>
+        (c.Status == "Released" ? "Billed" : c.Status) + (c.Batch is null ? "" : $" ({c.Batch})");
+
+    private void Cancel()
+    {
+        editing = voiding = adjusting = null;
+        reason = null;
+    }
+
+    private void StartEdit(RequestChargeRow c)
+    {
+        Cancel();
+        editing = c.Id;
+        editUnits = c.Units;
+        editNote = c.Description;
+    }
+
+    private void StartVoid(RequestChargeRow c)
+    {
+        Cancel();
+        voiding = c.Id;
+    }
+
+    private void StartAdjust(RequestChargeRow c)
+    {
+        Cancel();
+        adjusting = c.Id;
+        delta = 0;
+    }
+
+    private Task ApproveAll()
+    {
+        var ids = data?.Lines.Where(c => c.Status == "Pending").Select(c => c.Id).ToList() ?? [];
+        return RunAsync(() => Charges.ApproveAllPendingAsync(RequestId, ids));
+    }
+
+    private Task AddAsync() =>
+        RunAsync(() => Charges.AddAsync(RequestId, new ChargeInput(section, code, units, date, subjectId == 0 ? null : subjectId, note)), added: true);
+
+    // Runs one change, shows what happened, and reads the charges again.
+    private async Task RunAsync(Func<Task<ChargeResult>> change, bool added = false)
+    {
+        if (busy) return;
+        busy = true;
+        message = null;
+        warning = null;
+        problems = [];
+        try
+        {
+            var result = await change();
+            problems = result.Problems;
+            warning = result.Warning;
+            if (result.Ok)
+            {
+                message = added ? "Charge added, pending for billing QC." : "Done.";
+                Cancel();
+                if (added) { note = null; units = 1; }
+                reviewComment = null;
+                await LoadAsync();
+                if (Count(filter) == 0) filter = Count("open") > 0 ? "open" : "all";
+            }
+        }
+        catch (Exception ex)
+        {
+            problems = [$"That could not be done: {ex.Message}"];
+        }
+        finally { busy = false; }
+    }
+}

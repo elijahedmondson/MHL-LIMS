@@ -1,0 +1,72 @@
+@page "/billing"
+@rendermode InteractiveServer
+@using MhlLims.Domain.Billing
+@inject ChargeService Charges
+
+<PageTitle>Billing · MHL LIMS</PageTitle>
+
+<h1>Billing</h1>
+<p class="hint">
+    Billing QC: the requests with charges waiting for review (pending) or for a billing batch (approved). Open a request to check
+    its charges, approve them, and record the review. Billing batches and the Rpt080 file come next.
+</p>
+
+@if (!loaded)
+{
+    <p class="muted">Loading…</p>
+}
+else if (!allowed)
+{
+    <p class="problems">@(Charges.IsReadOnly ? "This copy of the LIMS is read-only." : "Billing QC needs the billing role. Ask a LIMS administrator if you need it.")</p>
+}
+else if (queue.Count == 0)
+{
+    <p>No charges are waiting for billing QC or for a billing batch.</p>
+}
+else
+{
+    <p>
+        <strong>@queue.Sum(q => q.Pending)</strong> pending charges (@Money(queue.Sum(q => q.PendingAmount))) on @queue.Count(q => q.Pending > 0) requests;
+        <strong>@queue.Sum(q => q.Approved)</strong> approved, waiting for a billing batch (@Money(queue.Sum(q => q.ApprovedAmount))).
+    </p>
+    <table class="grid">
+        <thead>
+            <tr><th>Request</th><th>Investigator</th><th>Status</th><th class="num">Pending</th><th class="num">Pending amount</th><th class="num">Approved</th><th class="num">Approved amount</th><th>Last review</th></tr>
+        </thead>
+        <tbody>
+            @foreach (var q in queue)
+            {
+                <tr>
+                    <td><a href="@($"requests/{q.RequestId}")">@q.RequestNumber</a></td>
+                    <td>@q.Investigator</td>
+                    <td>@q.Status</td>
+                    <td class="num">@q.Pending</td>
+                    <td class="num">@Money(q.PendingAmount)</td>
+                    <td class="num">@q.Approved</td>
+                    <td class="num">@Money(q.ApprovedAmount)</td>
+                    <td>@ReviewText(q)</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private static readonly System.Globalization.CultureInfo Us = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+    private bool loaded;
+    private bool allowed;
+    private IReadOnlyList<QueueRow> queue = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        allowed = await Charges.CallerCanReviewAsync();
+        if (allowed) queue = await Charges.QueueAsync();
+        loaded = true;
+    }
+
+    private static string Money(decimal amount) => amount.ToString("C", Us);
+
+    private static string ReviewText(QueueRow q) => q.LastReviewAt is not DateTime at
+        ? "not reviewed"
+        : $"{at.ToLocalTime():yyyy-MM-dd}: {(q.LastReviewOutcome == BillingReviewOutcome.Ok ? "looked right" : "corrections needed")}";
+}

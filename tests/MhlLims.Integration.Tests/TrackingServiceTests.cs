@@ -68,6 +68,9 @@ public class TrackingServiceTests(ITestOutputHelper output)
         var refused = await tracking.MoveAsync([some.Id], "EMBED", 0, null);
         Assert.Equal(0, refused.Moved);
         Assert.NotEmpty(refused.Problems);
+        var noSuchMove = await tracking.UndoMoveAsync(-1, 0);
+        Assert.Equal(0, noSuchMove.Moved);
+        Assert.NotEmpty(noSuchMove.Problems);
 
         output.WriteLine($"{areas.Count} work areas; {some.PhlNumber} is at {byMhl.Line.CurrentAreaName ?? "(not tracked)"} on {byMhl.Line.RequestNumber}; " +
                          $"request {some.RequestNumber} has {byRequest.RequestLines.Count} lines; {(DateTime.UtcNow - started).TotalMilliseconds:0} ms");
