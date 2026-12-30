@@ -113,6 +113,7 @@ function Get-Elapsed($started) { return ('{0:n0} s' -f ((Get-Date) - $started).T
 $script:ok = $true
 $script:AppReadOnly = $false
 $script:NasConnection = $null
+$script:ZaphodConnection = $null
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_NOLOGO = '1'
 
@@ -211,6 +212,10 @@ function Invoke-Steps {
             if ($src -and [string]$src['Name'] -eq 'PHL' -and [string]$src['Server'] -and [string]$src['Database'] -and -not ([string]$src['Server']).StartsWith('<')) {
                 $script:NasConnection = "Server=$($src['Server']);Database=$($src['Database']);Integrated Security=True;Encrypt=True;TrustServerCertificate=True;ApplicationIntent=ReadOnly;Application Name=MHL-LIMS-nas"
             }
+            # Zaphod's studies are read from its own database, read-only, while Zaphod is in use.
+            if ($src -and [string]$src['Name'] -eq 'ZAPHOD' -and [string]$src['Server'] -and [string]$src['Database'] -and -not ([string]$src['Server']).StartsWith('<')) {
+                $script:ZaphodConnection = "Server=$($src['Server']);Database=$($src['Database']);Integrated Security=True;Encrypt=True;TrustServerCertificate=True;ApplicationIntent=ReadOnly;Application Name=MHL-LIMS-zaphod"
+            }
         }
     }
 
@@ -302,6 +307,15 @@ function Invoke-Steps {
             # No usable PHL source: do not leave an old feed connection behind.
             $null = Invoke-Dotnet "user-secrets remove ConnectionStrings:Nas --project `"$webProject`"" (Join-Path $runDir 'user-secrets-nas.txt') $root
             Add-Summary 'Web app: no PHL source in sources.psd1, so the NAS feed is not set up.'
+        }
+        if ($code -eq 0 -and $script:ZaphodConnection) {
+            $code4 = Invoke-Dotnet "user-secrets set ConnectionStrings:Zaphod `"$($script:ZaphodConnection)`" --project `"$webProject`"" (Join-Path $runDir 'user-secrets-zaphod.txt') $root
+            if ($code4 -eq 0) { Add-Summary 'Web app: Zaphod set to the ZAPHOD source database in sources.psd1 (read-only, for its studies).' }
+            else { Add-Summary "WARNING: could not set the Zaphod connection (exit $code4; see user-secrets-zaphod.txt)." 'Yellow' }
+        }
+        elseif ($code -eq 0) {
+            $null = Invoke-Dotnet "user-secrets remove ConnectionStrings:Zaphod --project `"$webProject`"" (Join-Path $runDir 'user-secrets-zaphod.txt') $root
+            Add-Summary 'Web app: no ZAPHOD source in sources.psd1, so studies are not read from Zaphod.'
         }
         if ($code -eq 0 -and $code2 -eq 0) {
             $mode = if ($script:AppReadOnly) { 'READ-ONLY (migration database)' } else { 'read and write' }

@@ -36,9 +36,11 @@ var site = LimsSite.From(connectionString, builder.Configuration.GetValue<bool>(
 builder.Services.AddSingleton(site);
 // ConnectionStrings:Nas: FASDATA, where NAS's feed (nas_information) is read; read-only. Optional.
 builder.Services.AddLimsInfrastructure(connectionString, site.ReadOnly, builder.Configuration.GetConnectionString("Nas"),
-    builder.Configuration.GetConnectionString("Phl"));
+    builder.Configuration.GetConnectionString("Phl"), builder.Configuration.GetConnectionString("Zaphod"),
+    builder.Configuration.GetValue("Zaphod:OwnsStudies", true));
 // Brings NAS requests up to date every Nas:SyncEveryMinutes (0 = off, the default; set it on the server).
 builder.Services.AddHostedService<NasSyncScheduler>();
+builder.Services.AddHostedService<ZaphodSyncScheduler>();
 
 var app = builder.Build();
 

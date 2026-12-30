@@ -89,7 +89,14 @@ The two billing cycles themselves are run by the lab: enter the month's work in 
 
 ## Next: replace PHL.exe
 
-1. **Cutover.** Final migration load into a fresh database, PHL.exe read-only. Before this: decide how Zaphod keeps finding MHL numbers (open question 107).
+**Cutover**, in parts. Part 1, done: **working alongside Zaphod** (`docs/zaphod-coexistence.md`, `MhlLims.Domain.Core.ZaphodFeed`, with tests):
+
+- **Studies come from Zaphod** while it is in use (Zaphod needs every study and group in its own tables before an animal can be added): the **Zaphod page** (`/zaphod`) reads Zaphod's studies and groups and the investigator registry, read-only, and adds or updates the LIMS's studies, groups and investigators with the migration's rules (check, then apply; on a schedule with `Zaphod:SyncEveryMinutes`; the new "sync Zaphod" permission; every change in the audit log). An investigator made in the LIMS gets its registry number instead of a duplicate.
+- **New request makes no new study** while `Zaphod:OwnsStudies` is on (the default), and warns when animals name groups the Zaphod study does not have.
+- **MHL numbers for Zaphod** (open question 107): the view `zaphod.phl_phl_no` (`db/180_zaphod_bridge.sql`) in exactly the shape of FASDATA's `phl_phl_no`, for either C&SS's copy job (`tools/zaphod-bridge/copy-new-mhl-numbers-to-fasdata.sql`) or a Zaphod rebuilt to read it; the Zaphod page lists the LIMS's MHL numbers FASDATA does not have yet.
+- Connections: `ConnectionStrings:Zaphod` (set by `Invoke-LimsBuild.ps1 -SetAppConnection` from `sources.psd1`) and FASDATA.
+
+Still to come: part 2, **the cutover itself**: number counters continuing after PHL.exe's last numbers, the final migration load into a fresh database, checks before go-live, and PHL.exe read-only. Before it: C&SS chooses option A or B for question 107, and where the production database lives.
 
 ## Then
 

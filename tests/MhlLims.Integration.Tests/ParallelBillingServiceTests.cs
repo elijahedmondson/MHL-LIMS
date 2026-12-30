@@ -25,8 +25,8 @@ public class ParallelBillingServiceTests(ITestOutputHelper output)
     {
         public bool IsConfigured => true;
         public string Describe() => "made-up rows";
-        public Task<IReadOnlyList<PhlChargeRow>> ReadAsync(string lab, DateOnly start, DateOnly end, CancellationToken ct = default) =>
-            Task.FromResult<IReadOnlyList<PhlChargeRow>>([new PhlChargeRow("ZZ-TEST-1", null, start, "HP001001", 2m, 12.50m, null, null)]);
+        public Task<IReadOnlyList<PhlChargeRow>> ReadAsync(string lab, DateOnly firstDay, DateOnly lastDay, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<PhlChargeRow>>([new PhlChargeRow("ZZ-TEST-1", null, firstDay, "HP001001", 2m, 12.50m, null, null)]);
     }
 
     [DatabaseFact]

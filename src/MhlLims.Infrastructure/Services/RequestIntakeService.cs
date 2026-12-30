@@ -54,9 +54,15 @@ public sealed record IntakeResult(int? RequestId, string? RequestNumber, IReadOn
 /// <para>While PHL.exe still issues numbers, the two systems would draw from the same contract-year ranges: before
 /// running both, agree how to keep them apart (open question 107).</para>
 /// </summary>
-public sealed class RequestIntakeService(IDbContextFactory<LimsDbContext> factory, CallerAccess caller)
+public sealed class RequestIntakeService(IDbContextFactory<LimsDbContext> factory, CallerAccess caller, ZaphodOptions? zaphod = null)
 {
     private const string Lab = "HP";
+
+    /// <summary>
+    /// While Zaphod is used for necropsy and pathology it owns studies (Zaphod:OwnsStudies, on unless set off): New
+    /// request then makes no new study or ZAP number, only uses studies read from Zaphod (<see cref="ZaphodService"/>).
+    /// </summary>
+    public bool StudiesFromZaphod => zaphod?.OwnsStudies ?? true;
 
     public Task<bool> CallerCanCreateAsync(CancellationToken ct = default) => caller.AllowsAsync(Policies.CreateRequests, ct);
 
@@ -297,7 +303,7 @@ public sealed class RequestIntakeService(IDbContextFactory<LimsDbContext> factor
     public async Task<IntakePreview> PreviewAsync(NewRequestInput input, CancellationToken ct = default)
     {
         await using var db = await factory.CreateDbContextAsync(ct);
-        var c = await CheckAsync(db, input, ct);
+        var c = await CheckAsync(db, input, StudiesFromZaphod, ct);
         string next;
         var typed = NewRequestRules.NormalizeTypedNumber(input.TypedRequestNumber);
         if (input.IsFollowOn) next = c.FollowOnNumber ?? "(no follow-on letter left)";
@@ -325,7 +331,7 @@ public sealed class RequestIntakeService(IDbContextFactory<LimsDbContext> factor
 
         await using var db = await factory.CreateDbContextAsync(ct);
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-        var c = await CheckAsync(db, input, ct);
+        var c = await CheckAsync(db, input, StudiesFromZaphod, ct);
         if (c.Problems.Count > 0) return IntakeResult.Fail(c.Problems);
         // Human material (human donors, PDX, organoids) is restricted: whoever makes the request must be able to see it.
         var speciesCode = c.Root?.SpeciesCode ?? input.SpeciesCode;
@@ -523,7 +529,7 @@ public sealed class RequestIntakeService(IDbContextFactory<LimsDbContext> factor
         StudyChoice? Study, DateOnly? Due, IReadOnlyList<PricedLine> Estimate, decimal EstimateTotal, PriceCatalog? Catalog, decimal? NasLeftAfter,
         Request? Root, IReadOnlyList<Subject> Origins, string? FollowOnNumber, string? AssignedTo);
 
-    private static async Task<Checked> CheckAsync(LimsDbContext db, NewRequestInput input, CancellationToken ct)
+    private static async Task<Checked> CheckAsync(LimsDbContext db, NewRequestInput input, bool studiesFromZaphod, CancellationToken ct)
     {
         var today = DateOnly.FromDateTime(DateTime.Now);
         var problems = NewRequestRules.Check(input, today).ToList();
@@ -589,7 +595,10 @@ public sealed class RequestIntakeService(IDbContextFactory<LimsDbContext> factor
             study = await db.Studies.AsNoTracking().Where(s => s.ZapNumber == zap)
                 .Select(s => new StudyChoice(s.Id, s.ZapNumber, s.Title, s.Investigator != null ? s.Investigator.LastName : ""))
                 .FirstOrDefaultAsync(ct);
-            if (study is null) problems.Add($"Study {zap} is not in the LIMS. Check the ZAP number, or make a new study.");
+            if (study is null)
+                problems.Add(studiesFromZaphod
+                    ? $"Study {zap} is not in the LIMS. Check the ZAP number; if it was made in Zaphod since the last read, bring studies up to date from Zaphod (Zaphod page)."
+                    : $"Study {zap} is not in the LIMS. Check the ZAP number, or make a new study.");
         }
         if (root?.StudyId is int rootStudy)
             study = await db.Studies.AsNoTracking().Where(s => s.Id == rootStudy)
@@ -597,6 +606,21 @@ public sealed class RequestIntakeService(IDbContextFactory<LimsDbContext> factor
         if (!input.IsFollowOn && input.NewStudy is { } newStudy && NewRequestRules.NormalizeZap(newStudy.ZapNumber) is { } typedZap
             && await db.Studies.AnyAsync(s => s.ZapNumber == typedZap, ct))
             problems.Add($"{typedZap} already exists: choose it as the existing study, or leave the new study's ZAP number blank.");
+        if (studiesFromZaphod && !input.IsFollowOn && input.NewStudy is not null)
+            problems.Add("Zaphod is still used for necropsy and pathology, so studies are made there: make the study in Zaphod, bring studies up to date from Zaphod (Zaphod page), then choose it as an existing study.");
+        if (studiesFromZaphod && !input.IsFollowOn && study is not null && study.Id > 0)
+        {
+            var groupCodes = input.Animals.Select(a => a.GroupCode?.Trim()).Where(x => !string.IsNullOrEmpty(x)).Select(x => x!)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (groupCodes.Count > 0)
+            {
+                var chosenStudyId = study.Id;
+                var knownCodes = await db.StudyGroups.AsNoTracking().Where(x => x.StudyId == chosenStudyId).Select(x => x.GroupCode).ToListAsync(ct);
+                var unknown = groupCodes.Where(x => !knownCodes.Contains(x, StringComparer.OrdinalIgnoreCase)).ToList();
+                if (unknown.Count > 0)
+                    warnings.Add($"{(unknown.Count == 1 ? "Group" : "Groups")} {string.Join(", ", unknown)} {(unknown.Count == 1 ? "is" : "are")} not in {study.ZapNumber} in Zaphod. The LIMS adds {(unknown.Count == 1 ? "it" : "them")} to the study, but Zaphod will not know {(unknown.Count == 1 ? "it" : "them")} until {(unknown.Count == 1 ? "it is" : "they are")} added there too.");
+            }
+        }
         if (!input.IsFollowOn && study is null && input.NewStudy is null && input.Animals.Any(a => !string.IsNullOrWhiteSpace(a.GroupCode)))
             warnings.Add("There is no study, so the animals' groups are not kept. Choose an existing study or a new one to keep them as the study's groups.");
 

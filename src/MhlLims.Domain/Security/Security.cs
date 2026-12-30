@@ -47,6 +47,9 @@ public static class Policies
     /// <summary>Bring the NAS requests up to date from NAS now (it also runs on a schedule on the server).</summary>
     public const string SyncNas = "lims.nas.sync";
 
+    /// <summary>Bring studies, groups and registry investigators up to date from Zaphod now (it can also run on a schedule).</summary>
+    public const string SyncZaphod = "lims.zaphod.sync";
+
     /// <summary>Make new requests (New request page) and add investigators while doing so.</summary>
     public const string CreateRequests = "lims.requests.create";
 
@@ -68,6 +71,7 @@ public static class Policies
         new(SeeHumanTissue, "See restricted human material", [Roles.HumanTissue]),
         new(ManageReferenceData, "Change the code lists (reference data)", [Roles.LabManager]),
         new(SyncNas, "Bring NAS requests up to date from NAS", [Roles.LabStaff, Roles.IhcStaff, Roles.Billing, Roles.LabManager]),
+        new(SyncZaphod, "Bring studies up to date from Zaphod", [Roles.LabStaff, Roles.IhcStaff, Roles.Pathologist, Roles.LabManager]),
         new(CreateRequests, "Make new requests", [Roles.LabStaff, Roles.IhcStaff, Roles.LabManager]),
         new(MoveSamples, "Move MHL numbers through the work areas and complete requests", [Roles.LabStaff, Roles.IhcStaff, Roles.Pathologist, Roles.LabManager]),
         new(EnterCharges, "Add charges by hand and correct or void pending ones", [Roles.LabStaff, Roles.IhcStaff, Roles.Pathologist, Roles.LabManager, Roles.Billing]),

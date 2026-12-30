@@ -19,7 +19,7 @@ public interface IPhlChargeReader
     /// <summary>Where it reads from, for the page ("fr-s-cs-db-05.nih.gov / FASDATA").</summary>
     string Describe();
 
-    Task<IReadOnlyList<PhlChargeRow>> ReadAsync(string lab, DateOnly start, DateOnly end, CancellationToken ct = default);
+    Task<IReadOnlyList<PhlChargeRow>> ReadAsync(string lab, DateOnly firstDay, DateOnly lastDay, CancellationToken ct = default);
 }
 
 /// <summary>
@@ -50,7 +50,7 @@ public sealed class SqlPhlChargeReader(PhlSourceOptions options) : IPhlChargeRea
         }
     }
 
-    public async Task<IReadOnlyList<PhlChargeRow>> ReadAsync(string lab, DateOnly start, DateOnly end, CancellationToken ct = default)
+    public async Task<IReadOnlyList<PhlChargeRow>> ReadAsync(string lab, DateOnly firstDay, DateOnly lastDay, CancellationToken ct = default)
     {
         if (!IsConfigured) throw new InvalidOperationException("PHL.exe's database is not set up (ConnectionStrings:Phl).");
         var csb = new SqlConnectionStringBuilder(options.ConnectionString)
@@ -63,8 +63,8 @@ public sealed class SqlPhlChargeReader(PhlSourceOptions options) : IPhlChargeRea
         await using var command = connection.CreateCommand();
         command.CommandText = Query;
         command.CommandTimeout = 120;
-        command.Parameters.Add(new SqlParameter("@start", SqlDbType.DateTime) { Value = start.ToDateTime(TimeOnly.MinValue) });
-        command.Parameters.Add(new SqlParameter("@after", SqlDbType.DateTime) { Value = end.AddDays(1).ToDateTime(TimeOnly.MinValue) });
+        command.Parameters.Add(new SqlParameter("@start", SqlDbType.DateTime) { Value = firstDay.ToDateTime(TimeOnly.MinValue) });
+        command.Parameters.Add(new SqlParameter("@after", SqlDbType.DateTime) { Value = lastDay.AddDays(1).ToDateTime(TimeOnly.MinValue) });
         command.Parameters.Add(new SqlParameter("@lab", SqlDbType.VarChar, 10) { Value = lab.Trim().ToUpperInvariant() });
         await using var reader = await command.ExecuteReaderAsync(ct);
         var rows = new List<PhlChargeRow>();

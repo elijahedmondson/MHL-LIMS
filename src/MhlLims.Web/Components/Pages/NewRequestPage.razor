@@ -178,8 +178,15 @@ else
                 <span>Study:</span>
                 <label class="inline"><input type="radio" name="studyMode" checked="@(studyMode == "none")" @onchange="@(() => SetStudyModeAsync("none"))" /> None</label>
                 <label class="inline"><input type="radio" name="studyMode" checked="@(studyMode == "existing")" @onchange="@(() => SetStudyModeAsync("existing"))" /> An existing study</label>
-                <label class="inline"><input type="radio" name="studyMode" checked="@(studyMode == "new")" @onchange="@(() => SetStudyModeAsync("new"))" /> A new study</label>
+                @if (!Intake.StudiesFromZaphod)
+                {
+                    <label class="inline"><input type="radio" name="studyMode" checked="@(studyMode == "new")" @onchange="@(() => SetStudyModeAsync("new"))" /> A new study</label>
+                }
             </div>
+            @if (Intake.StudiesFromZaphod)
+            {
+                <p class="hint">Zaphod is still used for necropsy and pathology, so a new study is made in Zaphod; the LIMS reads it from there (<a href="zaphod">Zaphod</a> page).</p>
+            }
             @if (studyMode == "existing")
             {
                 <div class="form-grid">

@@ -1,0 +1,257 @@
+@page "/zaphod"
+@rendermode InteractiveServer
+@using MhlLims.Domain.Core
+@inject ZaphodService Service
+
+<PageTitle>Zaphod · MHL LIMS</PageTitle>
+
+<h1>Zaphod</h1>
+<p class="hint">
+    Zaphod is still used for necropsy and pathology until the LIMS replaces it. Until then the two work side by side:
+    @if (Service.OwnsStudies)
+    {
+        <text>studies (ZAP numbers, titles, investigators and groups) are made in Zaphod and read into the LIMS here, and New request uses them.</text>
+    }
+    else
+    {
+        <text>the LIMS makes studies itself (Zaphod:OwnsStudies is off).</text>
+    }
+    Zaphod finds an animal by its MHL number in PHL.exe's table of MHL numbers, so the numbers the LIMS makes must reach that table (below).
+</p>
+
+<section class="card review">
+    <h2>Bring studies up to date from Zaphod</h2>
+    <p class="muted">
+        Reads Zaphod's studies and groups and the investigator registry (@Service.FeedSource), read-only. New studies, groups and investigators are
+        added; changes Zaphod made to its studies and groups are followed; nothing is deleted.
+    </p>
+    @if (Service.FeedConfigured)
+    {
+        <p>
+            @if (canCheck)
+            {
+                <button class="secondary" @onclick="CheckAsync" disabled="@busy">Check Zaphod</button>
+            }
+            @if (check?.Plan is { HasChanges: true } && canSync)
+            {
+                <button @onclick="SyncAsync" disabled="@busy">@ApplyLabel(check.Plan)</button>
+            }
+            @if (!canSync)
+            {
+                <span class="muted"> @(Service.IsReadOnly ? "This copy is read-only, so it can only check." : "Your roles cannot bring studies up to date from Zaphod.")</span>
+            }
+        </p>
+    }
+    else
+    {
+        <p class="problems">Zaphod is not set up for this copy of the LIMS (ConnectionStrings:Zaphod for the ZAPHOD database, and ConnectionStrings:Phl or Nas for FASDATA).</p>
+    }
+    @if (busy) { <p class="muted">Reading Zaphod…</p> }
+    @if (message is not null) { <p class="ok">@message</p> }
+    @if (check is not null)
+    {
+        foreach (var p in check.Problems)
+        {
+            <p class="problems">@p</p>
+        }
+        if (check.Plan is { } plan)
+        {
+            <p>@Summary(plan)</p>
+            @if (plan.Issues.Count > 0)
+            {
+                <ul class="warnings">
+                    @foreach (var i in plan.Issues) { <li>@i</li> }
+                </ul>
+            }
+            @if (plan.Studies.Count > 0)
+            {
+                <table class="grid">
+                    <thead><tr><th>ZAP#</th><th>What</th><th>Title</th><th>Investigator (registry #)</th><th>Changes</th></tr></thead>
+                    <tbody>
+                        @foreach (var s in plan.Studies.Take(200))
+                        {
+                            <tr>
+                                <td>@s.Record.ZapNumber</td>
+                                <td>@(s.Kind == ZaphodPlanKind.Add ? "new" : "changed")</td>
+                                <td>@s.Record.Title</td>
+                                <td>@s.Record.InvesNo @if (s.InvestigatorUnknown) { <span class="badge" title="Not in the registry: the placeholder investigator is used">not in registry</span> }</td>
+                                <td class="muted">
+                                    @foreach (var c in s.Changes)
+                                    {
+                                        <div>@ChangeText(c)</div>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                @if (plan.Studies.Count > 200) { <p class="muted">The first 200 of @plan.Studies.Count are shown.</p> }
+            }
+            @if (plan.Groups.Any(g => g.Kind == ZaphodPlanKind.Update))
+            {
+                <h3>Groups Zaphod changed</h3>
+                <table class="grid">
+                    <thead><tr><th>ZAP#</th><th>Group</th><th>Changes</th></tr></thead>
+                    <tbody>
+                        @foreach (var g in plan.Groups.Where(g => g.Kind == ZaphodPlanKind.Update).Take(200))
+                        {
+                            <tr>
+                                <td>@g.Record.ZapNumber</td>
+                                <td>@g.Record.GroupCode</td>
+                                <td class="muted">
+                                    @foreach (var c in g.Changes)
+                                    {
+                                        <div>@ChangeText(c)</div>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        }
+    }
+</section>
+
+<section class="card review">
+    <h2>MHL numbers Zaphod can find</h2>
+    <p class="muted">
+        Zaphod looks each MHL number up in PHL.exe's table of MHL numbers (FASDATA phl_phl_no). Once the LIMS makes the numbers, they reach that
+        table only if C&amp;SS copies them there (tools/zaphod-bridge), or if Zaphod is changed to read the LIMS's copy (zaphod.phl_phl_no in the
+        LIMS database); see open question 107. This lists the MHL numbers the LIMS made on requests with a study, received in the last
+        @days days, that the table does not have yet, so Zaphod would answer "PHL Number Not Found".
+    </p>
+    <p>
+        @if (canCheck)
+        {
+            <button class="secondary" @onclick="CheckNumbersAsync" disabled="@busy">Check MHL numbers</button>
+        }
+    </p>
+    @if (numbers is not null)
+    {
+        foreach (var p in numbers.Problems)
+        {
+            <p class="problems">@p</p>
+        }
+        if (numbers.Problems.Count == 0)
+        {
+            <p class="@(numbers.Missing.Count == 0 ? "ok" : "warn")">@NumbersSummary(numbers)</p>
+            @if (numbers.Missing.Count > 0)
+            {
+                <table class="grid">
+                    <thead><tr><th>Request</th><th>Received</th><th>MHL#</th><th>ZAP#</th></tr></thead>
+                    <tbody>
+                        @foreach (var m in numbers.Missing.Take(300))
+                        {
+                            <tr>
+                                <td><a href="@($"requests/{m.RequestId}")">@m.RequestNumber</a></td>
+                                <td>@m.ReceivedDate.ToString("yyyy-MM-dd")</td>
+                                <td>@m.MhlNumber</td>
+                                <td>@m.ZapNumber</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                @if (numbers.Missing.Count > 300) { <p class="muted">The first 300 of @numbers.Missing.Count are shown.</p> }
+            }
+        }
+    }
+</section>
+
+@code {
+    private const int days = 120;
+    private bool canSync;
+    private bool canCheck;
+    private bool busy;
+    private ZaphodCheck? check;
+    private ZaphodNumbersCheck? numbers;
+    private string? message;
+
+    protected override async Task OnInitializedAsync()
+    {
+        canSync = await Service.CallerCanSyncAsync();
+        canCheck = await Service.CallerCanCheckAsync();
+    }
+
+    private async Task CheckAsync()
+    {
+        busy = true;
+        message = null;
+        try
+        {
+            check = await Service.CheckAsync();
+        }
+        catch (Exception ex)
+        {
+            check = new ZaphodCheck(null, Service.FeedSource, [$"The check failed: {ex.Message}"]);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task SyncAsync()
+    {
+        busy = true;
+        try
+        {
+            ZaphodSyncResult result;
+            try
+            {
+                result = await Service.SyncAsync();
+            }
+            catch (Exception ex)
+            {
+                result = ZaphodSyncResult.Fail($"The sync failed: {ex.Message}");
+            }
+            if (result.Ok)
+            {
+                message = $"Done: {result.StudiesAdded} studies added, {result.StudiesChanged} changed; {result.GroupsAdded} groups added, {result.GroupsChanged} changed; " +
+                          $"{result.InvestigatorsAdded} investigators added, {result.InvestigatorsLinked} linked to the registry.";
+                check = null;
+            }
+            else
+            {
+                check = new ZaphodCheck(null, Service.FeedSource, result.Problems);
+            }
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task CheckNumbersAsync()
+    {
+        busy = true;
+        try
+        {
+            numbers = await Service.CheckNumbersAsync(days);
+        }
+        catch (Exception ex)
+        {
+            numbers = new ZaphodNumbersCheck(0, [], DateOnly.FromDateTime(DateTime.Today), [$"The check failed: {ex.Message}"]);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private static string ApplyLabel(ZaphodSyncPlan p) =>
+        $"Apply: {p.StudiesAdded} new and {p.StudiesChanged} changed studies, {p.GroupsAdded + p.GroupsChanged} groups, {p.InvestigatorsAdded + p.InvestigatorsLinked} investigators";
+
+    private static string Summary(ZaphodSyncPlan p) =>
+        $"{p.StudiesRead:N0} studies, {p.GroupsRead:N0} groups and {p.RegistryRead:N0} registry investigators read. " +
+        $"Studies: {p.StudiesAdded} new, {p.StudiesChanged} changed. Groups: {p.GroupsAdded} new, {p.GroupsChanged} changed. " +
+        $"Investigators: {p.InvestigatorsAdded} new, {p.InvestigatorsLinked} made in the LIMS that get their registry number." +
+        (p.HasChanges ? string.Empty : " The LIMS is up to date.");
+
+    private static string ChangeText(NasFieldChange c) => $"{c.Field}: {c.Before ?? "(blank)"} → {c.After ?? "(blank)"}";
+
+    private static string NumbersSummary(ZaphodNumbersCheck n) =>
+        n.Checked == 0 ? $"The LIMS made no MHL numbers on requests with a study since {n.Since:yyyy-MM-dd}."
+        : n.Missing.Count == 0 ? $"All {n.Checked} MHL numbers the LIMS made on requests with a study since {n.Since:yyyy-MM-dd} are in FASDATA: Zaphod can find them."
+        : $"{n.Missing.Count} of the {n.Checked} MHL numbers the LIMS made on requests with a study since {n.Since:yyyy-MM-dd} are not in FASDATA, so Zaphod cannot find them yet.";
+}

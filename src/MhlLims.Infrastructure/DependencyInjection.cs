@@ -14,9 +14,11 @@ public static class DependencyInjection
     /// <paramref name="nasConnectionString"/>: where NAS's feed is read (FASDATA); null when this copy has none.
     /// <paramref name="phlConnectionString"/>: where PHL.exe's charges are read for the parallel billing comparison
     /// (FASDATA too); null means the NAS connection string is used.
+    /// <paramref name="zaphodConnectionString"/>: Zaphod's database, read for its studies while Zaphod is in use;
+    /// <paramref name="zaphodOwnsStudies"/>: Zaphod still makes the studies (New request then makes none).
     /// </summary>
     public static IServiceCollection AddLimsInfrastructure(this IServiceCollection services, string connectionString, bool readOnly = false,
-        string? nasConnectionString = null, string? phlConnectionString = null)
+        string? nasConnectionString = null, string? phlConnectionString = null, string? zaphodConnectionString = null, bool zaphodOwnsStudies = true)
     {
         void Configure(IServiceProvider sp, DbContextOptionsBuilder options)
         {
@@ -54,6 +56,11 @@ public static class DependencyInjection
         services.AddSingleton(new PhlSourceOptions(string.IsNullOrWhiteSpace(phl) ? null : phl));
         services.AddSingleton<IPhlChargeReader, SqlPhlChargeReader>();
         services.AddScoped<ParallelBillingService>();
+        services.AddSingleton(new ZaphodOptions(zaphodOwnsStudies));
+        services.AddSingleton(new ZaphodSourceOptions(string.IsNullOrWhiteSpace(zaphodConnectionString) ? null : zaphodConnectionString,
+            string.IsNullOrWhiteSpace(phl) ? null : phl));
+        services.AddSingleton<IZaphodFeedReader, SqlZaphodFeedReader>();
+        services.AddScoped<ZaphodService>();
         return services;
     }
 }
