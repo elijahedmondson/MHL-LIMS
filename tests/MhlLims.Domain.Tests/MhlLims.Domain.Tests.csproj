@@ -20,5 +20,8 @@
     <None Include="..\..\src\SeedData\price-list-CY2027.json" Link="TestData\price-list-CY2027.json" CopyToOutputDirectory="PreserveNewest" />
     <!-- Inputs and expected outputs from the pilot's JavaScript rules (tools/rules-reference/make_golden.mjs). -->
     <None Include="..\..\tools\rules-reference\golden\ihc-pathology-golden.json" Link="TestData\ihc-pathology-golden.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The pilot's sample animal lists (made by tools/animal-list-samples), read by the animal list tests. -->
+    <None Include="..\..\pilot\samples\animal-lists\Abernathy-animal-list.xlsx" Link="TestData\animal-lists\Abernathy-animal-list.xlsx" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\pilot\samples\animal-lists\animal-list-with-problems.csv" Link="TestData\animal-lists\animal-list-with-problems.csv" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

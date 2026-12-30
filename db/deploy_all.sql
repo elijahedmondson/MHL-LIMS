@@ -8,8 +8,8 @@
 
    (-I turns on QUOTED_IDENTIFIER, which filtered indexes need.)
    In SSMS: Query > SQLCMD Mode, and set DbPath below to the full path of this folder. The scripts are written for
-   SQL Server 2019 or later and an empty database. They are not migrations;
-   see README.md for how schema changes are handled.
+   SQL Server 2019 or later and an empty database. Scripts from 140 on are idempotent and are also listed in
+   upgrade.sql, which brings an existing database up to date.
    ============================================================================= */
 :on error exit
 :setvar DbPath "."
@@ -28,4 +28,6 @@ GO
 :r $(DbPath)\110_seed_price_list_CY2027.sql
 :r $(DbPath)\120_seed_pathology_dictionary.sql
 :r $(DbPath)\130_seed_ihc_catalog.sql
+-- Later changes (idempotent; also listed in upgrade.sql for existing databases)
+:r $(DbPath)\140_subject_details.sql
 PRINT N'MHL LIMS database deployed.';

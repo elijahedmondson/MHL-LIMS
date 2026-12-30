@@ -46,6 +46,14 @@ else if (detail is not null)
         </p>
     }
 
+    <AuthorizeView Policy="@Policies.CreateRequests">
+        @if (detail.Status != "Cancelled" && detail.Subjects.Count > 0)
+        {
+            <p><a class="button-link" href="@($"requests/new?followOf={detail.RequestId}")">Make a follow-on request</a>
+               <span class="muted">more work on these animals, keeping their MHL numbers</span></p>
+        }
+    </AuthorizeView>
+
     <section class="cards">
         <div class="card">
             <h2>Investigator</h2>
@@ -56,6 +64,10 @@ else if (detail is not null)
             <h2>Funding</h2>
             <p>NAS# @(detail.NasNumber ?? "none") @if (detail.NasStatus is not null) { <span class="muted">(@detail.NasStatus)</span> }</p>
             <p class="muted">Project @(detail.ProjectNumber ?? "none")</p>
+            @if (detail.EstimateTotal > 0)
+            {
+                <p>Estimate @detail.EstimateTotal.ToString("C")</p>
+            }
             @if (detail.NasAuthorized is not null)
             {
                 <p>Authorized @detail.NasAuthorized.Value.ToString("C")</p>

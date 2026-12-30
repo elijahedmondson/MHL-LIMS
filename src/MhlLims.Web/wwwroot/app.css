@@ -63,3 +63,15 @@ input.name { width: 100%; min-width: 14rem; }
 input.small-number { width: 5rem; text-align: right; }
 .add-row input, .grid input:not([type=checkbox]), .grid select { padding: .3rem .45rem; border: 1px solid var(--line); border-radius: 4px; }
 .description { white-space: pre-wrap; max-width: 60rem; }
+.step { margin: 1rem 0; }
+label.block { display: flex; flex-direction: column; gap: .2rem; font-size: .9rem; color: var(--muted); margin-top: .5rem; }
+label.block textarea, .form-grid select { padding: .45rem .6rem; border: 1px solid var(--line); border-radius: 6px; font: inherit; color: var(--ink); }
+ul.choices { list-style: none; padding: 0; }
+ul.choices li { padding: .2rem 0; }
+details summary { cursor: pointer; color: var(--teal); margin: .4rem 0; }
+a.button-link { display: inline-block; background: var(--teal); color: #fff; text-decoration: none; border-radius: 6px; padding: .4rem .9rem; margin-right: .5rem; }
+.study-choice { display: flex; flex-wrap: wrap; gap: .4rem 0; align-items: center; margin-top: .6rem; }
+.study-choice > span { color: var(--muted); font-size: .9rem; }
+.upload { margin-top: .6rem; font-size: .9rem; color: var(--muted); }
+.list-result { margin-top: .6rem; border-color: var(--teal); }
+.grid tr.problem-row td { background: #fdecea; }

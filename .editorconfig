@@ -19,3 +19,8 @@ csharp_prefer_braces = when_multiline:suggestion
 [tests/**/*.cs]
 dotnet_diagnostic.CA1707.severity = none
 dotnet_diagnostic.CA1861.severity = none
+
+# Logging: the app logs little, so the LoggerMessage source generator would add ceremony for no measurable gain.
+[*.cs]
+dotnet_diagnostic.CA1848.severity = none
+dotnet_diagnostic.CA1873.severity = none

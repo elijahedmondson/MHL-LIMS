@@ -11,6 +11,9 @@
                 <NavLink href="/admin/price-lists">Price lists</NavLink>
                 <NavLink href="/admin/reference-data">Reference data</NavLink>
             </AuthorizeView>
+            <AuthorizeView Policy="@Policies.CreateRequests">
+                <NavLink href="/requests/new">New request</NavLink>
+            </AuthorizeView>
             <AuthorizeView Policy="@Policies.ManageUsers">
                 <NavLink href="/admin/users">Users</NavLink>
             </AuthorizeView>

@@ -135,6 +135,7 @@ public class Request : IHasModifiedBy
     public string? TissueDisposition { get; set; }
     /// <summary>A follow-on request (270123A) on MHL numbers of its first request (270123): that request's id.</summary>
     public int? FollowOfRequestId { get; set; }
+    public string? AnimalListFile { get; set; }   // the investigator's spreadsheet the animals came from
     public bool IsLegacy { get; set; }
     public string ModifiedBy { get; set; } = string.Empty;
     public byte[]? RowVer { get; set; }
@@ -219,6 +220,13 @@ public class Subject : IHasModifiedBy
     public int? OriginSubjectId { get; set; }
     public int? PassageNumber { get; set; }
     public string? HostStrain { get; set; }
+    // From the investigator's animal list (db/140_subject_details.sql). Kept on the animal's first line.
+    public string? Strain { get; set; }
+    public string? Cage { get; set; }
+    public string? Age { get; set; }
+    public string? Notes { get; set; }
+    public DateOnly? RequestedNecropsyDate { get; set; }
+    public string? TissuesWanted { get; set; }
     public SubjectStatus Status { get; set; } = SubjectStatus.Active;
     public bool IsLegacy { get; set; }
     public string ModifiedBy { get; set; } = string.Empty;

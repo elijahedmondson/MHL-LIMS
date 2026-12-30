@@ -114,6 +114,7 @@ internal sealed class RequestConfiguration : IEntityTypeConfiguration<Request>
         b.Property(x => x.SpeciesCode).HasMaxLength(10);
         b.Property(x => x.FixativeCode).HasMaxLength(20);
         b.Property(x => x.TissueDisposition).HasMaxLength(200);
+        b.Property(x => x.AnimalListFile).HasMaxLength(200);
         b.Property(x => x.ModifiedBy).HasMaxLength(100);
         b.Property(x => x.RowVer).IsRowVersion();
         b.HasOne(x => x.Investigator).WithMany().HasForeignKey(x => x.InvestigatorId);
@@ -153,6 +154,11 @@ internal sealed class SubjectConfiguration : IEntityTypeConfiguration<Subject>
         b.Property(x => x.Genotype).HasMaxLength(200);
         b.Property(x => x.PriorityCode).HasMaxLength(1).IsFixedLength();
         b.Property(x => x.HostStrain).HasMaxLength(100);
+        b.Property(x => x.Strain).HasMaxLength(100);
+        b.Property(x => x.Cage).HasMaxLength(30);
+        b.Property(x => x.Age).HasMaxLength(30);
+        b.Property(x => x.Notes).HasMaxLength(500);
+        b.Property(x => x.TissuesWanted).HasMaxLength(300);
         b.Property(x => x.Status).HasUpperCaseEnumConversion(20);
         b.Property(x => x.ModifiedBy).HasMaxLength(100);
         b.Property(x => x.RowVer).IsRowVersion();

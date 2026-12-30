@@ -33,7 +33,8 @@ public sealed record RequestDetail(
     RequestSummary? FollowOf, IReadOnlyList<RequestSummary> FollowOns,
     IReadOnlyList<SubjectRow> Subjects,
     IReadOnlyList<SectionCharges> Charges,
-    decimal ChargedTotal);
+    decimal ChargedTotal,
+    decimal EstimateTotal);
 
 /// <summary>One request line for the same animal (the first line, and any follow-on or copied lines).</summary>
 public sealed record AnimalLine(int SubjectId, int RequestId, string RequestNumber, string LabCode, string RequestStatus,
@@ -66,7 +67,8 @@ public sealed record SubjectDetail(
     IReadOnlyList<TrackingRow> Tracking,
     NecropsyView? Necropsy,
     PathologyView? Pathology,
-    IReadOnlyList<ChargeRow> Charges);
+    IReadOnlyList<ChargeRow> Charges,
+    string? Strain = null, string? Cage = null, string? Age = null, string? Notes = null, DateOnly? RequestedNecropsyDate = null, string? TissuesWanted = null);
 
 /// <summary>
 /// The unified lookup: find a request by request number, MHL#, animal number, ZAP#, NAS# or investigator, then show
@@ -214,6 +216,8 @@ public sealed class LookupService(LimsDbContext db)
             .OrderBy(s => s.SectionCode, StringComparer.Ordinal)
             .ToList();
 
+        var estimateTotal = await db.EstimateLines.AsNoTracking().Where(e => e.RequestId == requestId).SumAsync(e => (decimal?)e.Amount, ct) ?? 0m;
+
         // One NAS request often funds several requests: what is left is the authorization less all of their charges.
         decimal? nasCharged = null;
         var nasRequests = 0;
@@ -254,7 +258,7 @@ public sealed class LookupService(LimsDbContext db)
             nasCharged, nasRequests,
             r.Project?.CostpointProjectId, r.Study?.ZapNumber, r.Study?.Title,
             areas, followOf, followOns,
-            subjects, bySection, bySection.Sum(s => s.Amount));
+            subjects, bySection, bySection.Sum(s => s.Amount), estimateTotal);
     }
 
     public async Task<SubjectDetail?> GetSubjectDetailAsync(int subjectId, CancellationToken ct = default)
@@ -394,7 +398,9 @@ public sealed class LookupService(LimsDbContext db)
             s.BirthDate ?? first.BirthDate, s.DeathDate ?? first.DeathDate, s.Status.ToString(), s.IsLegacy,
             s.RequestId, s.Request.RequestNumber, s.Request.Investigator?.DisplayName ?? "(unknown)",
             study?.ZapNumber, study?.Title, group?.GroupCode, group?.Name,
-            lines, tracking, necropsyView, pathologyView, charges);
+            lines, tracking, necropsyView, pathologyView, charges,
+            s.Strain ?? first.Strain, s.Cage ?? first.Cage, s.Age ?? first.Age, s.Notes ?? first.Notes,
+            s.RequestedNecropsyDate ?? first.RequestedNecropsyDate, s.TissuesWanted ?? first.TissuesWanted);
     }
 
     // ---------- helpers ----------

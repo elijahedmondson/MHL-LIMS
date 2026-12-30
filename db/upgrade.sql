@@ -1,0 +1,15 @@
+/* =============================================================================
+   MHL LIMS  -  upgrade.sql
+   Brings an existing database up to date with the schema scripts added after it was built. Every script listed
+   here is IDEMPOTENT (it checks before it changes anything), so this can be run any number of times.
+   migration\scripts\Initialize-StageDatabase.ps1 runs it on every run against a database that already has the
+   LIMS schema. A new schema change: write a new numbered idempotent script, and add it to BOTH deploy_all.sql and
+   this file.
+   ============================================================================= */
+:on error exit
+:setvar DbPath "."
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+GO
+:r $(DbPath)\140_subject_details.sql
+PRINT N'MHL LIMS schema upgrades applied.';

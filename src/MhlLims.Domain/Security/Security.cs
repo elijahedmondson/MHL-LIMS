@@ -47,6 +47,9 @@ public static class Policies
     /// <summary>Bring the NAS requests up to date from NAS now (it also runs on a schedule on the server).</summary>
     public const string SyncNas = "lims.nas.sync";
 
+    /// <summary>Make new requests (New request page) and add investigators while doing so.</summary>
+    public const string CreateRequests = "lims.requests.create";
+
     public static IReadOnlyList<Policy> All { get; } =
     [
         new(View, "Search and view records",
@@ -56,6 +59,7 @@ public static class Policies
         new(SeeHumanTissue, "See restricted human material", [Roles.HumanTissue]),
         new(ManageReferenceData, "Change the code lists (reference data)", [Roles.LabManager]),
         new(SyncNas, "Bring NAS requests up to date from NAS", [Roles.LabStaff, Roles.IhcStaff, Roles.Billing, Roles.LabManager]),
+        new(CreateRequests, "Make new requests", [Roles.LabStaff, Roles.IhcStaff, Roles.LabManager]),
     ];
 
     public static Policy Get(string name) =>

@@ -25,7 +25,18 @@ else if (detail is not null)
         @if (detail.Genotype is not null) { <text> · @detail.Genotype</text> }
         @if (detail.BirthDate is not null) { <text> · born @detail.BirthDate.Value.ToString("yyyy-MM-dd")</text> }
         @if (detail.DeathDate is not null) { <text> · died @detail.DeathDate.Value.ToString("yyyy-MM-dd")</text> }
+        @if (detail.Strain is not null) { <text> · strain @detail.Strain</text> }
+        @if (detail.Age is not null) { <text> · age @detail.Age</text> }
+        @if (detail.Cage is not null) { <text> · cage @detail.Cage</text> }
     </p>
+    @if (detail.RequestedNecropsyDate is not null || detail.TissuesWanted is not null || detail.Notes is not null)
+    {
+        <p class="family">
+            @if (detail.RequestedNecropsyDate is not null) { <text>Necropsy wanted on @detail.RequestedNecropsyDate.Value.ToString("yyyy-MM-dd"). </text> }
+            @if (detail.TissuesWanted is not null) { <text>Tissues: @detail.TissuesWanted. </text> }
+            @if (detail.Notes is not null) { <text>Notes: @detail.Notes</text> }
+        </p>
+    }
 
     <section class="cards">
         <div class="card">

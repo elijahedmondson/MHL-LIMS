@@ -9,7 +9,8 @@
     not keep every bulk load) and the server's own compatibility level, and marked as made by this script
     (database extended property MhlLimsCreatedBy).
   * The schema is built once; when db\deploy_all.sql finishes, the database is marked MhlLimsSchema. Later runs
-    see the mark, skip the schema and only re-run 000_support.sql (which can be run any number of times).
+    see the mark and run db\upgrade.sql instead, which applies schema changes added since (every script in it can
+    be run any number of times), then re-run 000_support.sql (also repeatable).
   * A database with tables but no MhlLimsSchema mark (a build that failed half way, or someone else's database)
     is never built on: the script stops and says what to do.
   * -Recreate drops the database first and builds it again (asks you to type its name). Use it after a failed
@@ -52,6 +53,7 @@ if ($Database -and $config.ContainsKey('Stage') -and $config.Stage) {
 $target = Get-StageTarget $config
 $db = $target.Database                       # validated: letters, digits, underscore only
 $deployFile = (Resolve-Path -LiteralPath (Join-Path $here '..\..\db\deploy_all.sql')).Path
+$upgradeFile = (Resolve-Path -LiteralPath (Join-Path $here '..\..\db\upgrade.sql')).Path
 $supportFile = (Resolve-Path -LiteralPath (Join-Path $here '..\sql\000_support.sql')).Path
 $outRoot = Join-Path $here '..\out\runs'
 New-Item -ItemType Directory -Force -Path $outRoot | Out-Null
@@ -129,7 +131,9 @@ try {
     $userTables = [int](Invoke-Scalar $cn 'SELECT COUNT(*) FROM sys.tables WHERE is_ms_shipped = 0' $null)
     $schemaMark = Invoke-Scalar $cn "SELECT CAST(value AS nvarchar(400)) FROM sys.extended_properties WHERE class = 0 AND name = N'MhlLimsSchema'" $null
     if ($null -ne $schemaMark -and -not ($schemaMark -is [System.DBNull])) {
-        Write-Host "   LIMS schema already built ($schemaMark); skipping db\deploy_all.sql"
+        Write-Host "   LIMS schema already built ($schemaMark); applying schema changes added since (db\upgrade.sql)"
+        try { Invoke-SqlcmdScript $cn $upgradeFile (New-RunDirectory $outRoot $upgradeFile) 20 }
+        catch { throw "Applying the schema changes failed: $($_.Exception.Message) Send the log to the LIMS team." }
     }
     elseif ($userTables -gt 0) {
         throw "Database $db has $userTables tables but no finished LIMS schema: an earlier build stopped half way, or it is not this project's database. If Initialize-StageDatabase.ps1 created it, run again with -Recreate; otherwise choose another Stage.Database name."

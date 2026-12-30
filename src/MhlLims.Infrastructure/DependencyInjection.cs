@@ -42,6 +42,7 @@ public static class DependencyInjection
         services.AddSingleton(new NasFeedOptions(string.IsNullOrWhiteSpace(nasConnectionString) ? null : nasConnectionString));
         services.AddSingleton<INasFeedReader, SqlNasFeedReader>();
         services.AddScoped<NasService>();
+        services.AddScoped<RequestIntakeService>();
         return services;
     }
 }

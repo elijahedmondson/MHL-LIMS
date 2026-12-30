@@ -1,0 +1,670 @@
+@page "/requests/new"
+@rendermode InteractiveServer
+@using System.Globalization
+@using MhlLims.Domain.Core
+@inject RequestIntakeService Intake
+@inject NavigationManager Nav
+
+<PageTitle>New request · MHL LIMS</PageTitle>
+
+<h1>@(plan is null ? "New request" : $"Follow-on request {plan.NextNumber} of {plan.RootNumber}")</h1>
+@if (!allowed)
+{
+    <p class="muted">@(Intake.IsReadOnly ? "This copy of the LIMS is read-only: requests cannot be made here." : "Your roles do not include making requests (staff, IHC staff or lab manager).")</p>
+}
+else if (options is null)
+{
+    <p>Loading…</p>
+}
+else
+{
+    @if (plan is null)
+    {
+        <p class="hint">Fill in the sections, check the request, then create it. The request number and MHL numbers are given when it is created.</p>
+    }
+    else
+    {
+        <p class="hint">
+            More work on animals of request <a href="@($"requests/{plan.RootId}")">@plan.RootNumber</a>: the follow-on keeps their MHL numbers,
+            species, fixative and study, and has its own NAS request, work and charges. Each animal's necropsy and pathology stay with its first request.
+        </p>
+    }
+
+    @* ---------------- 1. NAS ---------------- *@
+    <section class="card step">
+        <h2>1. Who pays: NAS request</h2>
+        @if (nas is not null)
+        {
+            <p>
+                <strong>@nas.DisplayId</strong> · @nas.Requester @if (nas.Supervisor is not null) { <span class="muted">(supervisor @nas.Supervisor)</span> }
+                · @(nas.Status ?? "no status") · authorized @Money(nas.Authorized) · left @Money(nas.Left)
+                <button class="secondary small" @onclick="ClearNas">Change</button>
+            </p>
+            @if (nas.WorkEnded) { <p class="warn">NAS marks the work on this NAS request as completed or cancelled.</p> }
+        }
+        else if (!noCharge)
+        {
+            <div class="search">
+                <input @bind="nasSearch" @bind:event="oninput" @onkeydown="NasKeyAsync" placeholder="NAS number (CS…) or requester's last name" />
+                <button class="secondary" @onclick="FindNasAsync">Find</button>
+            </div>
+            @if (nasResults.Count > 0)
+            {
+                <table class="grid">
+                    <thead><tr><th>NAS#</th><th>Requester</th><th>Project</th><th>Status</th><th class="num">Left</th><th></th></tr></thead>
+                    <tbody>
+                        @foreach (var n in nasResults)
+                        {
+                            <tr class="@(n.WorkEnded ? "inactive-row" : "")">
+                                <td>@n.DisplayId</td><td>@n.Requester</td><td>@n.Project</td><td>@n.Status</td><td class="num">@Money(n.Left)</td>
+                                <td><button class="small" @onclick="() => ChooseNasAsync(n)">Choose</button></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            else if (nasSearched)
+            {
+                <p class="muted">No NAS request matches. If it was authorized today, bring NAS up to date on the NAS page.</p>
+            }
+        }
+        <p><label class="inline"><input type="checkbox" @bind="noCharge" @bind:after="NoChargeChangedAsync" /> No charge (no NAS request)</label></p>
+    </section>
+
+    @* ---------------- 2. Investigator ---------------- *@
+    <section class="card step">
+        <h2>2. Investigator</h2>
+        @if (investigator is not null)
+        {
+            <p>
+                <strong>@investigator.Name</strong> @if (investigator.Email is not null) { <span class="muted">@investigator.Email</span> }
+                @if (!investigator.IsActive) { <span class="badge">inactive</span> }
+                <button class="secondary small" @onclick="ClearInvestigator">Change</button>
+            </p>
+        }
+        else
+        {
+            <div class="search">
+                <input @bind="invSearch" @bind:event="oninput" @onkeydown="InvKeyAsync" placeholder="Investigator's last name" />
+                <button class="secondary" @onclick="FindInvestigatorsAsync">Find</button>
+            </div>
+            @if (invResults.Count > 0)
+            {
+                <ul class="choices">
+                    @foreach (var i in invResults)
+                    {
+                        <li>
+                            <button class="small" @onclick="() => ChooseInvestigatorAsync(i)">Choose</button>
+                            @i.Name <span class="muted">@i.Email @i.Division @(i.IsActive ? "" : "(inactive)")</span>
+                        </li>
+                    }
+                </ul>
+            }
+            <details>
+                <summary>Not there? Add a new investigator</summary>
+                <div class="form-grid">
+                    <label>Last name <input @bind="newLast" /></label>
+                    <label>First name <input @bind="newFirst" /></label>
+                    <label>Email <input @bind="newEmail" /></label>
+                </div>
+                <p><button class="secondary" @onclick="AddInvestigatorAsync" disabled="@busy">Add investigator</button></p>
+            </details>
+        }
+    </section>
+
+    @* ---------------- 3. The request ---------------- *@
+    <section class="card step">
+        <h2>3. The request</h2>
+        <div class="form-grid">
+            <label>Request type
+                <select @bind="typeCode" @bind:after="TypeChangedAsync">
+                    <option value="">Choose…</option>
+                    @foreach (var t in options.RequestTypes)
+                    {
+                        <option value="@t.Code">@t.Code: @t.Name</option>
+                    }
+                </select>
+            </label>
+            <label>Received <input type="date" @bind="received" @bind:after="PreviewAsync" /></label>
+            <label>Priority
+                <select @bind="priority" @bind:after="PreviewAsync">
+                    <option value="R">Routine</option>
+                    <option value="P">Priority</option>
+                    <option value="S">STAT (half the turnaround, no surcharge)</option>
+                </select>
+            </label>
+            @if (plan is null)
+            {
+            <label>Species
+                <select @bind="species" @bind:after="PreviewAsync">
+                    @foreach (var s in options.Species)
+                    {
+                        <option value="@s.Code">@s.Name</option>
+                    }
+                </select>
+            </label>
+            <label>Fixative
+                <select @bind="fixative" @bind:after="PreviewAsync">
+                    @foreach (var f in options.Fixatives)
+                    {
+                        <option value="@f.Code">@f.Name</option>
+                    }
+                </select>
+            </label>
+            <label>Tissue afterwards
+                <select @bind="disposition" @bind:after="PreviewAsync">
+                    <option value="">Not said</option>
+                    @foreach (var d in NewRequestRules.TissueDispositions)
+                    {
+                        <option value="@d.Code">@d.Name</option>
+                    }
+                </select>
+            </label>
+            <label>Request number (only for a PHL.exe number) <input @bind="typedNumber" @bind:after="PreviewAsync" placeholder="leave blank for the next number" /></label>
+            }
+        </div>
+        @if (plan is null)
+        {
+            <div class="study-choice">
+                <span>Study:</span>
+                <label class="inline"><input type="radio" name="studyMode" checked="@(studyMode == "none")" @onchange="@(() => SetStudyModeAsync("none"))" /> None</label>
+                <label class="inline"><input type="radio" name="studyMode" checked="@(studyMode == "existing")" @onchange="@(() => SetStudyModeAsync("existing"))" /> An existing study</label>
+                <label class="inline"><input type="radio" name="studyMode" checked="@(studyMode == "new")" @onchange="@(() => SetStudyModeAsync("new"))" /> A new study</label>
+            </div>
+            @if (studyMode == "existing")
+            {
+                <div class="form-grid">
+                    <label>ZAP# <input @bind="zap" @bind:after="PreviewAsync" placeholder="ZAP2215" /></label>
+                </div>
+            }
+            else if (studyMode == "new")
+            {
+                <div class="form-grid">
+                    <label>Title <input @bind="newStudyTitle" @bind:after="PreviewAsync" /></label>
+                    <label>ZAP# (blank for the next one) <input @bind="newStudyZap" @bind:after="PreviewAsync" /></label>
+                    <label>ACUC protocol (optional) <input @bind="newStudyAcuc" /></label>
+                </div>
+            }
+        }
+        else
+        {
+            <p class="muted">Species @(plan.SpeciesCode ?? "not recorded"), fixative @(plan.FixativeCode ?? "not recorded"), study @(plan.ZapNumber ?? "none"): as on @plan.RootNumber.</p>
+        }
+        <label class="block">Description <textarea rows="3" @bind="description"></textarea></label>
+    </section>
+
+    @* ---------------- 4. Animals ---------------- *@
+    <section class="card step">
+        <h2>4. Animals or samples</h2>
+        @if (plan is not null)
+        {
+            <p>
+                Choose the animals the follow-on is for (@chosen.Count of @plan.Lines.Count).
+                <button class="secondary small" @onclick="ChooseAllAsync">All</button>
+                <button class="secondary small" @onclick="ChooseNoneAsync">None</button>
+            </p>
+            <table class="grid">
+                <thead><tr><th></th><th>MHL#</th><th>Animal</th><th>Sex</th><th>Group</th><th>On requests</th></tr></thead>
+                <tbody>
+                    @foreach (var l in plan.Lines)
+                    {
+                        <tr>
+                            <td><input type="checkbox" checked="@chosen.Contains(l.SubjectId)" @onchange="e => ToggleLineAsync(l.SubjectId, e)" /></td>
+                            <td>@l.PhlNumber</td><td>@l.AnimalNumber</td><td>@l.Sex</td><td>@l.GroupCode</td><td class="muted">@l.Requests</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+        else
+        {
+        <div class="form-grid">
+            <label>How many MHL numbers <input type="number" min="1" max="@NewRequestRules.MaxSubjects" @bind="count" @bind:after="CountChangedAsync" /></label>
+        </div>
+        <label class="block">
+            Animal list (optional): paste from the investigator's spreadsheet, one animal per line: its ID, then its sex.
+            <textarea rows="5" @bind="pasted" @bind:after="PastedChangedAsync" placeholder="for example: M-101 (tab) M"></textarea>
+        </label>
+        @if (animals.Count > 0)
+        {
+            <p class="muted">@animals.Count animals read: @AnimalSummary</p>
+        }
+        else
+        {
+            <p class="muted">Without a list the MHL numbers are labelled 1, 2, 3 (Case 1, 2, 3 for human material).</p>
+        }
+        <div class="upload">
+            <label>Or read the investigator's spreadsheet (.xlsx or .csv): <InputFile OnChange="ReadSpreadsheetAsync" accept=".xlsx,.csv,.txt" /></label>
+        </div>
+        @if (listResult is not null)
+        {
+            <div class="card list-result">
+                <p><strong>@listFile</strong>: @ListSummary</p>
+                @if (listResult.Problems.Count > 0)
+                {
+                    <ul class="problems">
+                        @foreach (var p in listResult.Problems.Take(30)) { <li>@p</li> }
+                    </ul>
+                }
+                @if (listResult.Warnings.Count > 0)
+                {
+                    <ul class="warnings">
+                        @foreach (var w in listResult.Warnings) { <li>@w</li> }
+                    </ul>
+                }
+                @if (listResult.Animals.Count > 0)
+                {
+                    <table class="grid">
+                        <thead><tr><th>Line</th><th>Animal</th><th>Group</th><th>Sex</th><th>Strain</th><th>Born</th><th>Cage</th><th>Notes</th></tr></thead>
+                        <tbody>
+                            @foreach (var a in listResult.Animals.Take(12))
+                            {
+                                <tr class="@(a.Problems.Count > 0 ? "problem-row" : "")">
+                                    <td>@a.Row</td><td>@a.Label</td><td>@a.GroupCode</td><td>@a.Sex</td><td>@a.Strain</td>
+                                    <td>@(a.Dob?.ToString("yyyy-MM-dd"))</td><td>@a.Cage</td><td class="muted">@a.Notes</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                    @if (listResult.Animals.Count > 12) { <p class="muted">… and @(listResult.Animals.Count - 12) more.</p> }
+                }
+                <p>
+                    <button @onclick="UseListAsync" disabled="@(!listResult.Usable)">Use this list</button>
+                    @if (!listResult.Usable) { <span class="muted"> Fix the problems in the spreadsheet and read it again.</span> }
+                </p>
+            </div>
+        }
+        }
+    </section>
+
+    @* ---------------- 5. Estimate ---------------- *@
+    <section class="card step">
+        <h2>5. Starting estimate</h2>
+        @if (lines.Count == 0)
+        {
+            <p class="muted">@(string.IsNullOrEmpty(typeCode) ? "Choose a request type first." : "This request type has no standard estimate.")</p>
+        }
+        else
+        {
+            <p class="muted">From the request type's plan for @count MHL numbers. Change the units, or untick a line to leave it out.</p>
+            <table class="grid">
+                <thead><tr><th></th><th>Code</th><th>Section</th><th>Description</th><th class="num">Units</th><th class="num">Price</th><th class="num">Amount</th></tr></thead>
+                <tbody>
+                    @foreach (var l in lines)
+                    {
+                        var priced = preview?.Estimate.FirstOrDefault(p => p.ChargeCode == l.ChargeCode && p.SectionCode == l.SectionCode);
+                        <tr class="@(l.Include ? "" : "inactive-row")">
+                            <td><input type="checkbox" @bind="l.Include" @bind:after="PreviewAsync" /></td>
+                            <td>@l.ChargeCode</td>
+                            <td>@l.SectionCode</td>
+                            <td>@(priced?.Description) @if (priced?.Problem is not null) { <span class="warn">@priced.Problem</span> }</td>
+                            <td class="num"><input type="number" min="0" step="0.25" class="small-number" @bind="l.Units" @bind:after="PreviewAsync" /></td>
+                            <td class="num">@Money(priced?.UnitPrice)</td>
+                            <td class="num">@Money(priced?.Amount)</td>
+                        </tr>
+                    }
+                    @if (preview is not null)
+                    {
+                        <tr class="total"><td colspan="6">Estimate</td><td class="num">@Money(preview.EstimateTotal)</td></tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </section>
+
+    @* ---------------- Check and create ---------------- *@
+    <section class="card step review">
+        <h2>Check and create</h2>
+        <p><button class="secondary" @onclick="PreviewAsync" disabled="@busy">Check the request</button></p>
+        @if (preview is not null)
+        {
+            <p>
+                Request <strong>@preview.NextNumber</strong>@(preview.NumberTyped ? " (typed)" : " (the next number; given when it is created)")
+                · @preview.Count @(preview.Count == 1 ? "MHL number" : "MHL numbers")
+                @if (preview.DueDate is not null) { <text> · due @preview.DueDate.Value.ToString("yyyy-MM-dd")</text> }
+                @if (preview.Study is not null) { <text> · study @preview.Study.ZapNumber @preview.Study.Title</text> }
+                @if (preview.NasLeftAfter is not null) { <text> · NAS left after this estimate @Money(preview.NasLeftAfter)</text> }
+            </p>
+            @if (preview.Problems.Count > 0)
+            {
+                <ul class="problems">
+                    @foreach (var p in preview.Problems) { <li>@p</li> }
+                </ul>
+            }
+            @if (preview.Warnings.Count > 0)
+            {
+                <ul class="warnings">
+                    @foreach (var w in preview.Warnings) { <li>@w</li> }
+                </ul>
+            }
+            @if (preview.Problems.Count == 0)
+            {
+                <p><button @onclick="CreateAsync" disabled="@busy">Create request</button></p>
+            }
+        }
+        @if (createProblems.Count > 0)
+        {
+            <ul class="problems">
+                @foreach (var p in createProblems) { <li>@p</li> }
+            </ul>
+        }
+    </section>
+}
+
+@code {
+    private sealed class EditLine
+    {
+        public string SectionCode { get; init; } = string.Empty;
+        public string ChargeCode { get; init; } = string.Empty;
+        public decimal Units { get; set; }
+        public bool Include { get; set; } = true;
+    }
+
+    [SupplyParameterFromQuery(Name = "followOf")] public int? FollowOf { get; set; }
+
+    private static readonly CultureInfo Us = CultureInfo.GetCultureInfo("en-US");
+    private bool allowed;
+    private FollowOnPlan? plan;
+    private HashSet<int> chosen = new();
+    private string studyMode = "none";
+    private string newStudyTitle = string.Empty;
+    private string newStudyZap = string.Empty;
+    private string newStudyAcuc = string.Empty;
+    private AnimalListResult? listResult;
+    private string? listFile;
+    private string? animalListFile;
+    private bool busy;
+    private IntakeOptions? options;
+
+    private string nasSearch = string.Empty;
+    private bool nasSearched;
+    private IReadOnlyList<NasChoice> nasResults = [];
+    private NasChoice? nas;
+    private bool noCharge;
+
+    private string invSearch = string.Empty;
+    private IReadOnlyList<InvestigatorChoice> invResults = [];
+    private InvestigatorChoice? investigator;
+    private string newLast = string.Empty;
+    private string newFirst = string.Empty;
+    private string newEmail = string.Empty;
+
+    private string typeCode = string.Empty;
+    private DateOnly received = DateOnly.FromDateTime(DateTime.Today);
+    private string priority = "R";
+    private string species = "MOUSE";
+    private string fixative = "10%NBF";
+    private string disposition = string.Empty;
+    private string zap = string.Empty;
+    private string typedNumber = string.Empty;
+    private string description = string.Empty;
+
+    private int count = 1;
+    private string pasted = string.Empty;
+    private IReadOnlyList<NewAnimal> animals = [];
+
+    private List<EditLine> lines = [];
+    private IntakePreview? preview;
+    private IReadOnlyList<string> createProblems = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        allowed = await Intake.CallerCanCreateAsync();
+        if (!allowed) return;
+        options = await Intake.OptionsAsync();
+        if (!options.Species.Any(s => s.Code == species)) species = options.Species.FirstOrDefault()?.Code ?? string.Empty;
+        if (!options.Fixatives.Any(f => f.Code == fixative)) fixative = options.Fixatives.FirstOrDefault()?.Code ?? string.Empty;
+        if (FollowOf is int followOf) await StartFollowOnAsync(followOf);
+    }
+
+    // ---------- follow-on ----------
+    private async Task StartFollowOnAsync(int requestId)
+    {
+        plan = await Intake.FollowOnPlanAsync(requestId);
+        if (plan is null) { createProblems = ["That request no longer exists."]; return; }
+        species = plan.SpeciesCode ?? species;
+        fixative = plan.FixativeCode ?? fixative;
+        investigator = new InvestigatorChoice(plan.InvestigatorId, plan.Investigator, null, null, true);
+        if (plan.NasRequestId is int nasId) nas = await Intake.GetNasAsync(nasId);
+        // More work on blocks already made: stained slides from blocks is the usual follow-on.
+        typeCode = options!.RequestTypes.Any(t => t.Code == "MCRT-STAIN") ? "MCRT-STAIN" : options.RequestTypes.FirstOrDefault()?.Code ?? string.Empty;
+        chosen = plan.Lines.Select(l => l.SubjectId).ToHashSet();
+        count = Math.Max(1, chosen.Count);
+        ResetLines();
+        await PreviewAsync();
+    }
+
+    private async Task ToggleLineAsync(int subjectId, ChangeEventArgs e)
+    {
+        if (e.Value is bool on && on) chosen.Add(subjectId); else chosen.Remove(subjectId);
+        count = Math.Max(1, chosen.Count);
+        ResetLines();
+        await PreviewAsync();
+    }
+
+    private async Task ChooseAllAsync()
+    {
+        if (plan is null) return;
+        chosen = plan.Lines.Select(l => l.SubjectId).ToHashSet();
+        count = Math.Max(1, chosen.Count);
+        ResetLines();
+        await PreviewAsync();
+    }
+
+    private async Task ChooseNoneAsync()
+    {
+        chosen.Clear();
+        ResetLines();
+        await PreviewAsync();
+    }
+
+    // ---------- study ----------
+    private async Task SetStudyModeAsync(string mode)
+    {
+        studyMode = mode;
+        await PreviewAsync();
+    }
+
+    // ---------- the investigator's spreadsheet ----------
+    private async Task ReadSpreadsheetAsync(InputFileChangeEventArgs e)
+    {
+        createProblems = [];
+        listResult = null;
+        var file = e.File;
+        listFile = file.Name;
+        if (file.Size > Spreadsheets.MaxBytes)
+        {
+            createProblems = [$"{file.Name} is larger than {Spreadsheets.MaxBytes / (1024 * 1024)} MB."];
+            return;
+        }
+        try
+        {
+            using var stream = file.OpenReadStream(Spreadsheets.MaxBytes);
+            using var memory = new MemoryStream();
+            await stream.CopyToAsync(memory);
+            var workbook = Spreadsheets.Read(memory.ToArray(), file.Name);
+            var known = studyMode == "existing" ? await Intake.StudyGroupsAsync(zap) : null;
+            var phi = NewRequestRules.KeepsNoDates(species);
+            var necropsy = RequestTypePlans.For(typeCode).Areas.Contains("NECRO");
+            listResult = AnimalLists.Read(workbook, new AnimalListOptions(DateOnly.FromDateTime(DateTime.Today), Phi: phi,
+                StudyGroups: known, HasStudy: studyMode != "none", Necropsy: necropsy));
+        }
+        catch (Exception ex)
+        {
+            createProblems = [$"{file.Name} could not be read: {ex.Message}"];
+        }
+    }
+
+    private async Task UseListAsync()
+    {
+        if (listResult is not { Usable: true }) return;
+        animals = listResult.Animals.Select(NewAnimal.From).ToList();
+        animalListFile = listFile;
+        pasted = string.Empty;
+        count = animals.Count;
+        listResult = null;
+        ResetLines();
+        await PreviewAsync();
+    }
+
+    // ---------- NAS ----------
+    private async Task NasKeyAsync(KeyboardEventArgs e) { if (e.Key == "Enter") await FindNasAsync(); }
+
+    private async Task FindNasAsync()
+    {
+        nasResults = await Intake.FindNasAsync(nasSearch);
+        nasSearched = true;
+    }
+
+    private async Task ChooseNasAsync(NasChoice choice)
+    {
+        nas = choice;
+        nasResults = [];
+        if (string.IsNullOrWhiteSpace(description)) description = choice.Description ?? string.Empty;
+        if (investigator is null)
+        {
+            investigator = await Intake.SuggestInvestigatorAsync(choice.Id);
+            if (investigator is null)
+            {
+                var (last, first, email) = await Intake.NasPersonAsync(choice.Id);
+                newLast = last ?? string.Empty;
+                newFirst = first ?? string.Empty;
+                newEmail = email ?? string.Empty;
+                invSearch = newLast;
+                if (invSearch.Length >= 2) invResults = await Intake.FindInvestigatorsAsync(invSearch);
+            }
+        }
+        await PreviewAsync();
+    }
+
+    private void ClearNas() { nas = null; preview = null; }
+
+    private async Task NoChargeChangedAsync()
+    {
+        if (noCharge) nas = null;
+        await PreviewAsync();
+    }
+
+    // ---------- investigator ----------
+    private async Task InvKeyAsync(KeyboardEventArgs e) { if (e.Key == "Enter") await FindInvestigatorsAsync(); }
+
+    private async Task FindInvestigatorsAsync() => invResults = await Intake.FindInvestigatorsAsync(invSearch);
+
+    private async Task ChooseInvestigatorAsync(InvestigatorChoice choice)
+    {
+        investigator = choice;
+        invResults = [];
+        await PreviewAsync();
+    }
+
+    private void ClearInvestigator() { investigator = null; preview = null; }
+
+    private async Task AddInvestigatorAsync()
+    {
+        busy = true;
+        try
+        {
+            var (added, problems) = await Intake.AddInvestigatorAsync(newLast, newFirst, newEmail);
+            createProblems = problems;
+            if (added is not null) await ChooseInvestigatorAsync(added);
+        }
+        finally { busy = false; }
+    }
+
+    // ---------- request, animals, estimate ----------
+    private async Task TypeChangedAsync()
+    {
+        ResetLines();
+        await PreviewAsync();
+    }
+
+    private async Task CountChangedAsync()
+    {
+        if (count < 1) count = 1;
+        ResetLines();
+        await PreviewAsync();
+    }
+
+    private async Task PastedChangedAsync()
+    {
+        animals = NewRequestRules.ParseAnimals(pasted);
+        animalListFile = null;
+        if (animals.Count > 0) count = animals.Count;
+        ResetLines();
+        await PreviewAsync();
+    }
+
+    private void ResetLines()
+    {
+        var plan = RequestTypePlans.For(typeCode);
+        lines = plan.Lines.Select(l => new EditLine { SectionCode = l.SectionCode, ChargeCode = l.ChargeCode, Units = l.UnitsPerSubject * Math.Max(1, count) }).ToList();
+    }
+
+    private NewRequestInput Input() => new(
+        nas?.Id, noCharge, investigator?.Id, string.IsNullOrEmpty(typeCode) ? null : typeCode, received, priority, species, fixative,
+        disposition, plan is null && studyMode == "existing" && !string.IsNullOrWhiteSpace(zap) ? zap : null, description,
+        plan is null && !string.IsNullOrWhiteSpace(typedNumber) ? typedNumber : null,
+        plan is null ? count : chosen.Count, plan is null ? animals : [],
+        lines.Where(l => l.Include).Select(l => new NewEstimateLine(l.SectionCode, l.ChargeCode, l.Units)).ToList(),
+        AnimalListFile: plan is null ? animalListFile : null,
+        NewStudy: plan is null && studyMode == "new" ? new NewStudy(newStudyZap, newStudyTitle, newStudyAcuc) : null,
+        FollowOfRequestId: plan?.RootId,
+        FollowOnSubjectIds: plan is null ? null : chosen.ToList());
+
+    private async Task PreviewAsync()
+    {
+        createProblems = [];
+        try
+        {
+            preview = await Intake.PreviewAsync(Input());
+        }
+        catch (Exception ex)
+        {
+            createProblems = [$"The check failed: {ex.Message}"];
+        }
+    }
+
+    private async Task CreateAsync()
+    {
+        busy = true;
+        try
+        {
+            IntakeResult result;
+            try
+            {
+                result = await Intake.CreateAsync(Input());
+            }
+            catch (Exception ex)
+            {
+                result = IntakeResult.Fail([$"The request could not be made: {ex.Message}"]);
+            }
+            if (result.Ok && result.RequestId is int id)
+            {
+                Nav.NavigateTo($"requests/{id}");
+                return;
+            }
+            createProblems = result.Problems;
+            await PreviewAsync();
+            createProblems = result.Problems;
+        }
+        finally { busy = false; }
+    }
+
+    private static string Money(decimal? amount) => amount?.ToString("C", Us) ?? "";
+
+    private string ListSummary
+    {
+        get
+        {
+            if (listResult is null) return string.Empty;
+            var text = $"{listResult.Animals.Count} animals";
+            if (listResult.HeaderRow is int hr) text += $" (headings on line {hr})";
+            text += $" · {listResult.Female} female, {listResult.Male} male";
+            if (listResult.Groups.Count > 0) text += " · groups " + string.Join(", ", listResult.Groups.Select(g => $"{g.Code} ({g.Count})"));
+            return text;
+        }
+    }
+
+    private string AnimalSummary =>
+        string.Join(", ", animals.Take(12).Select(a => a.Sex is null ? a.Label : $"{a.Label} ({a.Sex})")) + (animals.Count > 12 ? " …" : "");
+}

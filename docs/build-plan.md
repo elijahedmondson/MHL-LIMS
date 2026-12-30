@@ -14,16 +14,26 @@ Updated 29 December 2026.
 | Users and roles | Only registered users get in; roles become permissions (`MhlLims.Domain.Security.Policies`); the Users page; the first administrator set up in development. Services that save check the permission against the database each time (`CallerAccess`). |
 | Price list approval | The CY2027 review and approval page (`/admin/price-lists`): what stops approval, what needs a decision, prices set on the draft, approval recorded and frozen, end date for the next contract year (`MhlLims.Domain.Billing.PriceListReview`). |
 | Reference data | The code lists page (`/admin/reference-data`) for the lab manager, and the audit log (`audit.EventLog`) for reference data, price list and user changes (`MhlLims.Domain.Core.ReferenceRules`). |
+| NAS | NAS requests read from NAS's feed (check, then apply; on a schedule on the server), with each one's budget (`/nas`; `MhlLims.Domain.Core.NasFeed`, `NasBudget`). |
 
-## Now: NAS
+## Now: New request
 
-**NAS requests** (`/nas`, and `/nas/<id>` for one): the NAS requests that fund MHL work, read from NAS.
+**New request** (`/requests/new`), in parts. Part 1, done:
 
-- **The feed.** NAS's feed is FASDATA's `nas_information` (one row per NAS request and service area), read with the app's Windows identity, read-only. The same rules as the migration choose what is kept (`MhlLims.Domain.Core.NasFeed`, with tests): every NAS request with an MHL service-area row (area 18), and any the LIMS already has; the CS number is the key; among the MHL rows, the one whose authorized amount equals MHL's estimate wins, and disagreements are flagged (open question 94). Only NAS's own fields are changed; what the open-work spreadsheet import adds (billed amount, supervisor) is left alone.
-- **Check, then apply.** "Check NAS" shows what would change (new, changed field by field, unchanged, issues, and NAS requests no longer in the feed, which are left as they are). Staff, IHC staff, billing and the lab manager can apply it ("sync NAS" permission). Each NAS request added or changed, and each sync, goes to the audit log.
-- **On a schedule.** On the server the sync runs every `Nas:SyncEveryMinutes` minutes (0, off, by default) as `SYSTEM\nas-sync`.
-- **Budgets.** For each NAS request: authorized; charged and released on every request it funds; committed = for each request the larger of its estimate and its charges, plus anything NAS billed that the LIMS has not released; left = authorized − committed (the pilot's rule, `NasBudget`). The list can show only open NAS requests, or only those over budget.
-- The build script's `-SetAppConnection` also points the app at the feed (`ConnectionStrings:Nas`, from the PHL source in `migration\config\sources.psd1`).
+- One page in five sections: the NAS request that pays (or "no charge"); the investigator (suggested from the NAS request's supervisor or requester, or added); the request (type, received date, priority, species, fixative, what happens to the tissue, an existing study's ZAP#, and a request number typed by hand only for one carried over from PHL.exe); how many MHL numbers, with an optional animal list pasted from the investigator's spreadsheet (ID and sex); and the starting estimate from the request type's plan (`RequestTypePlans`, the pilot's), with units that can be changed or lines left out.
+- "Check the request" shows the next request number, the due date (STAT halves the turnaround, no surcharge), the priced estimate and what would be left on the NAS request, with any problems and warnings. Create runs every check again.
+- Create saves everything in one transaction: the request number (contract year + counter, skipping any number in use or that the billing extract would confuse with an open one), a block of MHL numbers, the work areas, the estimate lines (when a price list is approved), each MHL number's first tracking step (into ENTRY, accessioned) and an audit line. If anything fails, nothing is saved and the numbers are given back. Counters start after the highest number already in the database for the contract year, so migrated PHL.exe numbers are never reused.
+- Human material (human donors, PDX, organoids) can only be entered by someone with the human tissue role. Rules: `MhlLims.Domain.Core.NewRequestRules`, with tests.
+- **Before running alongside PHL.exe:** both systems would hand out numbers from the same contract-year ranges. Agree how to keep them apart first (open question 107).
+
+Part 2, done:
+
+- **The investigator's spreadsheet** (.xlsx or CSV), read with the pilot's rules (`MhlLims.Domain.Core.AnimalLists`, `Spreadsheets`, no outside libraries): the header row found by its usual names in the first 25 rows of any sheet, the list ending at an empty or totals line, dates typed in several ways or stored as Excel day numbers, merged group cells filled in, no dates of birth for human samples, and every problem and warning shown before the list is used. Each MHL number keeps the animal's ID, sex, group, strain, genotype, date of birth, age, cage, notes, the necropsy date asked for and the tissues wanted (new columns, `db/140_subject_details.sql`).
+- **Studies and groups:** an existing study (ZAP#) or a new one made with the request (the next ZAP number, or one typed); the list's groups become the study's groups (the study's spelling wins), each with its treatment; an animal's own different treatment goes into its notes.
+- **Follow-on requests:** "Make a follow-on request" on a request page opens New request for more work on its animals: the next letter (270123A, B ...), the animals chosen from the family, the first request's species, fixative and study; each MHL number gets a line on the follow-on pointing at its first line, which keeps the necropsy and pathology.
+- **Schema changes from now on** are idempotent numbered scripts listed in both `db/deploy_all.sql` and `db/upgrade.sql`; `Initialize-StageDatabase.ps1` applies new ones to an existing database.
+
+Still to come: part 3, the printable tracking form and labels.
 
 Sign-in stays Windows authentication until NIH Login is set up (ADR 0006); only `Program.cs` and the sign-in step change then.
 
@@ -31,7 +41,7 @@ Sign-in stays Windows authentication until NIH Login is set up (ADR 0006); only 
 
 Each module: port the rules from the pilot to `MhlLims.Domain` with tests (re-record the pilot's cases where it has them), then the screens, then a check against migrated data.
 
-1. **New request.** The pilot's wizard: NAS, investigator, animals (typed or from the investigator's animal list), services and estimate, request and MHL numbers by contract year, follow-on requests, the printable tracking form and labels.
+1. **New request, parts 2 and 3** (see above).
 2. **Tracking.** Scan MHL# barcodes to move animals through the work areas, with automatic work charges as samples finish each section (pilot version 17 and answer batches 2–3).
 3. **Charges and billing.** The NAS open-work spreadsheet import (billed amounts) goes here too. Charge review, billing QC, weekly Rpt080 batches and file. Run billing alongside PHL.exe for two cycles until the totals match.
 4. **Cutover.** Final migration load into a fresh database, PHL.exe read-only. Before this: decide how Zaphod keeps finding MHL numbers (open question 107).
