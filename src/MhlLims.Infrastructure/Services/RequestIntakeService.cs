@@ -621,6 +621,14 @@ public sealed class RequestIntakeService(IDbContextFactory<LimsDbContext> factor
                     warnings.Add($"{(unknown.Count == 1 ? "Group" : "Groups")} {string.Join(", ", unknown)} {(unknown.Count == 1 ? "is" : "are")} not in {study.ZapNumber} in Zaphod. The LIMS adds {(unknown.Count == 1 ? "it" : "them")} to the study, but Zaphod will not know {(unknown.Count == 1 ? "it" : "them")} until {(unknown.Count == 1 ? "it is" : "they are")} added there too.");
             }
         }
+        if (studiesFromZaphod && !input.IsFollowOn && study is not null)
+        {
+            // Zaphod finds the animal through FASDATA's phl_phl_no, whose animal number holds 10 characters (db/180).
+            var tooLong = input.Animals.Select(x => (x.Label ?? string.Empty).Trim()).Where(x => x.Length > 10).ToList();
+            if (tooLong.Count > 0)
+                warnings.Add($"{(tooLong.Count == 1 ? "An animal number is" : $"{tooLong.Count} animal numbers are")} longer than the 10 characters Zaphod keeps " +
+                             $"(for example {tooLong[0]}), so Zaphod will show {(tooLong.Count == 1 ? "it" : "them")} cut short.");
+        }
         if (!input.IsFollowOn && study is null && input.NewStudy is null && input.Animals.Any(a => !string.IsNullOrWhiteSpace(a.GroupCode)))
             warnings.Add("There is no study, so the animals' groups are not kept. Choose an existing study or a new one to keep them as the study's groups.");
 

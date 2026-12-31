@@ -28,8 +28,12 @@ public sealed record ZaphodSyncResult(int StudiesAdded, int StudiesChanged, int 
 /// <summary>An MHL number made in the LIMS, on a request with a study, that FASDATA's phl_phl_no does not have, so Zaphod cannot find it.</summary>
 public sealed record ZaphodMissingNumber(int RequestId, string RequestNumber, string MhlNumber, string? ZapNumber, DateOnly ReceivedDate);
 
-/// <summary>Which of the LIMS's recent MHL numbers Zaphod can find (open question 107).</summary>
-public sealed record ZaphodNumbersCheck(int Checked, IReadOnlyList<ZaphodMissingNumber> Missing, DateOnly Since, IReadOnlyList<string> Problems);
+/// <summary>
+/// Which of the LIMS's recent MHL numbers Zaphod can find (open question 107, option A), and what the FASDATA copy job
+/// has done (null when FASDATA could not be read).
+/// </summary>
+public sealed record ZaphodNumbersCheck(int Checked, IReadOnlyList<ZaphodMissingNumber> Missing, DateOnly Since, IReadOnlyList<string> Problems,
+    ZaphodCopyStatus? Copy = null);
 
 /// <summary>
 /// Brings studies, groups and registry investigators into the LIMS from Zaphod (<see cref="ZaphodFeed"/>), on request
@@ -249,22 +253,35 @@ public sealed class ZaphodService(IDbContextFactory<LimsDbContext> factory, Call
                     : db.Studies.Where(x => x.Id == s.Request.StudyId).Select(x => x.ZapNumber).FirstOrDefault(),
             })
             .ToListAsync(ct);
-        if (lines.Count == 0) return new ZaphodNumbersCheck(0, [], since, []);
         IReadOnlySet<string> found;
         try
         {
-            found = await feed.InPhlNumbersAsync(lines.Select(l => l.PhlNumber).ToList(), ct);
+            found = lines.Count == 0 ? new HashSet<string>() : await feed.InPhlNumbersAsync(lines.Select(l => l.PhlNumber).ToList(), ct);
         }
-        catch (Exception ex) when (ex is SqlException or InvalidOperationException)
+        catch (InvalidOperationException)
+        {
+            return new ZaphodNumbersCheck(lines.Count, [], since, ["FASDATA is not set up for this copy of the LIMS (ConnectionStrings:Phl or ConnectionStrings:Nas)."]);
+        }
+        catch (SqlException ex)
         {
             log.LogError(ex, "Reading FASDATA's phl_phl_no failed.");
             return new ZaphodNumbersCheck(lines.Count, [], since, ["Could not read FASDATA's phl_phl_no (the table Zaphod looks MHL numbers up in). The details are in the app's log."]);
+        }
+        // What the copy job has done; left out if it cannot be read (the list above is what matters).
+        ZaphodCopyStatus? copy = null;
+        try
+        {
+            copy = await feed.CopyStatusAsync(ct);
+        }
+        catch (Exception ex) when (ex is SqlException or InvalidOperationException)
+        {
+            log.LogWarning(ex, "Reading the copy job's rows in FASDATA failed.");
         }
         var missing = lines.Where(l => !found.Contains(l.PhlNumber.Trim()))
             .Select(l => new ZaphodMissingNumber(l.RequestId, l.RequestNumber, l.PhlNumber, l.Zap, l.ReceivedDate))
             .OrderByDescending(m => m.ReceivedDate).ThenBy(m => m.RequestNumber, StringComparer.Ordinal).ThenBy(m => m.MhlNumber, StringComparer.Ordinal)
             .ToList();
-        return new ZaphodNumbersCheck(lines.Count, missing, since, []);
+        return new ZaphodNumbersCheck(lines.Count, missing, since, [], copy);
     }
 
     // ---------- helpers ----------

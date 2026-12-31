@@ -93,10 +93,12 @@ The two billing cycles themselves are run by the lab: enter the month's work in 
 
 - **Studies come from Zaphod** while it is in use (Zaphod needs every study and group in its own tables before an animal can be added): the **Zaphod page** (`/zaphod`) reads Zaphod's studies and groups and the investigator registry, read-only, and adds or updates the LIMS's studies, groups and investigators with the migration's rules (check, then apply; on a schedule with `Zaphod:SyncEveryMinutes`; the new "sync Zaphod" permission; every change in the audit log). An investigator made in the LIMS gets its registry number instead of a duplicate.
 - **New request makes no new study** while `Zaphod:OwnsStudies` is on (the default), and warns when animals name groups the Zaphod study does not have.
-- **MHL numbers for Zaphod** (open question 107): the view `zaphod.phl_phl_no` (`db/180_zaphod_bridge.sql`) in exactly the shape of FASDATA's `phl_phl_no`, for either C&SS's copy job (`tools/zaphod-bridge/copy-new-mhl-numbers-to-fasdata.sql`) or a Zaphod rebuilt to read it; the Zaphod page lists the LIMS's MHL numbers FASDATA does not have yet.
+- **MHL numbers for Zaphod** (open question 107, **option A**, decided 30 December 2026 because Zaphod cannot be rebuilt): the view `zaphod.phl_phl_no` (`db/180_zaphod_bridge.sql`) in exactly the shape of FASDATA's `phl_phl_no`. A SQL Server Agent job owned by C&SS copies the LIMS's new numbers into FASDATA every two minutes; `tools/zaphod-bridge/install-in-fasdata.sql` installs it and `README.md` is the guide for C&SS. The Zaphod page shows what the job has copied, and lists the LIMS's MHL numbers FASDATA doesn't have yet. New request warns about animal numbers longer than the 10 characters Zaphod keeps.
 - Connections: `ConnectionStrings:Zaphod` (set by `Invoke-LimsBuild.ps1 -SetAppConnection` from `sources.psd1`) and FASDATA.
 
-Still to come: part 2, **the cutover itself**: number counters continuing after PHL.exe's last numbers, the final migration load into a fresh database, checks before go-live, and PHL.exe read-only. Before it: C&SS chooses option A or B for question 107, and where the production database lives.
+Still to come: part 2, **the cutover itself**: number counters continuing after PHL.exe's last numbers, the final migration load into a fresh database, checks before go-live, and PHL.exe read-only. Before it, C&SS:
+- puts the production LIMS database on FASDATA's server (or sets up a linked server);
+- installs the copy job and tries it in FASTEST (`tools/zaphod-bridge/README.md`).
 
 ## Then
 

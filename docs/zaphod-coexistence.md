@@ -28,20 +28,23 @@ Zaphod needs every study and group in its own tables before an animal can be add
 
 When the LIMS replaces Zaphod, turn `Zaphod:OwnsStudies` off: New request then makes studies again.
 
-## MHL numbers: open question 107
+## MHL numbers: open question 107, option A
 
-After cutover the LIMS makes the MHL numbers, but Zaphod looks them up in FASDATA's `phl_phl_no`, which PHL.exe no longer fills. The LIMS database now has **`zaphod.phl_phl_no`** (`db/180_zaphod_bridge.sql`). This view has a row for every MHL number in the LIMS that is not cancelled, in exactly the shape of FASDATA's table, with the ZAP number in `p_comment` and the group code in `p_group`, plus `made_in_lims`. There are two ways to use it, and C&SS must choose one:
+After cutover the LIMS makes the MHL numbers, but Zaphod looks them up in FASDATA's `phl_phl_no`, which PHL.exe no longer fills. **Decided by the lab on 30 December 2026: option A.** Zaphod cannot be rebuilt, which rules out the other option (changing Zaphod to read the LIMS). So the LIMS's numbers are copied into FASDATA:
 
-**A. C&SS copies the new numbers into FASDATA (Zaphod unchanged).** `tools/zaphod-bridge/copy-new-mhl-numbers-to-fasdata.sql` adds each MHL number the LIMS made that `phl_phl_no` lacks, marking the rows it adds `p_update_user = 'LIM'`. It keeps those rows up to date and never touches PHL.exe's rows. Run every few minutes as a SQL Server Agent job, it needs an operating system (CmdExec) step that runs `sqlcmd -b` with the script's two variables; a T-SQL step can't read them. It also needs:
-- the LIMS database on the same server as FASDATA, or a linked server;
-- C&SS's agreement to write to FASDATA (they own it);
-- confirmation of `phl_phl_no`'s keys and triggers.
+- The LIMS database has **`zaphod.phl_phl_no`** (`db/180_zaphod_bridge.sql`). This view has a row for every MHL number in the LIMS that is not cancelled, in exactly the shape of FASDATA's table, with the ZAP number in `p_comment` and the group code in `p_group`, plus `made_in_lims`.
+- **C&SS installs the copy in FASDATA** with `tools/zaphod-bridge/install-in-fasdata.sql`. It adds a synonym for the view and the procedure `dbo.usp_mhl_copy_lims_mhl_numbers`, which runs a dry run unless asked otherwise. Run with `CreateJob = 1`, it also creates a SQL Server Agent job that runs the copy every two minutes; the job is created disabled and is turned on at cutover. An existing job is never changed.
+- The copy adds each MHL number the LIMS made that `phl_phl_no` lacks for that lab and request, marked `p_update_user = 'LIM'`. It keeps those rows up to date and never touches PHL.exe's rows or deletes anything. `tools/zaphod-bridge/README.md` is the guide for C&SS: prerequisites, permissions, a test run in FASTEST, how to watch it and how to undo it.
+- The LIMS application never writes to FASDATA. Only the job does, under its owner's permissions.
 
-It has a dry-run mode, which is the default. The LIMS application itself never writes to FASDATA.
+What it needs from C&SS:
+- The production LIMS database on FASDATA's server (fr-s-cs-db-05), or a linked server on FASDATA's server that points to the LIMS's server.
+- A job owner: if it isn't sysadmin, it needs `EXECUTE` on the procedure. Whichever account runs the step needs `SELECT` on the LIMS's `zaphod` schema.
+- Before the first real run, checks of `phl_phl_no`'s keys, triggers and column collations, and that no row is already marked `LIM` (the README lists the queries).
 
-**B. Zaphod reads the LIMS (FASDATA not written).** Rebuild Zaphod with `gcstrLegacyDB` set to the LIMS database, and change the query in `Animals.vb` to read `zaphod.phl_phl_no`. The investigator lists already name `FASDATA.dbo.ssg_investigators` in full, so they keep working, but only if the LIMS database is on Zaphod's server (fr-s-cs-db-05). Zaphod's users need SELECT on the view.
+The **Zaphod page's "Check MHL numbers"** shows how many rows the job has copied and when it last added or updated one. It also lists the MHL numbers the LIMS made (on requests with a study, received in the last 120 days) that `phl_phl_no` does not have yet. With the job running, nothing older than a few minutes should be listed.
 
-Either way, the **Zaphod page's "Check MHL numbers"** lists the MHL numbers the LIMS made (on requests with a study, received in the last 120 days) that FASDATA's `phl_phl_no` does not have. With option A working, this list stays empty. With option B, it lists every new number, because FASDATA is no longer used.
+`phl_phl_no` keeps 10 characters of an animal number, so New request warns when an animal number on a request with a study is longer. A cancelled MHL number leaves the view but stays in `phl_phl_no`, because the copy deletes nothing.
 
 ## Investigators
 

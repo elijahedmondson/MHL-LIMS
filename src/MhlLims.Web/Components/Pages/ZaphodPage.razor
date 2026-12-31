@@ -16,7 +16,7 @@
     {
         <text>the LIMS makes studies itself (Zaphod:OwnsStudies is off).</text>
     }
-    Zaphod finds an animal by its MHL number in PHL.exe's table of MHL numbers, so the numbers the LIMS makes must reach that table (below).
+    Zaphod finds an animal by its MHL number in PHL.exe's table of MHL numbers, so a job run by C&amp;SS copies the numbers the LIMS makes into that table every few minutes (below).
 </p>
 
 <section class="card review">
@@ -116,10 +116,11 @@
 <section class="card review">
     <h2>MHL numbers Zaphod can find</h2>
     <p class="muted">
-        Zaphod looks each MHL number up in PHL.exe's table of MHL numbers (FASDATA phl_phl_no). Once the LIMS makes the numbers, they reach that
-        table only if C&amp;SS copies them there (tools/zaphod-bridge), or if Zaphod is changed to read the LIMS's copy (zaphod.phl_phl_no in the
-        LIMS database); see open question 107. This lists the MHL numbers the LIMS made on requests with a study, received in the last
-        @days days, that the table does not have yet, so Zaphod would answer "PHL Number Not Found".
+        Zaphod looks each MHL number up in PHL.exe's table of MHL numbers (FASDATA phl_phl_no). Zaphod cannot be changed, so a SQL Server Agent job
+        that C&amp;SS runs copies the MHL numbers the LIMS makes into that table every two minutes (open question 107, option A; tools/zaphod-bridge).
+        This shows what the job has copied, and lists the MHL numbers the LIMS made on requests with a study, received in the last @days days, that
+        the table does not have yet: Zaphod would answer "PHL Number Not Found" for them. A request made in the last few minutes may still be waiting
+        for the next run.
     </p>
     <p>
         @if (canCheck)
@@ -135,6 +136,10 @@
         }
         if (numbers.Problems.Count == 0)
         {
+            if (numbers.Copy is { } copy)
+            {
+                <p class="muted">@CopyText(copy)</p>
+            }
             <p class="@(numbers.Missing.Count == 0 ? "ok" : "warn")">@NumbersSummary(numbers)</p>
             @if (numbers.Missing.Count > 0)
             {
@@ -249,6 +254,11 @@
         (p.HasChanges ? string.Empty : " The LIMS is up to date.");
 
     private static string ChangeText(NasFieldChange c) => $"{c.Field}: {c.Before ?? "(blank)"} → {c.After ?? "(blank)"}";
+
+    private static string CopyText(ZaphodCopyStatus c) =>
+        c.RowsFromLims == 0
+            ? "The copy job has not copied any MHL numbers into FASDATA yet (it starts at cutover; see tools/zaphod-bridge/README.md)."
+            : $"The copy job has copied {c.RowsFromLims:N0} MHL numbers into FASDATA; the last at {c.LastCopied:yyyy-MM-dd HH:mm} (FASDATA's clock).";
 
     private static string NumbersSummary(ZaphodNumbersCheck n) =>
         n.Checked == 0 ? $"The LIMS made no MHL numbers on requests with a study since {n.Since:yyyy-MM-dd}."

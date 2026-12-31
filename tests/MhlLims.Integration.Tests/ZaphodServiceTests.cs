@@ -33,6 +33,7 @@ public class ZaphodServiceTests(ITestOutputHelper output)
             [new ZaphodGroupRow("ZAP99901", "M01", "01", "M", "Vehicle", "WT", "Vehicle", null)]));
         public Task<IReadOnlySet<string>> InPhlNumbersAsync(IReadOnlyCollection<string> mhlNumbers, CancellationToken ct = default) =>
             Task.FromResult<IReadOnlySet<string>>(new HashSet<string>());
+        public Task<ZaphodCopyStatus> CopyStatusAsync(CancellationToken ct = default) => Task.FromResult(new ZaphodCopyStatus(0, null));
     }
 
     [DatabaseFact]
@@ -52,6 +53,7 @@ public class ZaphodServiceTests(ITestOutputHelper output)
         var numbers = await service.CheckNumbersAsync(3660);
         Assert.Empty(numbers.Problems);
         Assert.Equal(numbers.Checked, numbers.Missing.Count);   // the made-up FASDATA knows none
+        Assert.Equal(new ZaphodCopyStatus(0, null), numbers.Copy);
         // Zaphod's copy of the MHL numbers (db/180): one row per MHL number line that is not cancelled.
         await using var db = TestDatabase.CreateContext();
         var inView = await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM zaphod.phl_phl_no").SingleAsync();

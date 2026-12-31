@@ -5,20 +5,20 @@
    Once the LIMS makes the MHL numbers, Zaphod must find them somewhere (open question 107).
 
    zaphod.phl_phl_no: every MHL number in the LIMS, in the shape of FASDATA's dbo.phl_phl_no (same column names, types
-   and lengths), plus made_in_lims (1 for numbers the LIMS made) and lims_subject_id. Two ways to use it
-   (docs/zaphod-coexistence.md):
-     A. C&SS copies the LIMS's new numbers into FASDATA's phl_phl_no on a schedule
-        (tools/zaphod-bridge/copy-new-mhl-numbers-to-fasdata.sql); Zaphod is not changed.
-     B. Zaphod is rebuilt to read this view instead of FASDATA (gcstrLegacyDB = the LIMS database, and the query
-        reads zaphod.phl_phl_no); FASDATA is not written.
-   Either way the LIMS itself never writes to FASDATA. Whoever reads the view needs SELECT on it (C&SS grants it).
+   and lengths), plus made_in_lims (1 for numbers the LIMS made) and lims_subject_id. Decided 30 December 2026
+   (option A; Zaphod cannot be rebuilt): a SQL Server Agent job that C&SS owns copies the LIMS's new numbers from this
+   view into FASDATA's phl_phl_no every two minutes (tools/zaphod-bridge/install-in-fasdata.sql and README.md;
+   docs/zaphod-coexistence.md). The LIMS itself never writes to FASDATA. The job's owner needs SELECT on the zaphod
+   schema (C&SS grants it).
    IDEMPOTENT: safe to run again. deploy_all.sql runs it on a new database; upgrade.sql runs it on an existing one.
    ============================================================================= */
 SET NOCOUNT ON;
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
 GO
-IF SCHEMA_ID(N'zaphod') IS NULL EXEC (N'CREATE SCHEMA zaphod');
+-- Owned by dbo, like lims, so a SELECT grant on the zaphod schema reaches the tables behind the view (ownership chaining).
+IF SCHEMA_ID(N'zaphod') IS NULL EXEC (N'CREATE SCHEMA zaphod AUTHORIZATION dbo');
+ELSE IF (SELECT principal_id FROM sys.schemas WHERE name = N'zaphod') <> USER_ID(N'dbo') EXEC (N'ALTER AUTHORIZATION ON SCHEMA::zaphod TO dbo');
 GO
 CREATE OR ALTER VIEW zaphod.phl_phl_no
 AS

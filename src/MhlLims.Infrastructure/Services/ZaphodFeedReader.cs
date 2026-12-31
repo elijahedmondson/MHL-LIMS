@@ -11,6 +11,9 @@ namespace MhlLims.Infrastructure.Services;
 /// </summary>
 public sealed record ZaphodSourceOptions(string? ZaphodConnectionString, string? FasdataConnectionString);
 
+/// <summary>What the FASDATA copy job has done: the rows it added to phl_phl_no (marked 'LIM') and when it last wrote one.</summary>
+public sealed record ZaphodCopyStatus(int RowsFromLims, DateTime? LastCopied);
+
 /// <summary>Zaphod's studies and groups and the investigator registry, as read.</summary>
 public sealed record ZaphodFeedData(IReadOnlyList<SsgInvestigatorRow> Registry, IReadOnlyList<ZaphodStudyRow> Studies, IReadOnlyList<ZaphodGroupRow> Groups);
 
@@ -26,6 +29,9 @@ public interface IZaphodFeedReader
 
     /// <summary>Which of these MHL numbers FASDATA's phl_phl_no has (the table Zaphod looks MHL numbers up in), upper-cased.</summary>
     Task<IReadOnlySet<string>> InPhlNumbersAsync(IReadOnlyCollection<string> mhlNumbers, CancellationToken ct = default);
+
+    /// <summary>The copy job's rows in FASDATA's phl_phl_no (tools/zaphod-bridge/install-in-fasdata.sql).</summary>
+    Task<ZaphodCopyStatus> CopyStatusAsync(CancellationToken ct = default);
 }
 
 /// <summary>
@@ -42,6 +48,7 @@ public sealed class SqlZaphodFeedReader(ZaphodSourceOptions options) : IZaphodFe
     private const string InPhlNumbersQuery =
         "SELECT DISTINCT UPPER(LTRIM(RTRIM(p.p_phl_no))) FROM dbo.phl_phl_no AS p " +
         "JOIN (SELECT n.value('.', 'varchar(9)') AS v FROM @numbers.nodes('/n') AS t(n)) AS w ON w.v = p.p_phl_no";
+    private const string CopyStatusQuery = "SELECT COUNT(*), MAX(p_update_date) FROM dbo.phl_phl_no WHERE p_update_user = 'LIM'";
     private const int Chunk = 500;
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(options.ZaphodConnectionString) && !string.IsNullOrWhiteSpace(options.FasdataConnectionString);
@@ -116,6 +123,19 @@ public sealed class SqlZaphodFeedReader(ZaphodSourceOptions options) : IZaphodFe
                 if (!r.IsDBNull(0)) found.Add(r.GetString(0));
         }
         return found;
+    }
+
+    public async Task<ZaphodCopyStatus> CopyStatusAsync(CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(options.FasdataConnectionString)) throw new InvalidOperationException("FASDATA is not set up (ConnectionStrings:Phl or ConnectionStrings:Nas).");
+        await using var fasdata = await OpenAsync(options.FasdataConnectionString!, ct);
+        await using var cmd = fasdata.CreateCommand();
+        cmd.CommandText = CopyStatusQuery;
+        cmd.CommandTimeout = 120;
+        await using var r = await cmd.ExecuteReaderAsync(ct);
+        return await r.ReadAsync(ct)
+            ? new ZaphodCopyStatus(Int(r, 0), r.IsDBNull(1) ? null : r.GetDateTime(1))
+            : new ZaphodCopyStatus(0, null);
     }
 
     private static async Task<SqlConnection> OpenAsync(string connectionString, CancellationToken ct)
