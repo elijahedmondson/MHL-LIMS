@@ -40,7 +40,7 @@ public interface IZaphodFeedReader
 /// </summary>
 public sealed class SqlZaphodFeedReader(ZaphodSourceOptions options) : IZaphodFeedReader
 {
-    private const string StudiesQuery = "SELECT ZAPNbr, InvestigatorID, StudyTitle, Remarks, Obsolete, DateEntered FROM dbo.tblStudies";
+    private const string StudiesQuery = "SELECT ZAPNbr, InvestigatorID, StudyTitle, Remarks, Obsolete, DateEntered, NecropsyProtocolID, TrimProtocolID FROM dbo.tblStudies";
     private const string GroupsQuery = "SELECT ZAPNbr, GroupID, GroupNbr, Sex, GroupName, Genotype, Treatment, Description FROM dbo.tblGroup";
     private const string RegistryQuery =
         "SELECT i_inves_no, i_sys, i_last_name, i_first_name_mi, i_title, i_institute, i_division, i_email_addr, i_phone, i_act_inact, i_update_date " +
@@ -74,7 +74,7 @@ public sealed class SqlZaphodFeedReader(ZaphodSourceOptions options) : IZaphodFe
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 while (await r.ReadAsync(ct))
                     studies.Add(new ZaphodStudyRow(Text(r, 0), Int(r, 1), Text(r, 2), Text(r, 3), !r.IsDBNull(4) && Convert.ToBoolean(r.GetValue(4), CultureInfo.InvariantCulture),
-                        r.IsDBNull(5) ? null : r.GetDateTime(5)));
+                        r.IsDBNull(5) ? null : r.GetDateTime(5), r.IsDBNull(6) ? null : Int(r, 6), r.IsDBNull(7) ? null : Int(r, 7)));
             }
             await using (var cmd = zaphod.CreateCommand())
             {

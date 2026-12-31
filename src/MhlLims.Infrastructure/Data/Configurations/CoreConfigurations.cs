@@ -93,6 +93,7 @@ internal sealed class StudyConfiguration : IEntityTypeConfiguration<Study>
         b.HasOne(x => x.Investigator).WithMany().HasForeignKey(x => x.InvestigatorId);
         b.HasMany(x => x.Groups).WithOne().HasForeignKey(g => g.StudyId);
         b.HasOne<MhlLims.Domain.Pathology.NecropsyProtocol>().WithMany().HasForeignKey(x => x.NecropsyProtocolId).OnDelete(DeleteBehavior.NoAction);
+        b.HasOne<MhlLims.Domain.Pathology.TrimProtocol>().WithMany().HasForeignKey(x => x.TrimProtocolId).OnDelete(DeleteBehavior.NoAction);
     }
 }
 

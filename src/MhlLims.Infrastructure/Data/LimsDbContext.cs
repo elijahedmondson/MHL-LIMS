@@ -62,6 +62,7 @@ public class LimsDbContext(DbContextOptions<LimsDbContext> options) : DbContext(
     public DbSet<DiagnosisTerm> DiagnosisTerms => Set<DiagnosisTerm>();
     public DbSet<DictionaryTerm> DictionaryTerms => Set<DictionaryTerm>();
     public DbSet<NecropsyProtocol> NecropsyProtocols => Set<NecropsyProtocol>();
+    public DbSet<TrimProtocol> TrimProtocols => Set<TrimProtocol>();
     public DbSet<Necropsy> Necropsies => Set<Necropsy>();
     public DbSet<PathologyCase> PathologyCases => Set<PathologyCase>();
 

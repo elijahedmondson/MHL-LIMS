@@ -14,6 +14,7 @@ internal sealed class OrganConfiguration : IEntityTypeConfiguration<Organ>
         b.ToTable("Organ", "ref");
         b.HasKey(x => x.Code);
         b.Property(x => x.Code).HasColumnName("OrganCode").HasMaxLength(40);
+        b.Property(x => x.Sex).HasMaxLength(1).IsFixedLength();
     }
 }
 
@@ -60,8 +61,15 @@ internal sealed class NecropsyProtocolConfiguration : IEntityTypeConfiguration<N
         b.HasKey(x => x.Id);
         b.Property(x => x.Id).HasColumnName("ProtocolId");
         b.Property(x => x.Name).HasMaxLength(100).IsRequired();
+        b.Property(x => x.Description).HasMaxLength(500);
         b.Property(x => x.Perfusion).HasSnakeCaseNullableEnumConversion(10);
         b.Property(x => x.Instructions).HasMaxLength(2000);
+        b.Property(x => x.ApprovedBy).HasMaxLength(100);
+        b.Property(x => x.CbcTube).HasMaxLength(60);
+        b.Property(x => x.ChemistryTube).HasMaxLength(60);
+        b.Property(x => x.OtherBloodTest).HasMaxLength(80);
+        b.Property(x => x.OtherBloodTube).HasMaxLength(60);
+        b.Property(x => x.RowVer).IsRowVersion();
         b.HasMany(x => x.Organs).WithOne().HasForeignKey(o => o.ProtocolId);
     }
 }
@@ -73,7 +81,39 @@ internal sealed class NecropsyProtocolOrganConfiguration : IEntityTypeConfigurat
         b.ToTable("NecropsyProtocolOrgan", "path");
         b.HasKey(x => new { x.ProtocolId, x.Sequence });
         b.Property(x => x.OrganCode).HasMaxLength(40).IsRequired();
+        b.Property(x => x.Fixative).HasMaxLength(50);
+        b.Property(x => x.Freeze).HasMaxLength(25);
+        b.Property(x => x.Description).HasMaxLength(1000);
         b.Property(x => x.DefaultBlock).HasMaxLength(12);
+    }
+}
+
+internal sealed class TrimProtocolConfiguration : IEntityTypeConfiguration<TrimProtocol>
+{
+    public void Configure(EntityTypeBuilder<TrimProtocol> b)
+    {
+        b.ToTable("TrimProtocol", "path");
+        b.HasKey(x => x.Id);
+        b.Property(x => x.Id).HasColumnName("TrimProtocolId");
+        b.Property(x => x.Name).HasMaxLength(100).IsRequired();
+        b.Property(x => x.Description).HasMaxLength(500);
+        b.Property(x => x.Instructions).HasMaxLength(2000);
+        b.Property(x => x.ApprovedBy).HasMaxLength(100);
+        b.Property(x => x.RowVer).IsRowVersion();
+        b.HasMany(x => x.Organs).WithOne().HasForeignKey(o => o.TrimProtocolId);
+    }
+}
+
+internal sealed class TrimProtocolOrganConfiguration : IEntityTypeConfiguration<TrimProtocolOrgan>
+{
+    public void Configure(EntityTypeBuilder<TrimProtocolOrgan> b)
+    {
+        b.ToTable("TrimProtocolOrgan", "path");
+        b.HasKey(x => new { x.TrimProtocolId, x.Sequence });
+        b.Property(x => x.BlockNumber).HasMaxLength(10).IsRequired();
+        b.Property(x => x.OrganCode).HasMaxLength(40).IsRequired();
+        b.Property(x => x.Sex).HasMaxLength(1).IsFixedLength().IsRequired();
+        b.Property(x => x.Description).HasMaxLength(1000);
     }
 }
 

@@ -128,6 +128,7 @@ public class Organ
     public int SortOrder { get; set; }
     public int? LegacyZaphodOrganId { get; set; }
     public bool IsActive { get; set; } = true;
+    public string Sex { get; set; } = "N";   // N (both), M or F: an organ only one sex has (Zaphod tblOrgans.Sex; db/190)
 }
 
 public class DiagnosisTerm

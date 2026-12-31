@@ -1,0 +1,190 @@
+@page "/protocols/necropsy/{Id:int}/sheet"
+@page "/studies/{StudyId:int}/protocol-sheet"
+@using MhlLims.Domain.Pathology
+@inject ProtocolService ProtocolData
+@inject StudyService Studies
+
+<PageTitle>Necropsy protocol @(study?.ZapNumber ?? nec?.Name) · MHL LIMS</PageTitle>
+
+@if (loaded && nec is null)
+{
+    <h1>No necropsy protocol</h1>
+    <p>@(StudyId is not null && study is not null ? "This study has no necropsy protocol yet." : "The protocol was not found.")</p>
+    <p><a href="@(StudyId is int sid ? $"studies/{sid}" : "protocols")">Back</a></p>
+}
+else if (nec is not null)
+{
+    <div class="toolbar noprint">
+        <a href="@(StudyId is int sid ? $"studies/{sid}" : $"protocols/necropsy/{nec.Id}")">Back</a>
+        <button type="button" onclick="window.print()">Print</button>
+        <span class="muted">For the investigator to check before the request is submitted (letter paper, portrait).</span>
+    </div>
+
+    <article class="protocol-sheet">
+        <header class="ps-head">
+            <div>
+                <div class="ps-lab">Molecular Histopathology Laboratory (MHL)</div>
+                <div class="ps-lab2">Laboratory Animal Sciences Program, NCI at Frederick</div>
+            </div>
+            <div class="ps-right">
+                <div class="ps-kind">Necropsy protocol</div>
+                <div class="@(nec.IsApproved && !nec.IsObsolete ? "ps-status" : "ps-status strong")">@StatusText(nec)</div>
+            </div>
+        </header>
+
+        <h1 class="ps-title">@(study is not null ? $"{study.ZapNumber}: {study.Title}" : nec.Name)</h1>
+        @if (study is not null)
+        {
+            <table class="ps-fields">
+                <tr><th>ZAP number</th><td>@study.ZapNumber</td><th>Investigator</th><td>@study.Investigator</td></tr>
+                <tr><th>ACUC protocol</th><td>@study.AcucProtocol</td><th>Requests</th><td>@(string.Join(", ", study.Requests.Select(r => r.Number)))</td></tr>
+                <tr><th>Necropsy protocol</th><td>@nec.Name</td><th>Trim protocol</th><td>@(trim?.Name ?? "None")</td></tr>
+            </table>
+            @if (study.Groups.Count > 0)
+            {
+                <h2>Groups</h2>
+                <table class="ps-table">
+                    <thead><tr><th>Group</th><th>Name</th><th>Sex</th><th>Treatment</th></tr></thead>
+                    <tbody>
+                        @foreach (var g in study.Groups)
+                        {
+                            <tr><td>@g.Code</td><td>@g.Name</td><td>@g.Sex</td><td>@g.Treatment</td></tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        }
+        else
+        {
+            <table class="ps-fields">
+                <tr><th>Necropsy protocol</th><td>@nec.Name (#@nec.Id)</td></tr>
+                <tr><th>Trim protocol</th><td>@(trim?.Name ?? "None")</td></tr>
+                @if (!string.IsNullOrWhiteSpace(nec.Description))
+                {
+                    <tr><th>Description</th><td>@nec.Description</td></tr>
+                }
+            </table>
+        }
+
+        <h2>Collected at necropsy</h2>
+        <p class="ps-note">A crossed box means it is done for every animal on this protocol. The tube named is the one MHL uses.</p>
+        <p>@Box(nec.WeighAnimal) Weigh the animal</p>
+        <p>@Box(nec.Perfusion is not null) Perfusion @if (nec.Perfusion is not null) { <span class="ps-note">(@PerfusionText(nec.Perfusion))</span> }</p>
+        <p class="ps-sub">Bloodwork</p>
+        <p class="ps-indent">@Box(nec.Collections.Cbc) CBC <span class="ps-note">Tube: @nec.Collections.CbcTube</span></p>
+        <p class="ps-indent">@Box(nec.Collections.Chemistry) Plasma chemistry <span class="ps-note">Tube: @nec.Collections.ChemistryTube</span></p>
+        <p class="ps-indent">@Box(nec.Collections.OtherBlood) @OtherBloodText(nec.Collections) <span class="ps-note">Tube: @(nec.Collections.OtherBloodTube ?? "____________")</span></p>
+        <p>@Box(nec.Collections.TailSnip) Tail snip (for genotyping)</p>
+        <p>@Box(nec.Collections.Cytology) Cytology</p>
+        <p>@Box(nec.Collections.Biohazard) Biohazard disposal</p>
+
+        @if (!string.IsNullOrWhiteSpace(nec.Instructions))
+        {
+            <h2>General instructions</h2>
+            <p class="description">@nec.Instructions</p>
+        }
+
+        <h2>Necropsy steps: @nec.Name</h2>
+        @if (nec.Steps.Count == 0)
+        {
+            <p class="ps-note">No organs listed yet.</p>
+        }
+        else
+        {
+            <table class="ps-table">
+                <thead><tr><th>#</th><th>Organ</th><th>Fixative</th><th>Freeze</th><th>Weigh</th><th>Measure</th><th>Description</th></tr></thead>
+                <tbody>
+                    @for (var i = 0; i < nec.Steps.Count; i++)
+                    {
+                        var s = nec.Steps[i];
+                        <tr><td>@(i + 1)</td><td>@s.Organ</td><td>@s.Fixative</td><td>@s.Freeze</td><td>@Box(s.Weigh)</td><td>@Box(s.Measure)</td><td>@s.Description</td></tr>
+                    }
+                </tbody>
+            </table>
+        }
+
+        @if (trim is not null)
+        {
+            <h2>Trim protocol: @trim.Name</h2>
+            @if (!string.IsNullOrWhiteSpace(trim.Instructions))
+            {
+                <p class="description">@trim.Instructions</p>
+            }
+            <table class="ps-table">
+                <thead><tr><th>Block</th><th>Organ</th><th>Sex</th><th>Description</th></tr></thead>
+                <tbody>
+                    @foreach (var b in trim.Blocks.OrderBy(b => b.Block, Comparer<string?>.Create(MhlLims.Domain.Pathology.Protocols.CompareBlocks)))
+                    {
+                        <tr><td>@b.Block</td><td>@b.Organ</td><td>@MhlLims.Domain.Pathology.Protocols.SexText(b.Sex)</td><td>@b.Description</td></tr>
+                    }
+                </tbody>
+            </table>
+        }
+
+        <section class="ps-review">
+            <h2>Investigator review</h2>
+            <p>Please check this protocol and return it to MHL before submitting the request.</p>
+            <p>@Box(false) Approved as written</p>
+            <p>@Box(false) Changes needed (describe below)</p>
+            <div class="ps-line"></div>
+            <div class="ps-line"></div>
+            <div class="ps-line"></div>
+            <div class="ps-sign"><span>Name</span><span>Signature</span><span>Date</span></div>
+        </section>
+        <footer class="ps-foot">@FooterText(nec, trim)</footer>
+    </article>
+}
+else
+{
+    <p class="muted">Loading…</p>
+}
+
+@code {
+    [Parameter] public int? Id { get; set; }
+    [Parameter] public int? StudyId { get; set; }
+    [SupplyParameterFromQuery(Name = "trim")] public string? TrimChoice { get; set; }
+
+    private bool loaded;
+    private ProtocolSheet? nec;
+    private ProtocolSheet? trim;
+    private StudyDetail? study;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        nec = null;
+        trim = null;
+        study = null;
+        if (StudyId is int sid)
+        {
+            study = await Studies.GetAsync(sid);
+            if (study?.NecropsyProtocolId is int n) nec = await ProtocolData.GetAsync(ProtocolKind.Necropsy, n);
+            if (study?.TrimProtocolId is int t) trim = await ProtocolData.GetAsync(ProtocolKind.Trim, t);
+        }
+        else if (Id is int id)
+        {
+            nec = await ProtocolData.GetAsync(ProtocolKind.Necropsy, id);
+            int? trimId = TrimChoice switch
+            {
+                "none" => null,
+                { } text when int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var chosen) => chosen,
+                _ => nec is null ? null : await ProtocolData.SuggestedTrimAsync(id),
+            };
+            if (trimId is int tid) trim = await ProtocolData.GetAsync(ProtocolKind.Trim, tid);
+        }
+        loaded = true;
+    }
+
+    private static string Box(bool on) => on ? "☒" : "☐";
+
+    private static string FooterText(ProtocolSheet nec, ProtocolSheet? trim) =>
+        nec.Name + (trim is null ? string.Empty : $" / trim: {trim.Name}") + " · made " + DateTime.Now.ToString("d MMMM yyyy", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string StatusText(ProtocolSheet p) =>
+        p.IsObsolete ? "Obsolete"
+        : p.IsApproved ? $"Approved{(p.ApprovedOn is DateOnly d ? " " + d.ToString("d MMMM yyyy", System.Globalization.CultureInfo.InvariantCulture) : "")}"
+        : "Draft, not yet approved";
+
+    private static string PerfusionText(Perfusion? p) => p switch { Perfusion.Whole => "Whole animal", Perfusion.Lung => "Lung", Perfusion.Liver => "Liver", _ => "" };
+
+    private static string OtherBloodText(ProtocolCollections c) => string.IsNullOrWhiteSpace(c.OtherBloodTest) ? "Other" : $"Other: {c.OtherBloodTest}";
+}

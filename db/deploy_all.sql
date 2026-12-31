@@ -34,4 +34,5 @@ GO
 :r $(DbPath)\160_billing_batch_file.sql
 :r $(DbPath)\170_nas_open_work_log.sql
 :r $(DbPath)\180_zaphod_bridge.sql
+:r $(DbPath)\190_protocols.sql
 PRINT N'MHL LIMS database deployed.';

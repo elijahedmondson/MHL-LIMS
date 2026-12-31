@@ -1,0 +1,527 @@
+@page "/protocols/{KindText}/new"
+@page "/protocols/{KindText}/{Id:int}"
+@rendermode InteractiveServer
+@using MhlLims.Domain.Pathology
+@inject ProtocolService Service
+@inject NavigationManager Nav
+
+<PageTitle>@Title · MHL LIMS</PageTitle>
+
+<p class="crumbs"><a href="/protocols">Protocols</a></p>
+@if (!ValidKind)
+{
+    <h1>Protocol not found</h1>
+}
+else if (loaded && Id is not null && sheet is null)
+{
+    <h1>Protocol not found</h1>
+    <p><a href="/protocols">Back to protocols</a></p>
+}
+else if (loaded)
+{
+    <h1>
+        @Title
+        @if (sheet is not null)
+        {
+            <span class="badge">@StateText(sheet)</span>
+            if (sheet.FromZaphod)
+            {
+                <span class="badge" title="Brought across from Zaphod">Zaphod</span>
+            }
+        }
+    </h1>
+    @if (message is not null) { <p class="ok">@message</p> }
+    @foreach (var p in problems)
+    {
+        <p class="problems">@p</p>
+    }
+
+    @if (!editing && sheet is not null)
+    {
+        <div class="toolbar">
+            @if (canEdit && !sheet.IsObsolete)
+            {
+                <button type="button" @onclick="StartEdit" disabled="@busy">Change</button>
+            }
+            @if (canApprove && !sheet.IsApproved && !sheet.IsObsolete)
+            {
+                <button type="button" @onclick="ApproveAsync" disabled="@(busy || sheet.Problems.Count > 0)" title="@(sheet.Problems.Count > 0 ? "Fix the problems first" : "")">Approve</button>
+            }
+            @if (canEdit)
+            {
+                <button class="secondary" type="button" @onclick="ToggleObsoleteAsync" disabled="@busy">@(sheet.IsObsolete ? "Restore" : "Make obsolete")</button>
+                <span>
+                    <input @bind="copyName" placeholder="@($"{sheet.Name} (copy)")" aria-label="Name of the copy" />
+                    <button class="secondary" type="button" @onclick="CopyAsync" disabled="@busy">Copy</button>
+                </span>
+            }
+            @if (Kind == ProtocolKind.Necropsy)
+            {
+                <span>
+                    <select @bind="sheetTrim" aria-label="Trim protocol to print with it">
+                        <option value="none">No trim protocol</option>
+                        @foreach (var t in choices?.TrimProtocols ?? [])
+                        {
+                            <option value="@t.Id">@t.Name</option>
+                        }
+                    </select>
+                    <a href="@($"protocols/necropsy/{Id}/sheet?trim={sheetTrim}")">Protocol sheet for the investigator</a>
+                </span>
+            }
+        </div>
+
+        <section class="cards">
+            <div class="card">
+                <h2>About</h2>
+                @if (!string.IsNullOrWhiteSpace(sheet.Description)) { <p>@sheet.Description</p> }
+                <p class="muted">@DatedText(sheet)</p>
+                @if (Kind == ProtocolKind.Necropsy)
+                {
+                    <p>@(sheet.WeighAnimal ? "The animal is weighed." : "The animal is not weighed.") @PerfusionText(sheet.Perfusion)</p>
+                }
+            </div>
+            @if (Kind == ProtocolKind.Necropsy)
+            {
+                <div class="card">
+                    <h2>Also collected</h2>
+                    @if (sheet.Collections.Lines().Count == 0)
+                    {
+                        <p class="muted">Nothing else.</p>
+                    }
+                    @foreach (var l in sheet.Collections.Lines())
+                    {
+                        <p>@l.Label @if (l.Detail is not null) { <span class="muted">(@l.Detail)</span> }</p>
+                    }
+                </div>
+            }
+            <div class="card">
+                <h2>Studies using it (@sheet.Studies.Count)</h2>
+                @foreach (var st in sheet.Studies.Take(30))
+                {
+                    <p><a href="@($"studies/{st.Id}")">@st.ZapNumber</a> <span class="muted">@st.Title</span></p>
+                }
+                @if (sheet.Studies.Count > 30) { <p class="muted">and @(sheet.Studies.Count - 30) more</p> }
+            </div>
+        </section>
+        @if (!string.IsNullOrWhiteSpace(sheet.Instructions))
+        {
+            <h2>General instructions</h2>
+            <p class="description">@sheet.Instructions</p>
+        }
+        @if (sheet.Problems.Count > 0)
+        {
+            <ul class="warnings">
+                @foreach (var p in sheet.Problems) { <li>@p</li> }
+            </ul>
+        }
+        @if (Kind == ProtocolKind.Necropsy)
+        {
+            <table class="grid">
+                <thead><tr><th class="num">#</th><th>Organ</th><th>Fixative</th><th>Freeze</th><th>Weigh</th><th>Measure</th><th>Description</th></tr></thead>
+                <tbody>
+                    @for (var i = 0; i < sheet.Steps.Count; i++)
+                    {
+                        var s = sheet.Steps[i];
+                        <tr><td class="num">@(i + 1)</td><td>@s.Organ</td><td>@s.Fixative</td><td>@s.Freeze</td><td>@(s.Weigh ? "Yes" : "")</td><td>@(s.Measure ? "Yes" : "")</td><td>@s.Description</td></tr>
+                    }
+                </tbody>
+            </table>
+        }
+        else
+        {
+            <table class="grid">
+                <thead><tr><th>Block</th><th>Organ</th><th>Sex</th><th>Description</th></tr></thead>
+                <tbody>
+                    @foreach (var b in sheet.Blocks)
+                    {
+                        <tr><td>@b.Block</td><td>@b.Organ</td><td>@Protocols.SexText(b.Sex)</td><td>@b.Description</td></tr>
+                    }
+                </tbody>
+            </table>
+        }
+        @if (sheet.History.Count > 0)
+        {
+            <h2>History</h2>
+            <table class="grid">
+                <tbody>
+                    @foreach (var h in sheet.History)
+                    {
+                        <tr><td>@h.At.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</td><td>@h.Who</td><td>@h.What</td></tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
+    else if (editing)
+    {
+        <section class="card editor">
+            <div class="form-grid">
+                <label>Name <input @bind="name" maxlength="100" /></label>
+                <label>Description <input @bind="description" maxlength="500" /></label>
+                @if (Kind == ProtocolKind.Necropsy)
+                {
+                    <label class="inline"><input type="checkbox" @bind="weighAnimal" /> Weigh the animal</label>
+                    <label>
+                        Perfusion
+                        <select @bind="perfusion">
+                            <option value="">None</option>
+                            <option value="Whole">Whole animal</option>
+                            <option value="Lung">Lung</option>
+                            <option value="Liver">Liver</option>
+                        </select>
+                    </label>
+                }
+            </div>
+            <label class="block">General instructions <textarea rows="3" @bind="instructions" maxlength="2000"></textarea></label>
+
+            @if (Kind == ProtocolKind.Necropsy)
+            {
+                <h3>Also collected at every necropsy</h3>
+                <div class="form-grid">
+                    <label class="inline"><input type="checkbox" @bind="cbc" /> CBC</label>
+                    <label>CBC tube <input @bind="cbcTube" placeholder="@ProtocolCollections.DefaultCbcTube" /></label>
+                    <label class="inline"><input type="checkbox" @bind="chemistry" /> Plasma chemistry</label>
+                    <label>Chemistry tube <input @bind="chemistryTube" placeholder="@ProtocolCollections.DefaultChemistryTube" /></label>
+                    <label class="inline"><input type="checkbox" @bind="otherBlood" /> Other bloodwork</label>
+                    <label>Which test <input @bind="otherBloodTest" /></label>
+                    <label>Its tube <input @bind="otherBloodTube" /></label>
+                    <label class="inline"><input type="checkbox" @bind="tailSnip" /> Tail snip (for genotyping)</label>
+                    <label class="inline"><input type="checkbox" @bind="cytology" /> Cytology</label>
+                    <label class="inline"><input type="checkbox" @bind="biohazard" /> Biohazard disposal</label>
+                </div>
+
+                <h3>Organs, in the order they are taken</h3>
+                <table class="grid">
+                    <thead><tr><th class="num">#</th><th>Organ</th><th>Fixative</th><th>Freeze</th><th>Weigh</th><th>Measure</th><th>Description</th><th></th></tr></thead>
+                    <tbody>
+                        @for (var i = 0; i < steps.Count; i++)
+                        {
+                            var row = steps[i];
+                            var at = i;
+                            <tr>
+                                <td class="num">@(i + 1)</td>
+                                <td><input @bind="row.Organ" list="organ-list" aria-label="Organ" /></td>
+                                <td><input @bind="row.Fixative" list="fixative-list" aria-label="Fixative" /></td>
+                                <td><input @bind="row.Freeze" list="freeze-list" aria-label="Freeze" /></td>
+                                <td><input type="checkbox" @bind="row.Weigh" aria-label="Weigh" /></td>
+                                <td><input type="checkbox" @bind="row.Measure" aria-label="Measure" /></td>
+                                <td><input @bind="row.Description" aria-label="Description" /></td>
+                                <td class="actions-cell">
+                                    <button class="secondary small" type="button" @onclick="@(() => Move(steps, at, -1))" disabled="@(at == 0)" title="Up">↑</button>
+                                    <button class="secondary small" type="button" @onclick="@(() => Move(steps, at, 1))" disabled="@(at == steps.Count - 1)" title="Down">↓</button>
+                                    <button class="secondary small" type="button" @onclick="@(() => steps.RemoveAt(at))" title="Remove">✕</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                <p><button class="secondary" type="button" @onclick="@(() => steps.Add(new StepRow()))">Add an organ</button></p>
+            }
+            else
+            {
+                <h3>Blocks</h3>
+                <table class="grid">
+                    <thead><tr><th>Block</th><th>Organ</th><th>Sex</th><th>Description</th><th></th></tr></thead>
+                    <tbody>
+                        @for (var i = 0; i < blocks.Count; i++)
+                        {
+                            var row = blocks[i];
+                            var at = i;
+                            <tr>
+                                <td><input @bind="row.Block" maxlength="10" size="5" aria-label="Block" /></td>
+                                <td><input @bind="row.Organ" list="organ-list" aria-label="Organ" /></td>
+                                <td>
+                                    <select @bind="row.Sex" aria-label="Sex">
+                                        <option value="N">Both</option>
+                                        <option value="M">Male</option>
+                                        <option value="F">Female</option>
+                                    </select>
+                                </td>
+                                <td><input @bind="row.Description" aria-label="Description" /></td>
+                                <td class="actions-cell">
+                                    <button class="secondary small" type="button" @onclick="@(() => Move(blocks, at, -1))" disabled="@(at == 0)" title="Up">↑</button>
+                                    <button class="secondary small" type="button" @onclick="@(() => Move(blocks, at, 1))" disabled="@(at == blocks.Count - 1)" title="Down">↓</button>
+                                    <button class="secondary small" type="button" @onclick="@(() => blocks.RemoveAt(at))" title="Remove">✕</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                <p>
+                    <button class="secondary" type="button" @onclick="@(() => blocks.Add(new BlockRow()))">Add a block</button>
+                    <button class="secondary" type="button" @onclick="SortBlocks">Sort by block number</button>
+                </p>
+            }
+
+            <datalist id="organ-list">
+                @foreach (var o in choices?.Organs ?? [])
+                {
+                    <option value="@o.Organ"></option>
+                }
+            </datalist>
+            <datalist id="fixative-list">
+                @foreach (var f in choices?.Fixatives ?? [])
+                {
+                    <option value="@f"></option>
+                }
+            </datalist>
+            <datalist id="freeze-list">
+                @foreach (var f in choices?.Freezes ?? [])
+                {
+                    <option value="@f"></option>
+                }
+            </datalist>
+
+            <p><label class="inline"><input type="checkbox" @bind="addNewOrgans" /> Add new organs to the organ list (an organ typed that is not in it yet)</label></p>
+            <p class="muted">@(Id is null ? "The new protocol is a draft until it is approved." : sheet?.IsApproved == true ? "Saving a change takes the approval away: it needs approving again." : "")</p>
+            <p>
+                <button type="button" @onclick="SaveAsync" disabled="@busy">@(Id is null ? "Make the protocol" : "Save")</button>
+                <button class="secondary" type="button" @onclick="CancelEdit" disabled="@busy">Cancel</button>
+            </p>
+        </section>
+    }
+}
+else
+{
+    <p class="muted">Loading…</p>
+}
+
+@code {
+    [Parameter] public string KindText { get; set; } = string.Empty;
+    [Parameter] public int? Id { get; set; }
+
+    private sealed class StepRow
+    {
+        public string? Organ { get; set; }
+        public string? Fixative { get; set; }
+        public string? Freeze { get; set; }
+        public bool Weigh { get; set; }
+        public bool Measure { get; set; }
+        public string? Description { get; set; }
+    }
+
+    private sealed class BlockRow
+    {
+        public string? Block { get; set; }
+        public string? Organ { get; set; }
+        public string Sex { get; set; } = "N";
+        public string? Description { get; set; }
+    }
+
+    private bool loaded;
+    private bool busy;
+    private bool editing;
+    private bool canEdit;
+    private bool canApprove;
+    private ProtocolSheet? sheet;
+    private ProtocolChoices? choices;
+    private IReadOnlyList<string> problems = [];
+    private string? message;
+    private string? copyName;
+    private string sheetTrim = "none";
+
+    // the form
+    private string? name;
+    private string? description;
+    private string? instructions;
+    private bool weighAnimal = true;
+    private string perfusion = string.Empty;
+    private bool cbc;
+    private string? cbcTube;
+    private bool chemistry;
+    private string? chemistryTube;
+    private bool otherBlood;
+    private string? otherBloodTest;
+    private string? otherBloodTube;
+    private bool tailSnip;
+    private bool cytology;
+    private bool biohazard;
+    private bool addNewOrgans;
+    private List<StepRow> steps = [];
+    private List<BlockRow> blocks = [];
+
+    private bool ValidKind => KindText is "necropsy" or "trim";
+
+    private ProtocolKind Kind => KindText == "trim" ? ProtocolKind.Trim : ProtocolKind.Necropsy;
+
+    private string Title => sheet?.Name ?? (Id is null ? $"New {KindText} protocol" : "Protocol");
+
+    protected override async Task OnParametersSetAsync()
+    {
+        loaded = false;
+        problems = [];
+        if (!ValidKind) { loaded = true; return; }
+        canEdit = await Service.CallerCanEditAsync();
+        canApprove = await Service.CallerCanApproveAsync();
+        choices ??= await Service.ChoicesAsync();
+        if (Id is int id)
+        {
+            sheet = await Service.GetAsync(Kind, id);
+            editing = false;
+            if (sheet is not null && Kind == ProtocolKind.Necropsy)
+                sheetTrim = (await Service.SuggestedTrimAsync(id))?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none";
+        }
+        else
+        {
+            sheet = null;
+            Fill(null);
+            editing = canEdit;
+            if (!canEdit) problems = [Service.IsReadOnly ? "This copy of the LIMS is read-only." : "Making protocols needs the protocols permission."];
+        }
+        loaded = true;
+    }
+
+    private void StartEdit()
+    {
+        message = null;
+        problems = [];
+        Fill(sheet);
+        editing = true;
+    }
+
+    private void CancelEdit()
+    {
+        problems = [];
+        if (Id is null) Nav.NavigateTo("protocols");
+        else editing = false;
+    }
+
+    private void Fill(ProtocolSheet? s)
+    {
+        name = s?.Name;
+        description = s?.Description;
+        instructions = s?.Instructions;
+        weighAnimal = s?.WeighAnimal ?? true;
+        perfusion = s?.Perfusion?.ToString() ?? string.Empty;
+        var c = s?.Collections ?? ProtocolCollections.None;
+        (cbc, cbcTube, chemistry, chemistryTube, otherBlood, otherBloodTest, otherBloodTube, tailSnip, cytology, biohazard) =
+            (c.Cbc, c.CbcTube, c.Chemistry, c.ChemistryTube, c.OtherBlood, c.OtherBloodTest, c.OtherBloodTube, c.TailSnip, c.Cytology, c.Biohazard);
+        addNewOrgans = false;
+        steps = s is null
+            ? Enumerable.Range(0, 5).Select(_ => new StepRow()).ToList()
+            : s.Steps.Select(x => new StepRow { Organ = x.Organ, Fixative = x.Fixative, Freeze = x.Freeze, Weigh = x.Weigh, Measure = x.Measure, Description = x.Description }).ToList();
+        blocks = s is null
+            ? Enumerable.Range(0, 5).Select(_ => new BlockRow()).ToList()
+            : s.Blocks.Select(x => new BlockRow { Block = x.Block, Organ = x.Organ, Sex = Protocols.SexOf(x.Sex), Description = x.Description }).ToList();
+    }
+
+    private ProtocolEdit Edit() => new(
+        name, description, instructions, weighAnimal,
+        Enum.TryParse<Perfusion>(perfusion, out var p) ? p : null,
+        new ProtocolCollections(cbc, cbcTube ?? string.Empty, chemistry, chemistryTube ?? string.Empty, otherBlood, otherBloodTest, otherBloodTube, tailSnip, cytology, biohazard),
+        steps.Select(s => new NecropsyStepInput(s.Organ, s.Fixative, s.Freeze, s.Weigh, s.Measure, s.Description)).ToList(),
+        blocks.Select(b => new TrimBlockInput(b.Block, b.Organ, b.Sex, b.Description)).ToList(),
+        addNewOrgans, sheet?.RowVer);
+
+    private async Task SaveAsync()
+    {
+        busy = true;
+        message = null;
+        try
+        {
+            ProtocolSaveResult result;
+            try
+            {
+                result = Id is int id ? await Service.SaveAsync(Kind, id, Edit()) : await Service.CreateAsync(Kind, Edit());
+            }
+            catch (Exception ex)
+            {
+                result = ProtocolSaveResult.Fail($"The protocol could not be saved: {ex.Message}");
+            }
+            problems = result.Problems;
+            if (!result.Ok) return;
+            if (Id is null && result.Id is int newId)
+            {
+                Nav.NavigateTo($"protocols/{KindText}/{newId}");
+                return;
+            }
+            message = result.NewOrgans.Count > 0 ? $"Saved. Added to the organ list: {string.Join(", ", result.NewOrgans)}." : "Saved.";
+            await ReloadAsync();
+            editing = false;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ApproveAsync() => await ActAsync(() => Service.ApproveAsync(Kind, Id!.Value, sheet?.RowVer), "Approved.");
+
+    private async Task ToggleObsoleteAsync()
+    {
+        var obsolete = sheet?.IsObsolete != true;
+        await ActAsync(() => Service.SetObsoleteAsync(Kind, Id!.Value, obsolete, sheet?.RowVer), obsolete ? "Made obsolete." : "Restored.");
+    }
+
+    private async Task CopyAsync()
+    {
+        busy = true;
+        try
+        {
+            var result = await Service.CreateAsync(Kind, new ProtocolEdit(copyName, null, null, true, null, ProtocolCollections.None, [], [], false, null), copyFromId: Id);
+            problems = result.Problems;
+            if (result.Ok && result.Id is int newId) Nav.NavigateTo($"protocols/{KindText}/{newId}");
+        }
+        catch (Exception ex)
+        {
+            problems = [$"The copy could not be made: {ex.Message}"];
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ActAsync(Func<Task<ProtocolSaveResult>> act, string done)
+    {
+        busy = true;
+        message = null;
+        try
+        {
+            var result = await act();
+            problems = result.Problems;
+            if (result.Ok)
+            {
+                message = done;
+                await ReloadAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            problems = [$"That did not work: {ex.Message}"];
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        if (Id is int id) sheet = await Service.GetAsync(Kind, id);
+        choices = await Service.ChoicesAsync();
+    }
+
+    private void SortBlocks() => blocks = blocks.OrderBy(b => b.Block, Comparer<string?>.Create(Protocols.CompareBlocks)).ToList();
+
+    private static void Move<T>(List<T> rows, int at, int by)
+    {
+        var to = at + by;
+        if (to < 0 || to >= rows.Count) return;
+        (rows[at], rows[to]) = (rows[to], rows[at]);
+    }
+
+    private static string StateText(ProtocolSheet s) => s.IsObsolete ? "Obsolete" : s.IsApproved ? "Approved" : "Draft";
+
+    private static string DatedText(ProtocolSheet s) =>
+        $"Dated {(s.Date is DateOnly date ? date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : "—")}" +
+        (s.IsApproved ? $" · approved{(s.ApprovedBy is null ? "" : $" by {s.ApprovedBy}")}{(s.ApprovedOn is DateOnly d ? $" on {d:yyyy-MM-dd}" : "")}" : string.Empty);
+
+    private static string PerfusionText(Perfusion? p) => p switch
+    {
+        Perfusion.Whole => "Whole-animal perfusion.",
+        Perfusion.Lung => "Lung perfusion.",
+        Perfusion.Liver => "Liver perfusion.",
+        _ => string.Empty,
+    };
+}

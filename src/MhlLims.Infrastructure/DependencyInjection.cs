@@ -61,6 +61,8 @@ public static class DependencyInjection
             string.IsNullOrWhiteSpace(phl) ? null : phl));
         services.AddSingleton<IZaphodFeedReader, SqlZaphodFeedReader>();
         services.AddScoped<ZaphodService>();
+        services.AddScoped<ProtocolService>();
+        services.AddScoped<StudyService>();
         return services;
     }
 }

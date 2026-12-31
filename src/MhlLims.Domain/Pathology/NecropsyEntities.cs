@@ -13,26 +13,76 @@ public enum Perfusion { Whole, Lung, Liver }
 
 public enum NecropsyProcedureCode { TerminalBleed, BloodCollection, BoneMarrowSmear, Biohazard, SnapFreezeTubes, BloodSmearPairs }
 
+/// <summary>A necropsy protocol (Zaphod tblNecropsyProtocols; db/070 and db/190). IsActive false = obsolete.</summary>
 public class NecropsyProtocol
 {
     public int Id { get; set; }
     public string Name { get; set; } = string.Empty;
+    public string? Description { get; set; }
+    public DateOnly? ProtocolDate { get; set; }
     public bool WeighAnimal { get; set; } = true;
     public Perfusion? Perfusion { get; set; }
     public string? Instructions { get; set; }
     public bool IsApproved { get; set; }
+    public string? ApprovedBy { get; set; }
+    public DateOnly? ApprovedOn { get; set; }
     public bool IsActive { get; set; } = true;
     public int? LegacyZaphodProtocolId { get; set; }
+    // What is collected at every necropsy on this protocol (pilot collections).
+    public bool CollectCbc { get; set; }
+    public string? CbcTube { get; set; }
+    public bool CollectChemistry { get; set; }
+    public string? ChemistryTube { get; set; }
+    public bool CollectOtherBlood { get; set; }
+    public string? OtherBloodTest { get; set; }
+    public string? OtherBloodTube { get; set; }
+    public bool CollectTailSnip { get; set; }
+    public bool CollectCytology { get; set; }
+    public bool BiohazardDisposal { get; set; }
+    public byte[]? RowVer { get; set; }
     public List<NecropsyProtocolOrgan> Organs { get; set; } = new();
 }
 
+/// <summary>A step of a necropsy protocol (Zaphod tblNecropsyProtocolSteps): the organ, how it is fixed or frozen, weighed, measured.</summary>
 public class NecropsyProtocolOrgan
 {
     public int ProtocolId { get; set; }
     public int Sequence { get; set; }
     public string OrganCode { get; set; } = string.Empty;
+    public string? Fixative { get; set; }
+    public string? Freeze { get; set; }
     public bool WeighOrgan { get; set; }
-    public string? DefaultBlock { get; set; }
+    public bool MeasureOrgan { get; set; }
+    public string? Description { get; set; }
+    public string? DefaultBlock { get; set; }   // db/070's block, superseded by trim protocols (db/190); kept for the seeded protocols
+}
+
+/// <summary>A trim protocol (Zaphod tblTrimProtocols; db/190): which block each organ goes in. IsActive false = obsolete.</summary>
+public class TrimProtocol
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string? Description { get; set; }
+    public DateOnly? ProtocolDate { get; set; }
+    public string? Instructions { get; set; }
+    public bool IsApproved { get; set; }
+    public string? ApprovedBy { get; set; }
+    public DateOnly? ApprovedOn { get; set; }
+    public bool IsActive { get; set; } = true;
+    public int? LegacyZaphodProtocolId { get; set; }
+    public byte[]? RowVer { get; set; }
+    public List<TrimProtocolOrgan> Organs { get; set; } = new();
+}
+
+/// <summary>A block of a trim protocol (Zaphod tblTrimOrgans): the organ, its block number and the sex it is for (N = both).</summary>
+public class TrimProtocolOrgan
+{
+    public int TrimProtocolId { get; set; }
+    public int Sequence { get; set; }
+    public string BlockNumber { get; set; } = string.Empty;
+    public string OrganCode { get; set; } = string.Empty;
+    public string Sex { get; set; } = "N";
+    public string? Description { get; set; }
 }
 
 public class Necropsy : IHasModifiedBy

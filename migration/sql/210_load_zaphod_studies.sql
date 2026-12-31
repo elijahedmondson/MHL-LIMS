@@ -1,7 +1,7 @@
 /* =============================================================================
    MHL LIMS migration  -  210_load_zaphod_studies.sql   (Zaphod side)
    Studies, groups and animals.
-     tblStudies (+ tblACUC, vwStudies for the pathologist's name) -> lims.Study
+     tblStudies (+ tblACUC, vwStudies for the pathologist's name) -> lims.Study (with its necropsy and trim protocols)
      tblGroup                                                     -> lims.StudyGroup
      tblAnimals                                                   -> UPDATES the lims.Subject created from PHL
    Zaphod identifies an animal only by PHL number, but PHL numbers can repeat across requests, so each animal is
@@ -53,20 +53,31 @@ BEGIN TRY
     END
 
     /* ---- studies ---- */
-    INSERT INTO lims.Study (ZapNumber, Title, InvestigatorId, PathologistUserId, AcucProtocol, AcucStartDate, AcucEndDate, Remarks, IsObsolete, IsLegacy, NecropsyProtocolId)
+    INSERT INTO lims.Study (ZapNumber, Title, InvestigatorId, PathologistUserId, AcucProtocol, AcucStartDate, AcucEndDate, Remarks, IsObsolete, IsLegacy, NecropsyProtocolId, TrimProtocolId)
     SELECT LEFT(LTRIM(RTRIM(s.ZAPNbr)), 20), LEFT(NULLIF(LTRIM(RTRIM(s.StudyTitle)), N''), 400),
            COALESCE(inv.InvestigatorId, @noInv), ur.UserId,
            LEFT(ac.ACUC, 50), CAST(ac.StartDate AS date), CAST(ac.EndDate AS date),
-           NULLIF(LTRIM(RTRIM(s.Remarks)), N''), COALESCE(legacy.fnBit(s.Obsolete), 0), 1, np.TargetId
+           NULLIF(LTRIM(RTRIM(s.Remarks)), N''), COALESCE(legacy.fnBit(s.Obsolete), 0), 1, np.TargetId, tp.TargetId
     FROM (SELECT x.*, ROW_NUMBER() OVER (PARTITION BY LEFT(LTRIM(RTRIM(x.ZAPNbr)), 20) ORDER BY x.DateEntered) AS rn FROM stage.ZAP_tblStudies AS x) AS s
     LEFT JOIN lims.Investigator AS inv ON inv.LegacySsgInvesNo = CAST(s.InvestigatorID AS int)
     LEFT JOIN (SELECT ZAPNbr, MAX(NULLIF(LTRIM(RTRIM(Pathologist)), N'')) AS Pathologist FROM stage.ZAP_vwStudies GROUP BY ZAPNbr) AS vs ON vs.ZAPNbr = s.ZAPNbr
     LEFT JOIN legacy.UserResolve AS ur ON ur.Token = LEFT(vs.Pathologist, 100)
     LEFT JOIN (SELECT a.*, ROW_NUMBER() OVER (PARTITION BY a.ZAPNbr ORDER BY a.StartDate DESC) AS rn FROM stage.ZAP_tblACUC AS a) AS ac ON ac.ZAPNbr = s.ZAPNbr AND ac.rn = 1
     LEFT JOIN legacy.IdCrosswalk AS np ON np.SourceSystem = N'ZAPHOD' AND np.SourceTable = N'tblNecropsyProtocols' AND np.SourceKey = CAST(s.NecropsyProtocolID AS nvarchar(20))
+    LEFT JOIN legacy.IdCrosswalk AS tp ON tp.SourceSystem = N'ZAPHOD' AND tp.SourceTable = N'tblTrimProtocols' AND tp.SourceKey = CAST(s.TrimProtocolID AS nvarchar(20))
     WHERE s.rn = 1 AND NULLIF(LTRIM(RTRIM(s.ZAPNbr)), N'') IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM lims.Study AS x WHERE x.ZapNumber = LEFT(LTRIM(RTRIM(s.ZAPNbr)), 20));
     SET @cStudy = @@ROWCOUNT;
+
+    -- studies loaded by an earlier run (before trim protocols were loaded), or by the LIMS's Zaphod sync: their
+    -- protocols, from the same Zaphod row the insert above would use
+    UPDATE st SET TrimProtocolId = COALESCE(st.TrimProtocolId, tp.TargetId), NecropsyProtocolId = COALESCE(st.NecropsyProtocolId, np.TargetId)
+    FROM lims.Study AS st
+    JOIN (SELECT x.*, ROW_NUMBER() OVER (PARTITION BY LEFT(LTRIM(RTRIM(x.ZAPNbr)), 20) ORDER BY x.DateEntered) AS rn FROM stage.ZAP_tblStudies AS x) AS s
+      ON s.rn = 1 AND LEFT(LTRIM(RTRIM(s.ZAPNbr)), 20) = st.ZapNumber
+    LEFT JOIN legacy.IdCrosswalk AS tp ON tp.SourceSystem = N'ZAPHOD' AND tp.SourceTable = N'tblTrimProtocols' AND tp.SourceKey = CAST(s.TrimProtocolID AS nvarchar(20))
+    LEFT JOIN legacy.IdCrosswalk AS np ON np.SourceSystem = N'ZAPHOD' AND np.SourceTable = N'tblNecropsyProtocols' AND np.SourceKey = CAST(s.NecropsyProtocolID AS nvarchar(20))
+    WHERE st.IsLegacy = 1 AND ((st.TrimProtocolId IS NULL AND tp.TargetId IS NOT NULL) OR (st.NecropsyProtocolId IS NULL AND np.TargetId IS NOT NULL));
 
     INSERT INTO legacy.IdCrosswalk (SourceSystem, SourceTable, SourceKey, TargetTable, TargetId, LoadRunId)
     SELECT DISTINCT N'ZAPHOD', N'tblStudies', LEFT(LTRIM(RTRIM(s.ZAPNbr)), 20), N'lims.Study', st.StudyId, @run

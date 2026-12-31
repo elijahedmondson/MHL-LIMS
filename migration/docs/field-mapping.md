@@ -74,10 +74,11 @@ Legacy text columns in PHL are fixed-width `CHAR`; the clean views in `sql/005_s
 
 | Legacy | Target | Rule | Basis |
 |---|---|---|---|
-| `tblOrgans` | `ref.Organ` | name is the code; `OrganID` → `LegacyZaphodOrganId`; paired-organ flag not loaded. Organ 0 has no name: it loads as inactive "General (no organ)" (`legacy.MapValue` `ZAPHOD_ORGAN`, view `stage.vZapOrgan`) | Known; organ 0 name **Guess** (open question 118) |
+| `tblOrgans` | `ref.Organ` | name is the code; `OrganID` → `LegacyZaphodOrganId`; `Sex` (M or F, else N) → `Sex` (db/190); paired-organ flag not loaded. Organ 0 has no name: it loads as inactive "General (no organ)" (`legacy.MapValue` `ZAPHOD_ORGAN`, view `stage.vZapOrgan`) | Known; organ 0 name **Guess** (open question 118) |
 | `tblDiagnosis` | `ref.Diagnosis`, `ref.DiagnosisOrgan` | one row per term; neoplasm = Code `Np`, `HN` (the animal's hematopoietic neoplasm: lymphoma, leukemia, histiocytic sarcoma) or `Hx` ("Hematopoietic neoplasm" in each organ it involves, which stays a hematopoietic neoplasm). `Gr` takes severity + distribution | Columns confirmed by the December 2026 snapshot; codes **Known** from Zaphod source and lookups 16, 17, 25; neoplasm rule **Decided** by the lab (open questions 21, 28) |
 | `tblSite/Morphology/Shape/Color/Consistency/Fate/Condition/Distribution/PairedOrgans` | `ref.DictionaryTerm` | terms added if missing | Assumed columns |
-| `tblNecropsyProtocols`, `tblNecropsyProtocolSteps` | `path.NecropsyProtocol`, `path.NecropsyProtocolOrgan` | fixative, freeze, measure-organ, trim protocols stay in stage | Known |
+| `tblNecropsyProtocols`, `tblNecropsyProtocolSteps` | `path.NecropsyProtocol`, `path.NecropsyProtocolOrgan` | description, date, approved by and on; each step's fixative and freeze by name (`tblFixative`, `tblFreeze`), weigh, measure, description (db/190). One protocol per name (the lowest id; the others are linked to it through `legacy.IdCrosswalk`); steps on organ 0 not loaded | Known |
+| `tblTrimProtocols`, `tblTrimOrgans` | `path.TrimProtocol`, `path.TrimProtocolOrgan` | one per name, as necropsy protocols; each block's organ, block number, description, and the organ's sex; rows on organ 0 or with no block number not loaded (`TRIM_BLOCK_NOT_LOADED`). `tblStudies.TrimProtocolID` → `lims.Study.TrimProtocolId` | Known |
 | `tblStudies` (+ `vwStudies`, `tblACUC`) | `lims.Study` | `InvestigatorID` assumed = `ssg_investigators.i_inves_no`; latest ACUC row | Known; investigator link **Assumed** |
 | `tblGroup` | `lims.StudyGroup` | `GroupID` → `GroupCode` | Known |
 | `tblAnimals` | updates the matching `lims.Subject`; extras in `legacy.AnimalSource` | match by PHL# + request no., then PHL# + ZAPNbr, then unique PHL#; unmatched/ambiguous are not loaded | Known |

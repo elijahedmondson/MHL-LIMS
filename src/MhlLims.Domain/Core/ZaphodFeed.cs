@@ -7,7 +7,8 @@ public sealed record SsgInvestigatorRow(int InvesNo, string? Sys, string? LastNa
     string? Division, string? Email, string? Phone, string? ActInact, DateTime? UpdatedAt);
 
 /// <summary>One study in Zaphod (ZAPHOD dbo.tblStudies). InvestigatorId is the registry's i_inves_no.</summary>
-public sealed record ZaphodStudyRow(string? ZapNumber, int InvestigatorId, string? Title, string? Remarks, bool Obsolete, DateTime? DateEntered);
+public sealed record ZaphodStudyRow(string? ZapNumber, int InvestigatorId, string? Title, string? Remarks, bool Obsolete, DateTime? DateEntered,
+    int? NecropsyProtocolId = null, int? TrimProtocolId = null);
 
 /// <summary>One group of a Zaphod study (ZAPHOD dbo.tblGroup).</summary>
 public sealed record ZaphodGroupRow(string? ZapNumber, string? GroupId, string? GroupNumber, string? Sex, string? Name, string? Genotype,
@@ -18,7 +19,8 @@ public sealed record ZaphodInvestigator(int InvesNo, string LastName, string? Fi
     string? Email, string? Phone, bool IsActive);
 
 /// <summary>What the LIMS keeps of a Zaphod study (lims.Study). InvesNo: the registry number of its investigator.</summary>
-public sealed record ZaphodStudy(string ZapNumber, int InvesNo, string? Title, string? Remarks, bool IsObsolete);
+/// <param name="NecropsyZaphodId">Zaphod's id of the study's necropsy protocol (tblStudies.NecropsyProtocolID); TrimZaphodId likewise.</param>
+public sealed record ZaphodStudy(string ZapNumber, int InvesNo, string? Title, string? Remarks, bool IsObsolete, int? NecropsyZaphodId = null, int? TrimZaphodId = null);
 
 /// <summary>What the LIMS keeps of a Zaphod group (lims.StudyGroup).</summary>
 public sealed record ZaphodGroup(string ZapNumber, string GroupCode, string? Name, string? Sex, string? Genotype, string? Treatment);
@@ -86,7 +88,8 @@ public static class ZaphodFeed
             .Where(x => x.Zap is not null)
             .GroupBy(x => x.Zap!, StringComparer.OrdinalIgnoreCase)
             .Select(g => g.OrderBy(x => x.Row.DateEntered ?? DateTime.MaxValue).First())
-            .Select(x => new ZaphodStudy(x.Zap!, x.Row.InvestigatorId, Clip(x.Row.Title, 400), Trim(x.Row.Remarks), x.Row.Obsolete))
+            .Select(x => new ZaphodStudy(x.Zap!, x.Row.InvestigatorId, Clip(x.Row.Title, 400), Trim(x.Row.Remarks), x.Row.Obsolete,
+                x.Row.NecropsyProtocolId is > 0 ? x.Row.NecropsyProtocolId : null, x.Row.TrimProtocolId is > 0 ? x.Row.TrimProtocolId : null))
             .OrderBy(s => s.ZapNumber, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
@@ -114,9 +117,14 @@ public static class ZaphodFeed
 
     // ---------- the plan ----------
 
-    /// <summary>Compares Zaphod (and the registry) with what the LIMS has.</summary>
+    /// <summary>
+    /// Compares Zaphod (and the registry) with what the LIMS has. <paramref name="necropsyProtocols"/> and
+    /// <paramref name="trimProtocols"/>: the LIMS's protocols by Zaphod's protocol id (LegacyZaphodProtocolId), with their
+    /// names; a study's protocols follow Zaphod's when Zaphod's protocol is among them (null: protocols are not compared).
+    /// </summary>
     public static ZaphodSyncPlan Plan(IReadOnlyList<ZaphodInvestigator> registry, IReadOnlyList<ZaphodStudy> studies, IReadOnlyList<ZaphodGroup> groups,
-        IEnumerable<Investigator> limsInvestigators, IEnumerable<Study> limsStudies, IEnumerable<StudyGroup> limsGroups)
+        IEnumerable<Investigator> limsInvestigators, IEnumerable<Study> limsStudies, IEnumerable<StudyGroup> limsGroups,
+        IReadOnlyDictionary<int, (int Id, string Name)>? necropsyProtocols = null, IReadOnlyDictionary<int, (int Id, string Name)>? trimProtocols = null)
     {
         var investigators = limsInvestigators.ToList();
         var issues = new List<string>();
@@ -161,8 +169,12 @@ public static class ZaphodFeed
         var studyItems = new List<ZaphodStudyItem>();
         var madeInLims = new List<string>();
         var unknownInvestigators = 0;
+        var unknownProtocols = 0;
         foreach (var z in studies)
         {
+            if ((necropsyProtocols is not null && z.NecropsyZaphodId is int zn && !necropsyProtocols.ContainsKey(zn))
+                || (trimProtocols is not null && z.TrimZaphodId is int zt && !trimProtocols.ContainsKey(zt)))
+                unknownProtocols++;
             var unknown = !known.Contains(z.InvesNo);
             if (!studyByZap.TryGetValue(z.ZapNumber, out var current))
             {
@@ -182,10 +194,14 @@ public static class ZaphodFeed
             var currentNumber = investigatorById.GetValueOrDefault(current.InvestigatorId)?.LegacySsgInvesNo;
             if (!unknown && currentNumber != z.InvesNo)
                 changes.Add(new NasFieldChange("Investigator", Number(currentNumber), Number(z.InvesNo)));
+            Protocol(changes, "Necropsy protocol", current.NecropsyProtocolId, z.NecropsyZaphodId, necropsyProtocols);
+            Protocol(changes, "Trim protocol", current.TrimProtocolId, z.TrimZaphodId, trimProtocols);
             if (changes.Count > 0) studyItems.Add(new ZaphodStudyItem(z, ZaphodPlanKind.Update, current.Id, changes, false));
         }
         if (unknownInvestigators > 0)
             issues.Add($"{unknownInvestigators} new stud{(unknownInvestigators == 1 ? "y names" : "ies name")} an investigator number that is not in the registry; {(unknownInvestigators == 1 ? "it goes" : "they go")} to the placeholder investigator \"{PlaceholderInvestigator}\".");
+        if (unknownProtocols > 0)
+            issues.Add($"{unknownProtocols} Zaphod stud{(unknownProtocols == 1 ? "y names" : "ies name")} a protocol the LIMS does not have (made in Zaphod after the migration, most likely); {(unknownProtocols == 1 ? "its" : "their")} protocol is left as it is. The final migration brings Zaphod's protocols across.");
         if (madeInLims.Count > 0)
             issues.Add($"Made in the LIMS and in Zaphod under the same number, so left as {(madeInLims.Count == 1 ? "it is" : "they are")} in the LIMS: {string.Join(", ", madeInLims.Take(10))}{(madeInLims.Count > 10 ? " …" : "")}.");
 
@@ -227,8 +243,12 @@ public static class ZaphodFeed
         Email = r.Email, Phone = r.Phone, LegacySsgInvesNo = r.InvesNo, IsActive = r.IsActive,
     };
 
-    /// <summary>Copies what Zaphod owns onto a LIMS study (new or from Zaphod).</summary>
-    public static void ApplyTo(Study target, ZaphodStudy z, int investigatorId)
+    /// <summary>
+    /// Copies what Zaphod owns onto a LIMS study (new or from Zaphod). The protocols are the LIMS's protocols for Zaphod's
+    /// (from the same maps as <see cref="Plan"/>); one Zaphod names that the LIMS does not have leaves the study's as it is.
+    /// </summary>
+    public static void ApplyTo(Study target, ZaphodStudy z, int investigatorId,
+        IReadOnlyDictionary<int, (int Id, string Name)>? necropsyProtocols = null, IReadOnlyDictionary<int, (int Id, string Name)>? trimProtocols = null)
     {
         target.ZapNumber = z.ZapNumber;
         target.Title = z.Title;
@@ -236,6 +256,15 @@ public static class ZaphodFeed
         target.IsObsolete = z.IsObsolete;
         target.InvestigatorId = investigatorId;
         target.IsLegacy = true;
+        if (z.NecropsyZaphodId is int n && necropsyProtocols is not null && necropsyProtocols.TryGetValue(n, out var nec)) target.NecropsyProtocolId = nec.Id;
+        if (z.TrimZaphodId is int t && trimProtocols is not null && trimProtocols.TryGetValue(t, out var trim)) target.TrimProtocolId = trim.Id;
+    }
+
+    private static void Protocol(List<NasFieldChange> changes, string field, int? current, int? zaphodId, IReadOnlyDictionary<int, (int Id, string Name)>? map)
+    {
+        if (map is null || zaphodId is not int z || !map.TryGetValue(z, out var wanted) || current == wanted.Id) return;
+        var before = current is int c ? map.Values.Where(v => v.Id == c).Select(v => v.Name).FirstOrDefault() ?? $"#{c}" : null;
+        changes.Add(new NasFieldChange(field, before, wanted.Name));
     }
 
     public static void ApplyTo(StudyGroup target, ZaphodGroup z)

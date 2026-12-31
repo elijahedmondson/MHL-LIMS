@@ -1,0 +1,65 @@
+@page "/studies"
+@rendermode InteractiveServer
+@inject StudyService Service
+
+<PageTitle>Studies · MHL LIMS</PageTitle>
+
+<h1>Studies</h1>
+<p class="hint">
+    A study (its ZAP number) groups an investigator's animals under one necropsy protocol and one trim protocol, with its groups.
+    @if (Service.OwnedByZaphod)
+    {
+        <text>Until go-live, studies are made and changed in Zaphod and read in on the <a href="zaphod">Zaphod</a> page; here they can be looked at.</text>
+    }
+</p>
+
+<div class="search">
+    <input @bind="search" @bind:event="oninput" @onkeydown="SearchKeyAsync" placeholder="ZAP number, words in the title, or the investigator's last name" aria-label="Search studies" />
+    <button @onclick="LoadAsync">Search</button>
+</div>
+<p><label class="inline"><input type="checkbox" @bind="includeObsolete" @bind:after="LoadAsync" /> Include obsolete studies</label></p>
+
+@if (rows is null)
+{
+    <p class="muted">Loading…</p>
+}
+else if (rows.Count == 0)
+{
+    <p class="muted">No studies match.</p>
+}
+else
+{
+    <table class="grid">
+        <thead><tr><th>ZAP#</th><th>Title</th><th>Investigator</th><th>Necropsy protocol</th><th>Trim protocol</th><th class="num">Groups</th><th class="num">Requests</th></tr></thead>
+        <tbody>
+            @foreach (var r in rows)
+            {
+                <tr class="@(r.IsObsolete ? "inactive-row" : "")">
+                    <td><a href="@($"studies/{r.Id}")">@r.ZapNumber</a></td>
+                    <td>@r.Title</td>
+                    <td>@r.Investigator</td>
+                    <td>@r.NecropsyProtocol</td>
+                    <td>@r.TrimProtocol</td>
+                    <td class="num">@r.Groups</td>
+                    <td class="num">@r.Requests</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+    <p class="muted">Showing @rows.Count (at most 200, the newest ZAP numbers first). Grey rows: obsolete.</p>
+}
+
+@code {
+    private IReadOnlyList<StudyRow>? rows;
+    private string search = string.Empty;
+    private bool includeObsolete;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync() => rows = await Service.ListAsync(search, includeObsolete);
+
+    private async Task SearchKeyAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") await LoadAsync();
+    }
+}

@@ -118,6 +118,7 @@ public class Study : IHasModifiedBy
     public bool IsLegacy { get; set; }
     public string ModifiedBy { get; set; } = string.Empty;
     public int? NecropsyProtocolId { get; set; }    // the study's necropsy protocol (Zaphod tblStudies.NecropsyProtocolID)
+    public int? TrimProtocolId { get; set; }        // the study's trim protocol (Zaphod tblStudies.TrimProtocolID; db/190)
     public List<StudyGroup> Groups { get; set; } = new();
 }
 

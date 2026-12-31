@@ -135,6 +135,7 @@ public sealed class ZaphodService(IDbContextFactory<LimsDbContext> factory, Call
             "DECLARE @r int; EXEC @r = sys.sp_getapplock @Resource = N'mhl-zaphod-sync', @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 20000; " +
             "IF @r < 0 THROW 50072, N'Another Zaphod sync is running.', 1;", ct);
         var plan = await PlanAsync(db, data, tracked: true, ct);
+        var (necropsyProtocols, trimProtocols) = await ProtocolMapsAsync(db, ct);
         var investigators = db.Investigators.Local.ToList();
         var studies = db.Studies.Local.ToList();
         var groups = db.StudyGroups.Local.ToList();
@@ -174,13 +175,13 @@ public sealed class ZaphodService(IDbContextFactory<LimsDbContext> factory, Call
                 var study = new Study();
                 var investigatorId = byNumber.TryGetValue(item.Record.InvesNo, out var id) ? id
                     : placeholderId ?? throw new InvalidOperationException("No placeholder investigator.");
-                ZaphodFeed.ApplyTo(study, item.Record, investigatorId);
+                ZaphodFeed.ApplyTo(study, item.Record, investigatorId, necropsyProtocols, trimProtocols);
                 db.Studies.Add(study);
             }
             else
             {
                 var study = studies.First(s => s.Id == item.LimsId);
-                ZaphodFeed.ApplyTo(study, item.Record, byNumber.TryGetValue(item.Record.InvesNo, out var id) ? id : study.InvestigatorId);
+                ZaphodFeed.ApplyTo(study, item.Record, byNumber.TryGetValue(item.Record.InvesNo, out var id) ? id : study.InvestigatorId, necropsyProtocols, trimProtocols);
             }
         }
         await db.SaveChangesAsync(ct);   // ids for new studies
@@ -291,7 +292,46 @@ public sealed class ZaphodService(IDbContextFactory<LimsDbContext> factory, Call
         var investigators = tracked ? await db.Investigators.ToListAsync(ct) : await db.Investigators.AsNoTracking().ToListAsync(ct);
         var studies = tracked ? await db.Studies.ToListAsync(ct) : await db.Studies.AsNoTracking().ToListAsync(ct);
         var groups = tracked ? await db.StudyGroups.ToListAsync(ct) : await db.StudyGroups.AsNoTracking().ToListAsync(ct);
-        return ZaphodFeed.Plan(ZaphodFeed.Registry(data.Registry), ZaphodFeed.Studies(data.Studies), ZaphodFeed.Groups(data.Groups), investigators, studies, groups);
+        var (necropsy, trim) = await ProtocolMapsAsync(db, ct);
+        return ZaphodFeed.Plan(ZaphodFeed.Registry(data.Registry), ZaphodFeed.Studies(data.Studies), ZaphodFeed.Groups(data.Groups), investigators, studies, groups,
+            necropsy, trim);
+    }
+
+    /// <summary>A Zaphod protocol id and the LIMS protocol the migration loaded it into (legacy.IdCrosswalk).</summary>
+    private sealed class ProtocolLink
+    {
+        public int ZaphodId { get; set; }
+        public int Id { get; set; }
+        public string Name { get; set; } = string.Empty;
+    }
+
+    private const string NecropsyLinks =
+        "SELECT TRY_CAST(x.SourceKey AS int) AS ZaphodId, p.ProtocolId AS Id, p.Name FROM legacy.IdCrosswalk AS x " +
+        "JOIN path.NecropsyProtocol AS p ON p.ProtocolId = x.TargetId " +
+        "WHERE x.SourceSystem = N'ZAPHOD' AND x.SourceTable = N'tblNecropsyProtocols' AND TRY_CAST(x.SourceKey AS int) IS NOT NULL";
+
+    private const string TrimLinks =
+        "SELECT TRY_CAST(x.SourceKey AS int) AS ZaphodId, p.TrimProtocolId AS Id, p.Name FROM legacy.IdCrosswalk AS x " +
+        "JOIN path.TrimProtocol AS p ON p.TrimProtocolId = x.TargetId " +
+        "WHERE x.SourceSystem = N'ZAPHOD' AND x.SourceTable = N'tblTrimProtocols' AND TRY_CAST(x.SourceKey AS int) IS NOT NULL";
+
+    /// <summary>
+    /// The LIMS's protocols by Zaphod's protocol id, with their names: every id the migration linked (legacy.IdCrosswalk,
+    /// which also covers Zaphod protocols sharing a name), then each protocol's own LegacyZaphodProtocolId.
+    /// </summary>
+    private static async Task<(Dictionary<int, (int Id, string Name)> Necropsy, Dictionary<int, (int Id, string Name)> Trim)> ProtocolMapsAsync(LimsDbContext db, CancellationToken ct)
+    {
+        var necLinks = await db.Database.SqlQueryRaw<ProtocolLink>(NecropsyLinks).ToListAsync(ct);
+        var trimLinks = await db.Database.SqlQueryRaw<ProtocolLink>(TrimLinks).ToListAsync(ct);
+        necLinks.AddRange(await db.NecropsyProtocols.AsNoTracking().Where(p => p.LegacyZaphodProtocolId != null)
+            .Select(p => new ProtocolLink { ZaphodId = p.LegacyZaphodProtocolId!.Value, Id = p.Id, Name = p.Name }).ToListAsync(ct));
+        trimLinks.AddRange(await db.TrimProtocols.AsNoTracking().Where(p => p.LegacyZaphodProtocolId != null)
+            .Select(p => new ProtocolLink { ZaphodId = p.LegacyZaphodProtocolId!.Value, Id = p.Id, Name = p.Name }).ToListAsync(ct));
+        var necMap = new Dictionary<int, (int Id, string Name)>();
+        foreach (var p in necLinks) necMap.TryAdd(p.ZaphodId, (p.Id, p.Name));
+        var trimMap = new Dictionary<int, (int Id, string Name)>();
+        foreach (var p in trimLinks) trimMap.TryAdd(p.ZaphodId, (p.Id, p.Name));
+        return (necMap, trimMap);
     }
 
     private static int? SqlError(Exception ex)

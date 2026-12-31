@@ -161,7 +161,35 @@ a.button-link { display: inline-block; background: var(--teal); color: #fff; tex
 .j-bar svg { display: block; width: 100%; height: .26in; }
 @page dymo-30252 { size: 3.5in 1.125in; margin: 0; }
 
+/* Necropsy protocol sheet for the investigator (Protocols, Studies) */
+.protocol-sheet { max-width: 7.5in; background: #fff; border: 1px solid var(--line); padding: .5in; margin-top: .6rem; font: 10pt/1.35 Arial, sans-serif; }
+.protocol-sheet .ps-head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 1.5px solid #000; padding-bottom: 4px; }
+.protocol-sheet .ps-lab { font-weight: 700; font-size: 11pt; }
+.protocol-sheet .ps-lab2, .protocol-sheet .ps-note { color: #555; font-size: 8.5pt; }
+.protocol-sheet .ps-right { text-align: right; }
+.protocol-sheet .ps-kind { font-weight: 700; font-size: 13pt; }
+.protocol-sheet .ps-status { font-size: 8.5pt; color: #555; }
+.protocol-sheet .ps-status.strong { color: #000; font-weight: 700; }
+.protocol-sheet .ps-title { font-size: 15pt; margin: .6rem 0 .4rem; }
+.protocol-sheet h2 { font-size: 11pt; margin: .9rem 0 .3rem; }
+.protocol-sheet p { margin: .15rem 0; }
+.protocol-sheet .ps-sub { font-weight: 700; margin-top: .3rem; }
+.protocol-sheet .ps-indent { margin-left: 1.2rem; }
+.protocol-sheet .ps-fields { border-collapse: collapse; width: 100%; font-size: 9.5pt; }
+.protocol-sheet .ps-fields th { text-align: left; color: #555; font-weight: 400; padding: 2px 8px 2px 0; white-space: nowrap; }
+.protocol-sheet .ps-fields td { padding: 2px 12px 2px 0; }
+.protocol-sheet .ps-table { border-collapse: collapse; width: 100%; font-size: 9pt; }
+.protocol-sheet .ps-table th { text-align: left; border-bottom: 1px solid #000; padding: 2px 4px; }
+.protocol-sheet .ps-table td { border-bottom: 1px solid #ccc; padding: 2px 4px; vertical-align: top; }
+.protocol-sheet .ps-review { break-inside: avoid; margin-top: 1rem; }
+.protocol-sheet .ps-line { border-bottom: 1px solid #888; height: 1.4rem; }
+.protocol-sheet .ps-sign { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; margin-top: 2rem; }
+.protocol-sheet .ps-sign span { border-top: 1px solid #000; font-size: 8pt; color: #555; padding-top: 2px; }
+.protocol-sheet .ps-foot { margin-top: 1rem; border-top: 1px solid #aaa; font-size: 7.5pt; color: #666; padding-top: 3px; }
+
 @media print {
+  .protocol-sheet { border: 0; padding: 0; margin: 0; max-width: none; }
+
   .topbar, .readonly-banner, .noprint { display: none !important; }
   body { background: #fff; }
   .content { padding: 0; max-width: none; }

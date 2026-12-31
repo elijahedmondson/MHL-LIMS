@@ -50,6 +50,15 @@ public static class Policies
     /// <summary>Bring studies, groups and registry investigators up to date from Zaphod now (it can also run on a schedule).</summary>
     public const string SyncZaphod = "lims.zaphod.sync";
 
+    /// <summary>Make and change necropsy and trim protocols (a change needs approving again).</summary>
+    public const string ManageProtocols = "lims.protocols.manage";
+
+    /// <summary>Approve necropsy and trim protocols.</summary>
+    public const string ApproveProtocols = "lims.protocols.approve";
+
+    /// <summary>Change studies and their groups and protocols (once the LIMS, not Zaphod, owns studies).</summary>
+    public const string ManageStudies = "lims.studies.manage";
+
     /// <summary>Make new requests (New request page) and add investigators while doing so.</summary>
     public const string CreateRequests = "lims.requests.create";
 
@@ -72,6 +81,9 @@ public static class Policies
         new(ManageReferenceData, "Change the code lists (reference data)", [Roles.LabManager]),
         new(SyncNas, "Bring NAS requests up to date from NAS", [Roles.LabStaff, Roles.IhcStaff, Roles.Billing, Roles.LabManager]),
         new(SyncZaphod, "Bring studies up to date from Zaphod", [Roles.LabStaff, Roles.IhcStaff, Roles.Pathologist, Roles.LabManager]),
+        new(ManageProtocols, "Make and change necropsy and trim protocols", [Roles.LabStaff, Roles.Pathologist, Roles.LabManager]),
+        new(ApproveProtocols, "Approve necropsy and trim protocols", [Roles.Pathologist, Roles.LabManager]),
+        new(ManageStudies, "Change studies, their groups and protocols", [Roles.LabStaff, Roles.IhcStaff, Roles.Pathologist, Roles.LabManager]),
         new(CreateRequests, "Make new requests", [Roles.LabStaff, Roles.IhcStaff, Roles.LabManager]),
         new(MoveSamples, "Move MHL numbers through the work areas and complete requests", [Roles.LabStaff, Roles.IhcStaff, Roles.Pathologist, Roles.LabManager]),
         new(EnterCharges, "Add charges by hand and correct or void pending ones", [Roles.LabStaff, Roles.IhcStaff, Roles.Pathologist, Roles.LabManager, Roles.Billing]),

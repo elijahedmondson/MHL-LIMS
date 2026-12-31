@@ -1,0 +1,326 @@
+@page "/studies/{Id:int}"
+@rendermode InteractiveServer
+@using MhlLims.Domain.Pathology
+@inject StudyService Service
+@inject ProtocolService ProtocolData
+@inject RequestIntakeService Intake
+
+<PageTitle>@(study?.ZapNumber ?? "Study") · MHL LIMS</PageTitle>
+
+<p class="crumbs"><a href="/studies">Studies</a></p>
+@if (loaded && study is null)
+{
+    <h1>Study not found</h1>
+}
+else if (study is not null)
+{
+    <h1>
+        @study.ZapNumber <span class="muted">@study.Title</span>
+        @if (study.IsObsolete) { <span class="badge">Obsolete</span> }
+        @if (study.FromZaphod) { <span class="badge" title="Made in Zaphod">Zaphod</span> }
+    </h1>
+    @if (message is not null) { <p class="ok">@message</p> }
+    @foreach (var p in problems)
+    {
+        <p class="problems">@p</p>
+    }
+    @if (Service.OwnedByZaphod)
+    {
+        <p class="hint">Until go-live this study is changed in Zaphod; the <a href="zaphod">Zaphod</a> page brings the changes in.</p>
+    }
+
+    @if (!editing)
+    {
+        <div class="toolbar">
+            @if (canEdit) { <button type="button" @onclick="StartEdit">Change</button> }
+            @if (study.NecropsyProtocolId is not null)
+            {
+                <a href="@($"studies/{study.Id}/protocol-sheet")">Protocol sheet for the investigator</a>
+            }
+        </div>
+        <section class="cards">
+            <div class="card">
+                <h2>Study</h2>
+                <p>Investigator: @study.Investigator</p>
+                <p>Pathologist: @(study.Pathologist ?? "not set")</p>
+                <p>ACUC protocol: @(study.AcucProtocol ?? "not set") @AcucDates(study)</p>
+                @if (!string.IsNullOrWhiteSpace(study.Remarks)) { <p class="description muted">@study.Remarks</p> }
+            </div>
+            <div class="card">
+                <h2>Protocols</h2>
+                <p>
+                    Necropsy:
+                    @if (study.NecropsyProtocolId is int nid)
+                    {
+                        <a href="@($"protocols/necropsy/{nid}")">@study.NecropsyProtocol</a>
+                    }
+                    else
+                    {
+                        <span class="muted">none</span>
+                    }
+                </p>
+                <p>
+                    Trim:
+                    @if (study.TrimProtocolId is int tid)
+                    {
+                        <a href="@($"protocols/trim/{tid}")">@study.TrimProtocol</a>
+                    }
+                    else
+                    {
+                        <span class="muted">none</span>
+                    }
+                </p>
+            </div>
+            <div class="card">
+                <h2>Animals</h2>
+                <p>@study.Animals MHL numbers</p>
+                <p>@study.NecropsiesApproved necropsies approved</p>
+                <p>@study.CasesSignedOut pathology cases signed out</p>
+            </div>
+        </section>
+
+        <h2>Groups (@study.Groups.Count)</h2>
+        @if (study.Groups.Count == 0)
+        {
+            <p class="muted">No groups.</p>
+        }
+        else
+        {
+            <table class="grid">
+                <thead><tr><th>Group</th><th>Name</th><th>Sex</th><th>Genotype</th><th>Treatment</th><th class="num">Animals</th></tr></thead>
+                <tbody>
+                    @foreach (var g in study.Groups)
+                    {
+                        <tr><td>@g.Code</td><td>@g.Name</td><td>@g.Sex</td><td>@g.Genotype</td><td>@g.Treatment</td><td class="num">@g.Animals</td></tr>
+                    }
+                </tbody>
+            </table>
+        }
+
+        <h2>Requests (@study.Requests.Count)</h2>
+        @if (study.Requests.Count > 0)
+        {
+            <table class="grid">
+                <thead><tr><th>Request</th><th>Received</th><th>Status</th><th class="num">MHL numbers</th></tr></thead>
+                <tbody>
+                    @foreach (var r in study.Requests)
+                    {
+                        <tr><td><a href="@($"requests/{r.Id}")">@r.Number</a></td><td>@r.Received.ToString("yyyy-MM-dd")</td><td>@r.Status</td><td class="num">@r.Animals</td></tr>
+                    }
+                </tbody>
+            </table>
+        }
+    }
+    else
+    {
+        <section class="card editor">
+            <div class="form-grid">
+                <label>Title <input @bind="title" maxlength="400" /></label>
+                <label>
+                    Investigator
+                    <span>
+                        @investigatorName
+                        <input @bind="investigatorSearch" placeholder="last name" aria-label="Find an investigator" size="12" />
+                        <button class="secondary small" type="button" @onclick="FindInvestigatorsAsync">Find</button>
+                    </span>
+                </label>
+                <label>
+                    Pathologist
+                    <select @bind="pathologistId">
+                        <option value="">Not set</option>
+                        @foreach (var p in pathologists)
+                        {
+                            <option value="@p.Id">@p.Name</option>
+                        }
+                    </select>
+                </label>
+                <label>ACUC protocol <input @bind="acuc" maxlength="50" /></label>
+                <label>ACUC starts <input type="date" @bind="acucStart" /></label>
+                <label>ACUC ends <input type="date" @bind="acucEnd" /></label>
+                <label>
+                    Necropsy protocol
+                    <select @bind="necropsyId">
+                        <option value="">None</option>
+                        @foreach (var p in necropsyChoices)
+                        {
+                            <option value="@p.Id">@p.Name</option>
+                        }
+                    </select>
+                </label>
+                <label>
+                    Trim protocol
+                    <select @bind="trimId">
+                        <option value="">None</option>
+                        @foreach (var p in trimChoices)
+                        {
+                            <option value="@p.Id">@p.Name</option>
+                        }
+                    </select>
+                </label>
+                <label class="inline"><input type="checkbox" @bind="obsolete" /> Obsolete</label>
+            </div>
+            @if (investigatorMatches.Count > 0)
+            {
+                <ul>
+                    @foreach (var m in investigatorMatches)
+                    {
+                        <li><button class="secondary small" type="button" @onclick="@(() => ChooseInvestigator(m))">@m.Name</button> <span class="muted">@m.Division @m.Email</span></li>
+                    }
+                </ul>
+            }
+            <label class="block">Remarks <textarea rows="2" @bind="remarks"></textarea></label>
+
+            <h3>Groups</h3>
+            <table class="grid">
+                <thead><tr><th>Code</th><th>Name</th><th>Sex</th><th>Genotype</th><th>Treatment</th></tr></thead>
+                <tbody>
+                    @foreach (var g in groups)
+                    {
+                        <tr>
+                            <td><input @bind="g.Code" maxlength="20" size="6" aria-label="Group code" /></td>
+                            <td><input @bind="g.Name" aria-label="Group name" /></td>
+                            <td>
+                                <select @bind="g.Sex" aria-label="Sex">
+                                    <option value="">—</option>
+                                    <option value="M">M</option>
+                                    <option value="F">F</option>
+                                    <option value="U">U</option>
+                                </select>
+                            </td>
+                            <td><input @bind="g.Genotype" aria-label="Genotype" /></td>
+                            <td><input @bind="g.Treatment" aria-label="Treatment" /></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            <p><button class="secondary" type="button" @onclick="@(() => groups.Add(new GroupRow()))">Add a group</button></p>
+            <p class="muted">A group cannot be removed here (animals may belong to it); change it instead.</p>
+            <p>
+                <button type="button" @onclick="SaveAsync" disabled="@busy">Save</button>
+                <button class="secondary" type="button" @onclick="@(() => editing = false)" disabled="@busy">Cancel</button>
+            </p>
+        </section>
+    }
+}
+else
+{
+    <p class="muted">Loading…</p>
+}
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    private sealed class GroupRow
+    {
+        public int? Id { get; set; }
+        public string? Code { get; set; }
+        public string? Name { get; set; }
+        public string Sex { get; set; } = string.Empty;
+        public string? Genotype { get; set; }
+        public string? Treatment { get; set; }
+    }
+
+    private bool loaded;
+    private bool busy;
+    private bool editing;
+    private bool canEdit;
+    private StudyDetail? study;
+    private IReadOnlyList<string> problems = [];
+    private string? message;
+
+    private string? title;
+    private int investigatorId;
+    private string investigatorName = string.Empty;
+    private string? investigatorSearch;
+    private IReadOnlyList<InvestigatorChoice> investigatorMatches = [];
+    private int? pathologistId;
+    private string? acuc;
+    private DateOnly? acucStart;
+    private DateOnly? acucEnd;
+    private string? remarks;
+    private bool obsolete;
+    private int? necropsyId;
+    private int? trimId;
+    private List<GroupRow> groups = [];
+    private IReadOnlyList<PathologistChoice> pathologists = [];
+    private List<(int Id, string Name)> necropsyChoices = [];
+    private List<(int Id, string Name)> trimChoices = [];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        study = await Service.GetAsync(Id);
+        canEdit = await Service.CallerCanEditAsync();
+        editing = false;
+        loaded = true;
+    }
+
+    private async Task StartEdit()
+    {
+        if (study is null) return;
+        problems = [];
+        message = null;
+        title = study.Title;
+        investigatorId = study.InvestigatorId;
+        investigatorName = study.Investigator;
+        investigatorMatches = [];
+        pathologistId = study.PathologistUserId;
+        acuc = study.AcucProtocol;
+        acucStart = study.AcucStart;
+        acucEnd = study.AcucEnd;
+        remarks = study.Remarks;
+        obsolete = study.IsObsolete;
+        necropsyId = study.NecropsyProtocolId;
+        trimId = study.TrimProtocolId;
+        groups = study.Groups.Select(g => new GroupRow { Id = g.Id, Code = g.Code, Name = g.Name, Sex = g.Sex ?? string.Empty, Genotype = g.Genotype, Treatment = g.Treatment }).ToList();
+        pathologists = await Service.PathologistsAsync();
+        if (study.PathologistUserId is int current && pathologists.All(p => p.Id != current))   // a migrated (LEGACY\) pathologist stays choosable
+            pathologists = [new PathologistChoice(current, study.Pathologist ?? "(migrated pathologist)"), .. pathologists];
+        var protocols = await ProtocolData.ListAsync(includeObsolete: true);
+        // Active protocols, and the study's own even if it has since become obsolete.
+        necropsyChoices = protocols.Where(p => p.Kind == ProtocolKind.Necropsy && (!p.IsObsolete || p.Id == study.NecropsyProtocolId)).Select(p => (p.Id, p.Name)).ToList();
+        trimChoices = protocols.Where(p => p.Kind == ProtocolKind.Trim && (!p.IsObsolete || p.Id == study.TrimProtocolId)).Select(p => (p.Id, p.Name)).ToList();
+        editing = true;
+    }
+
+    private async Task FindInvestigatorsAsync() => investigatorMatches = await Intake.FindInvestigatorsAsync(investigatorSearch);
+
+    private void ChooseInvestigator(InvestigatorChoice m)
+    {
+        investigatorId = m.Id;
+        investigatorName = m.Name;
+        investigatorMatches = [];
+    }
+
+    private async Task SaveAsync()
+    {
+        busy = true;
+        try
+        {
+            StudySaveResult result;
+            try
+            {
+                result = await Service.SaveAsync(Id, new StudyEdit(title, investigatorId, pathologistId, acuc, acucStart, acucEnd, remarks, obsolete, necropsyId, trimId,
+                    groups.Select(g => new StudyGroupEdit(g.Id, g.Code, g.Name, g.Sex, g.Genotype, g.Treatment)).ToList()));
+            }
+            catch (Exception ex)
+            {
+                result = StudySaveResult.Fail($"The study could not be saved: {ex.Message}");
+            }
+            problems = result.Problems;
+            if (result.Ok)
+            {
+                message = "Saved.";
+                study = await Service.GetAsync(Id);
+                editing = false;
+            }
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private static string AcucDates(StudyDetail s) =>
+        s.AcucStart is null && s.AcucEnd is null ? string.Empty
+        : $"({s.AcucStart?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) ?? "?"} to {s.AcucEnd?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) ?? "?"})";
+}

@@ -115,6 +115,35 @@ public class ZaphodFeedTests
     }
 
     [Fact]
+    public void A_studys_protocols_follow_Zaphods_when_the_LIMS_has_them()
+    {
+        var lims = new[] { new Investigator { Id = 1, LastName = "Quill", LegacySsgInvesNo = 10 } };
+        var limsStudies = new[]
+        {
+            new Study { Id = 100, ZapNumber = "ZAP2301", Title = "Efficacy study", InvestigatorId = 1, IsLegacy = true, NecropsyProtocolId = 5, TrimProtocolId = 8 },
+            new Study { Id = 101, ZapNumber = "ZAP2302", Title = "Efficacy study", InvestigatorId = 1, IsLegacy = true, NecropsyProtocolId = 5 },
+        };
+        var necropsy = new Dictionary<int, (int Id, string Name)> { [55] = (5, "Mouse full"), [56] = (6, "Tumor only") };
+        var trim = new Dictionary<int, (int Id, string Name)> { [88] = (8, "Mouse full trim") };
+        var studies = ZaphodFeed.Studies(
+        [
+            new ZaphodStudyRow("ZAP2301", 10, "Efficacy study", null, false, null, NecropsyProtocolId: 56, TrimProtocolId: 99),   // 99: not in the LIMS
+            new ZaphodStudyRow("ZAP2302", 10, "Efficacy study", null, false, null, NecropsyProtocolId: 55, TrimProtocolId: 88),
+            new ZaphodStudyRow("ZAP2303", 10, "New study", null, false, null, NecropsyProtocolId: 56, TrimProtocolId: 0),
+        ]);
+        var plan = ZaphodFeed.Plan(ZaphodFeed.Registry([Ssg(10, "Quill")]), studies, [], lims, limsStudies, [], necropsy, trim);
+        var first = plan.Studies.Single(s => s.Record.ZapNumber == "ZAP2301");
+        Assert.Equal(new[] { new NasFieldChange("Necropsy protocol", "Mouse full", "Tumor only") }, first.Changes);
+        var second = plan.Studies.Single(s => s.Record.ZapNumber == "ZAP2302");
+        Assert.Equal(new[] { new NasFieldChange("Trim protocol", null, "Mouse full trim") }, second.Changes);
+
+        var added = new Study();
+        ZaphodFeed.ApplyTo(added, plan.Studies.Single(s => s.Kind == ZaphodPlanKind.Add).Record, 1, necropsy, trim);
+        Assert.Equal<(int?, int?)>((6, null), (added.NecropsyProtocolId, added.TrimProtocolId));   // trim id 0 means none
+        Assert.Empty(ZaphodFeed.Plan(ZaphodFeed.Registry([Ssg(10, "Quill")]), studies.Take(2).ToList(), [], lims, limsStudies, []).Studies);   // no maps: not compared
+    }
+
+    [Fact]
     public void Once_applied_nothing_changes()
     {
         var registry = ZaphodFeed.Registry([Ssg(10, "Quill")]);

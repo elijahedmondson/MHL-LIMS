@@ -1,6 +1,7 @@
 /* =============================================================================
    MHL LIMS migration  -  200_load_zaphod_dictionaries.sql   (Zaphod side)
-   Zaphod's organs, diagnoses, small dictionaries and necropsy protocols -> ref.* and path.NecropsyProtocol*.
+   Zaphod's organs, diagnoses, small dictionaries and necropsy and trim protocols -> ref.*, path.NecropsyProtocol* and
+   path.TrimProtocol*.
      * ref.Organ: the organ NAME is the code. Existing rows with the same name keep their data and get
        LegacyZaphodOrganId filled in.
      * ref.Diagnosis: Zaphod lists diagnoses per organ (the same term can exist for several organs), the new
@@ -9,8 +10,9 @@
        questions 21 and 28.
      * Small dictionaries (sites, morphology, shape, color, consistency, fate, condition, distribution,
        laterality): terms are added if missing, never changed.
-     * Trim protocols and the extra columns of necropsy protocol steps (fixative, freeze, measure organ) have no
-       table in the new schema yet; they stay in the stage tables.
+     * Necropsy protocols with their description, date, approval and steps (fixative and freeze by name, weigh,
+       measure, description); trim protocols with their blocks (db/190_protocols.sql). Each organ's sex comes from
+       tblOrgans.Sex. Rows loaded by an earlier run of this script get the columns added since filled in.
      * Zaphod organ ids with no name (organ 0) get a name from legacy.MapValue ZAPHOD_ORGAN (stage.vZapOrgan, used by
        200, 220 and 230), loaded as an inactive organ. Zaphod offers organ-0 diagnoses only in its cause-of-death list
        (Pathology.vb LoadCauseOfDeathCombobox), so they are tied to that placeholder organ, not made general.
@@ -35,7 +37,7 @@ FROM stage.ZAP_tblOrgans AS z;
 GO
 
 DECLARE @run int;
-DECLARE @cOrgan int = 0, @cDiag int = 0, @cDiagOrgan int = 0, @cTerm int = 0, @cProt int = 0, @cStep int = 0;
+DECLARE @cOrgan int = 0, @cDiag int = 0, @cDiagOrgan int = 0, @cTerm int = 0, @cProt int = 0, @cStep int = 0, @cTrim int = 0, @cTrimOrgan int = 0;
 INSERT INTO legacy.LoadRun (SourceSystem, Notes) VALUES (N'ZAPHOD', N'200_load_zaphod_dictionaries.sql');
 SET @run = SCOPE_IDENTITY();
 
@@ -56,6 +58,12 @@ BEGIN TRY
           FROM stage.vZapOrgan WHERE OrganCode IS NOT NULL GROUP BY OrganCode) AS z
     WHERE NOT EXISTS (SELECT 1 FROM ref.Organ AS o WHERE o.OrganCode = z.Name);
     SET @cOrgan = @@ROWCOUNT;
+
+    -- An organ only one sex has (Zaphod tblOrgans.Sex): a trim protocol leaves it out for the other sex.
+    UPDATE o SET Sex = UPPER(LTRIM(RTRIM(z.Sex)))
+    FROM ref.Organ AS o
+    JOIN stage.ZAP_tblOrgans AS z ON CAST(z.OrganID AS int) = o.LegacyZaphodOrganId
+    WHERE o.Sex = N'N' AND UPPER(LTRIM(RTRIM(z.Sex))) IN (N'M', N'F');
 
     DELETE FROM legacy.LoadIssue WHERE SourceSystem = N'ZAPHOD' AND IssueCode = N'ORGAN_WITHOUT_NAME';
     INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)
@@ -137,17 +145,34 @@ BEGIN TRY
       ON z.Name = p.Name
     WHERE p.LegacyZaphodProtocolId IS NULL;
 
-    INSERT INTO path.NecropsyProtocol (Name, WeighAnimal, Instructions, IsApproved, IsActive, LegacyZaphodProtocolId)
+    INSERT INTO path.NecropsyProtocol (Name, Description, ProtocolDate, WeighAnimal, Instructions, IsApproved, ApprovedBy, ApprovedOn, IsActive, LegacyZaphodProtocolId)
     SELECT LEFT(LTRIM(RTRIM(z.ProtocolName)), 100),
+           LEFT(NULLIF(LTRIM(RTRIM(z.Description)), N''), 500),
+           CAST(z.ProtocolDate AS date),
            COALESCE(legacy.fnBit(z.WeighAnimal), 1),
-           LEFT(NULLIF(CONCAT(LTRIM(RTRIM(z.GeneralInstructions)), CASE WHEN NULLIF(LTRIM(RTRIM(z.Description)), N'') IS NOT NULL THEN CONCAT(CHAR(13), CHAR(10), LTRIM(RTRIM(z.Description))) END), N''), 2000),
+           LEFT(NULLIF(LTRIM(RTRIM(z.GeneralInstructions)), N''), 2000),
            COALESCE(legacy.fnBit(z.Approved), 0),
+           LEFT(NULLIF(LTRIM(RTRIM(z.ApprovedBy)), N''), 100),
+           CAST(z.DateApproved AS date),
            CASE WHEN COALESCE(legacy.fnBit(z.Obsolete), 0) = 1 THEN 0 ELSE 1 END,
            CAST(z.ProtocolID AS int)
     FROM (SELECT s.*, ROW_NUMBER() OVER (PARTITION BY LEFT(LTRIM(RTRIM(s.ProtocolName)), 100) ORDER BY s.ProtocolID) AS rn FROM stage.ZAP_tblNecropsyProtocols AS s
           WHERE NULLIF(LTRIM(RTRIM(s.ProtocolName)), N'') IS NOT NULL) AS z
     WHERE z.rn = 1 AND NOT EXISTS (SELECT 1 FROM path.NecropsyProtocol AS p WHERE p.Name = LEFT(LTRIM(RTRIM(z.ProtocolName)), 100));
     SET @cProt = @@ROWCOUNT;
+
+    -- protocols loaded by an earlier run: the columns db/190 added. That run put the description after the general
+    -- instructions; it moves to its own column (only where the instructions are still exactly as that run wrote them).
+    UPDATE p SET Instructions = CASE WHEN p.Description IS NULL AND p.Instructions =
+                                         LEFT(NULLIF(CONCAT(LTRIM(RTRIM(z.GeneralInstructions)), CASE WHEN NULLIF(LTRIM(RTRIM(z.Description)), N'') IS NOT NULL
+                                              THEN CONCAT(CHAR(13), CHAR(10), LTRIM(RTRIM(z.Description))) END), N''), 2000)
+                                    THEN LEFT(NULLIF(LTRIM(RTRIM(z.GeneralInstructions)), N''), 2000) ELSE p.Instructions END,
+                 Description  = COALESCE(p.Description, LEFT(NULLIF(LTRIM(RTRIM(z.Description)), N''), 500)),
+                 ProtocolDate = COALESCE(p.ProtocolDate, CAST(z.ProtocolDate AS date)),
+                 ApprovedBy   = CASE WHEN p.IsApproved = 1 THEN COALESCE(p.ApprovedBy, LEFT(NULLIF(LTRIM(RTRIM(z.ApprovedBy)), N''), 100)) ELSE p.ApprovedBy END,
+                 ApprovedOn   = CASE WHEN p.IsApproved = 1 THEN COALESCE(p.ApprovedOn, CAST(z.DateApproved AS date)) ELSE p.ApprovedOn END
+    FROM path.NecropsyProtocol AS p
+    JOIN stage.ZAP_tblNecropsyProtocols AS z ON CAST(z.ProtocolID AS int) = p.LegacyZaphodProtocolId;
 
     INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)
     SELECT @run, N'ZAPHOD', N'tblNecropsyProtocols', CAST(s.ProtocolID AS nvarchar(20)), N'REVIEW', N'PROTOCOL_NAME_DUPLICATE',
@@ -163,17 +188,102 @@ BEGIN TRY
     JOIN path.NecropsyProtocol AS p ON p.Name = LEFT(LTRIM(RTRIM(z.ProtocolName)), 100)
     WHERE NOT EXISTS (SELECT 1 FROM legacy.IdCrosswalk AS x WHERE x.SourceSystem = N'ZAPHOD' AND x.SourceTable = N'tblNecropsyProtocols' AND x.SourceKey = CAST(z.ProtocolID AS nvarchar(20)));
 
-    INSERT INTO path.NecropsyProtocolOrgan (ProtocolId, Sequence, OrganCode, WeighOrgan, DefaultBlock)
-    SELECT x.TargetId, st.Seq, o.OrganCode, st.WeighOrgan, NULL
-    FROM (SELECT CAST(s.ProtocolID AS int) AS ProtocolID, CAST(s.OrganID AS int) AS OrganID, COALESCE(legacy.fnBit(s.WeighOrgan), 0) AS WeighOrgan,
-                 ROW_NUMBER() OVER (PARTITION BY s.ProtocolID ORDER BY s.Sequence, s.OrganID) AS Seq
-          FROM stage.ZAP_tblNecropsyProtocolSteps AS s) AS st
+    -- the steps, with the fixative and freeze by name
+    DROP TABLE IF EXISTS #steps;
+    SELECT CAST(s.ProtocolID AS int) AS ProtocolID, CAST(s.OrganID AS int) AS OrganID,
+           COALESCE(legacy.fnBit(s.WeighOrgan), 0) AS WeighOrgan, COALESCE(legacy.fnBit(s.MeasureOrgan), 0) AS MeasureOrgan,
+           LEFT(NULLIF(LTRIM(RTRIM(f.Fixative)), N''), 50) AS Fixative, LEFT(NULLIF(LTRIM(RTRIM(fr.Freeze)), N''), 25) AS Freeze,
+           LEFT(NULLIF(LTRIM(RTRIM(s.Description)), N''), 1000) AS Description,
+           ROW_NUMBER() OVER (PARTITION BY s.ProtocolID ORDER BY s.Sequence, s.OrganID, s.ProtocolStepID) AS Seq
+    INTO #steps
+    FROM stage.ZAP_tblNecropsyProtocolSteps AS s
+    LEFT JOIN stage.ZAP_tblFixative AS f ON CAST(f.FixativeID AS int) = CAST(s.FixativeID AS int)
+    LEFT JOIN stage.ZAP_tblFreeze AS fr ON CAST(fr.FreezeID AS int) = CAST(s.FreezeID AS int);
+
+    INSERT INTO path.NecropsyProtocolOrgan (ProtocolId, Sequence, OrganCode, Fixative, Freeze, WeighOrgan, MeasureOrgan, Description, DefaultBlock)
+    SELECT x.TargetId, st.Seq, o.OrganCode, st.Fixative, st.Freeze, st.WeighOrgan, st.MeasureOrgan, st.Description, NULL
+    FROM #steps AS st
     JOIN legacy.IdCrosswalk AS x ON x.SourceSystem = N'ZAPHOD' AND x.SourceTable = N'tblNecropsyProtocols' AND x.SourceKey = CAST(st.ProtocolID AS nvarchar(20))
     JOIN stage.vZapOrgan AS zo ON zo.OrganID = st.OrganID AND zo.NameFromMap = 0       -- steps on nameless organ 0: not loaded
     JOIN ref.Organ AS o ON o.OrganCode = zo.OrganCode
     WHERE NOT EXISTS (SELECT 1 FROM path.NecropsyProtocolOrgan AS e WHERE e.ProtocolId = x.TargetId)    -- never touch a protocol that already has steps
       AND x.TargetId IN (SELECT ProtocolId FROM path.NecropsyProtocol WHERE LegacyZaphodProtocolId = CAST(st.ProtocolID AS int));
     SET @cStep = @@ROWCOUNT;
+
+    -- steps loaded by an earlier run: the columns db/190 added (matched by protocol and step number, as loaded)
+    UPDATE e SET Fixative = st.Fixative, Freeze = st.Freeze, MeasureOrgan = st.MeasureOrgan, Description = st.Description
+    FROM path.NecropsyProtocolOrgan AS e
+    JOIN path.NecropsyProtocol AS p ON p.ProtocolId = e.ProtocolId
+    JOIN #steps AS st ON st.ProtocolID = p.LegacyZaphodProtocolId AND st.Seq = e.Sequence
+    JOIN stage.vZapOrgan AS zo ON zo.OrganID = st.OrganID AND zo.OrganCode = e.OrganCode
+    WHERE e.Fixative IS NULL AND e.Freeze IS NULL AND e.Description IS NULL AND e.MeasureOrgan = 0
+      AND (st.Fixative IS NOT NULL OR st.Freeze IS NOT NULL OR st.Description IS NOT NULL OR st.MeasureOrgan = 1);
+
+    /* ---- trim protocols (which block each organ goes in) ---- */
+    UPDATE t SET LegacyZaphodProtocolId = z.ProtocolId
+    FROM path.TrimProtocol AS t
+    JOIN (SELECT LEFT(LTRIM(RTRIM(ProtocolName)), 100) AS Name, MIN(CAST(ProtocolID AS int)) AS ProtocolId
+          FROM stage.ZAP_tblTrimProtocols WHERE NULLIF(LTRIM(RTRIM(ProtocolName)), N'') IS NOT NULL GROUP BY LEFT(LTRIM(RTRIM(ProtocolName)), 100)) AS z
+      ON z.Name = t.Name
+    WHERE t.LegacyZaphodProtocolId IS NULL;
+
+    INSERT INTO path.TrimProtocol (Name, Description, ProtocolDate, Instructions, IsApproved, ApprovedBy, ApprovedOn, IsActive, LegacyZaphodProtocolId)
+    SELECT LEFT(LTRIM(RTRIM(z.ProtocolName)), 100),
+           LEFT(NULLIF(LTRIM(RTRIM(z.Description)), N''), 500),
+           CAST(z.ProtocolDate AS date),
+           LEFT(NULLIF(LTRIM(RTRIM(z.GeneralInstructions)), N''), 2000),
+           COALESCE(legacy.fnBit(z.Approved), 0),
+           LEFT(NULLIF(LTRIM(RTRIM(z.ApprovedBy)), N''), 100),
+           CAST(z.DateApproved AS date),
+           CASE WHEN COALESCE(legacy.fnBit(z.Obsolete), 0) = 1 THEN 0 ELSE 1 END,
+           CAST(z.ProtocolID AS int)
+    FROM (SELECT s.*, ROW_NUMBER() OVER (PARTITION BY LEFT(LTRIM(RTRIM(s.ProtocolName)), 100) ORDER BY s.ProtocolID) AS rn FROM stage.ZAP_tblTrimProtocols AS s
+          WHERE NULLIF(LTRIM(RTRIM(s.ProtocolName)), N'') IS NOT NULL) AS z
+    WHERE z.rn = 1 AND NOT EXISTS (SELECT 1 FROM path.TrimProtocol AS t WHERE t.Name = LEFT(LTRIM(RTRIM(z.ProtocolName)), 100));
+    SET @cTrim = @@ROWCOUNT;
+
+    INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)
+    SELECT @run, N'ZAPHOD', N'tblTrimProtocols', CAST(s.ProtocolID AS nvarchar(20)), N'REVIEW', N'TRIM_PROTOCOL_NAME_DUPLICATE',
+           N'Another Zaphod trim protocol has the same name; only the lowest id was loaded. Studies using this protocol id are attached to that one.'
+    FROM (SELECT x.*, ROW_NUMBER() OVER (PARTITION BY LEFT(LTRIM(RTRIM(x.ProtocolName)), 100) ORDER BY x.ProtocolID) AS rn FROM stage.ZAP_tblTrimProtocols AS x
+          WHERE NULLIF(LTRIM(RTRIM(x.ProtocolName)), N'') IS NOT NULL) AS s
+    WHERE s.rn > 1 AND NOT EXISTS (SELECT 1 FROM legacy.LoadIssue AS i WHERE i.IssueCode = N'TRIM_PROTOCOL_NAME_DUPLICATE' AND i.SourceKey = CAST(s.ProtocolID AS nvarchar(20)));
+
+    INSERT INTO legacy.IdCrosswalk (SourceSystem, SourceTable, SourceKey, TargetTable, TargetId, LoadRunId)
+    SELECT N'ZAPHOD', N'tblTrimProtocols', CAST(z.ProtocolID AS nvarchar(20)), N'path.TrimProtocol', t.TrimProtocolId, @run
+    FROM stage.ZAP_tblTrimProtocols AS z
+    JOIN path.TrimProtocol AS t ON t.Name = LEFT(LTRIM(RTRIM(z.ProtocolName)), 100)
+    WHERE NOT EXISTS (SELECT 1 FROM legacy.IdCrosswalk AS x WHERE x.SourceSystem = N'ZAPHOD' AND x.SourceTable = N'tblTrimProtocols' AND x.SourceKey = CAST(z.ProtocolID AS nvarchar(20)));
+
+    -- blocks: organ 0 (no organ) and rows with no block number are not loaded; the organ's sex is the row's sex
+    INSERT INTO path.TrimProtocolOrgan (TrimProtocolId, Sequence, BlockNumber, OrganCode, Sex, Description)
+    SELECT x.TargetId, tr.Seq, tr.Block, o.OrganCode, o.Sex, tr.Description
+    FROM (SELECT CAST(t.ProtocolID AS int) AS ProtocolID, CAST(t.OrganID AS int) AS OrganID, LEFT(NULLIF(LTRIM(RTRIM(t.BlockNbr)), N''), 10) AS Block,
+                 LEFT(NULLIF(LTRIM(RTRIM(t.Description)), N''), 1000) AS Description,
+                 ROW_NUMBER() OVER (PARTITION BY t.ProtocolID ORDER BY t.TrimOrganID) AS Seq
+          FROM stage.ZAP_tblTrimOrgans AS t) AS tr
+    JOIN legacy.IdCrosswalk AS x ON x.SourceSystem = N'ZAPHOD' AND x.SourceTable = N'tblTrimProtocols' AND x.SourceKey = CAST(tr.ProtocolID AS nvarchar(20))
+    JOIN stage.vZapOrgan AS zo ON zo.OrganID = tr.OrganID AND zo.NameFromMap = 0
+    JOIN ref.Organ AS o ON o.OrganCode = zo.OrganCode
+    WHERE tr.Block IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM path.TrimProtocolOrgan AS e WHERE e.TrimProtocolId = x.TargetId)   -- never touch a protocol that already has blocks
+      AND x.TargetId IN (SELECT TrimProtocolId FROM path.TrimProtocol WHERE LegacyZaphodProtocolId = tr.ProtocolID);
+    SET @cTrimOrgan = @@ROWCOUNT;
+
+    DELETE FROM legacy.LoadIssue WHERE SourceSystem = N'ZAPHOD' AND IssueCode IN (N'TRIM_BLOCK_NOT_LOADED', N'TRIM_PROTOCOL_KEPT_EXISTING');
+    INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, Severity, IssueCode, Detail)
+    SELECT @run, N'ZAPHOD', N'tblTrimOrgans', N'INFO', N'TRIM_BLOCK_NOT_LOADED',
+           CONCAT(COUNT(*), N' trim protocol rows on Zaphod organ 0 (no organ) or with no block number were not loaded. They stay in the stage table.')
+    FROM stage.ZAP_tblTrimOrgans AS t
+    LEFT JOIN stage.vZapOrgan AS zo ON zo.OrganID = CAST(t.OrganID AS int)
+    WHERE NULLIF(LTRIM(RTRIM(t.BlockNbr)), N'') IS NULL OR zo.NameFromMap = 1
+    HAVING COUNT(*) > 0;
+    -- A Zaphod trim protocol whose name matched one made by db/190 from the seeded protocols keeps that one's blocks.
+    INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, SourceKey, Severity, IssueCode, Detail)
+    SELECT @run, N'ZAPHOD', N'tblTrimProtocols', CAST(t.LegacyZaphodProtocolId AS nvarchar(20)), N'REVIEW', N'TRIM_PROTOCOL_KEPT_EXISTING',
+           CONCAT(N'Zaphod trim protocol "', t.Name, N'" matched a placeholder made from the seeded necropsy protocols; its blocks were kept, not Zaphod''s. Replace them by hand.')
+    FROM path.TrimProtocol AS t
+    WHERE t.LegacyZaphodProtocolId IS NOT NULL AND t.Description = N'Made from the blocks on the necropsy protocol of the same name.';
 
     DELETE FROM legacy.LoadIssue WHERE SourceSystem = N'ZAPHOD' AND IssueCode = N'PROTOCOL_STEP_WITHOUT_ORGAN';
     INSERT INTO legacy.LoadIssue (LoadRunId, SourceSystem, SourceTable, Severity, IssueCode, Detail)
@@ -187,9 +297,9 @@ BEGIN TRY
 
     UPDATE legacy.LoadRun SET Status = N'SUCCEEDED', FinishedAt = sysutcdatetime(),
            RowCountsJson = CONCAT(N'{"organs":', @cOrgan, N',"diagnoses":', @cDiag, N',"diagnosisOrgans":', @cDiagOrgan, N',"dictionaryTerms":', @cTerm,
-                                  N',"necropsyProtocols":', @cProt, N',"protocolSteps":', @cStep, N'}')
+                                  N',"necropsyProtocols":', @cProt, N',"protocolSteps":', @cStep, N',"trimProtocols":', @cTrim, N',"trimBlocks":', @cTrimOrgan, N'}')
      WHERE LoadRunId = @run;
-    PRINT CONCAT(N'200_load_zaphod_dictionaries done. Organs ', @cOrgan, N', diagnoses ', @cDiag, N', terms ', @cTerm, N', protocols ', @cProt, N' (steps ', @cStep, N')');
+    PRINT CONCAT(N'200_load_zaphod_dictionaries done. Organs ', @cOrgan, N', diagnoses ', @cDiag, N', terms ', @cTerm, N', protocols ', @cProt, N' (steps ', @cStep, N'), trim protocols ', @cTrim, N' (blocks ', @cTrimOrgan, N')');
 END TRY
 BEGIN CATCH
     IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;

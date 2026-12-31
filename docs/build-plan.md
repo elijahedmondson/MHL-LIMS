@@ -101,7 +101,13 @@ The lab decided to replace PHL.exe and Zaphod **at the same go-live**, not PHL.e
 
 In parts, as before: rules from the pilot ported to `MhlLims.Domain` with tests, then services, then pages. The schema already has the tables for protocols, necropsy and pathology (`db/070_necropsy_and_pathology.sql`), the migration loads Zaphod's records into them, and the sign-out, amendment and sign-out charge rules are already in C# (`MhlLims.Domain.Pathology.PathologyRules`).
 
-1. **Studies and protocols**: a Studies page with each study's groups, investigator, ACUC protocol, pathologist and necropsy and trim protocols. Necropsy protocol collections, trim protocols and the protocol PDF follow the pilot (`pilot/core/protocols.mjs`, `protocolpdf.mjs`). Until go-live, studies are still made in Zaphod.
+1. **Studies and protocols, done** (`MhlLims.Domain.Pathology.Protocols`, with tests; `db/190_protocols.sql`):
+   - **Protocols** (`/protocols`): necropsy protocols (organs in order, each with its fixative or freeze, weighed or measured, and a description; weigh the animal, perfusion, and what else is collected: CBC and plasma chemistry with their tubes, other bloodwork, tail snip, cytology, biohazard disposal) and trim protocols (each organ's block, and for which sex). Make one, blank or as a copy; change it (a change takes the approval away); approve it (pathologists and the lab manager); make it obsolete or restore it. An organ not yet in the organ list is added only when the editor ticks "Add new organs". Every change is in the audit log and the protocol's history.
+   - **The protocol sheet for the investigator** (printable, from a protocol with the trim protocol chosen, or from a study with its groups): the pilot's PDF laid out as a page to print, with the investigator's review box.
+   - **Studies** (`/studies`): each study's investigator, pathologist, ACUC protocol, protocols, groups, requests and how far its animals have got. Changed here once the LIMS owns studies (after go-live); until then they are changed in Zaphod and the Zaphod sync now brings each study's protocols across too.
+   - The animal's organ list (necropsy steps with the trim protocol's blocks, for its sex) is ready for the necropsy page (part 2): `Protocols.Resolve`.
+   - The migration now loads Zaphod's protocol details, fixatives and freezes, trim protocols, organ sexes and each study's trim protocol (`200`, `210`).
+   - Protocols made in the LIMS before go-live are for trying out: the final load into a fresh database brings Zaphod's protocols as they are on that day.
 2. **Necropsy**: the worksheet for each animal, following the pilot (`necrules.mjs`):
    - body and organ weights, gross findings from the dictionary;
    - fate, condition and cause of death, procedures;

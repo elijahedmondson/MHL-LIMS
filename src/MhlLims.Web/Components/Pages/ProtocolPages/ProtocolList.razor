@@ -1,0 +1,83 @@
+@page "/protocols"
+@rendermode InteractiveServer
+@using MhlLims.Domain.Pathology
+@inject ProtocolService Service
+
+<PageTitle>Protocols · MHL LIMS</PageTitle>
+
+<h1>Protocols</h1>
+<p class="hint">
+    A study names a necropsy protocol (the organs taken, how each is fixed or frozen, weighed or measured, and what else is collected) and a trim
+    protocol (which block each organ goes in, and for which sex). When a necropsy starts, the animal's organ list is made from the two, for its sex.
+    A changed protocol needs approving again by a pathologist or the lab manager; an obsolete one stays with the studies that used it but is not
+    offered for new ones. Zaphod's protocols come across with the migration.
+</p>
+
+<div class="toolbar">
+    <div class="tabs">
+        <button class="tab @(kind == ProtocolKind.Necropsy ? "active" : "")" type="button" @onclick="@(() => kind = ProtocolKind.Necropsy)">Necropsy protocols (@Count(ProtocolKind.Necropsy))</button>
+        <button class="tab @(kind == ProtocolKind.Trim ? "active" : "")" type="button" @onclick="@(() => kind = ProtocolKind.Trim)">Trim protocols (@Count(ProtocolKind.Trim))</button>
+    </div>
+    <label class="inline"><input type="checkbox" @bind="showObsolete" @bind:after="LoadAsync" /> Show obsolete ones</label>
+    @if (canEdit)
+    {
+        <a href="@($"protocols/{Word(kind)}/new")">New @Word(kind) protocol</a>
+    }
+</div>
+
+@if (rows is null)
+{
+    <p class="muted">Loading…</p>
+}
+else
+{
+    var shown = rows.Where(r => r.Kind == kind).ToList();
+    if (shown.Count == 0)
+    {
+        <p class="muted">No @Word(kind) protocols yet.</p>
+    }
+    else
+    {
+        <table class="grid">
+            <thead><tr><th>Name</th><th>Description</th><th class="num">@(kind == ProtocolKind.Necropsy ? "Organs" : "Blocks")</th><th class="num">Studies</th><th>State</th><th>Date</th></tr></thead>
+            <tbody>
+                @foreach (var r in shown)
+                {
+                    <tr class="@(r.IsObsolete ? "inactive-row" : "")">
+                        <td><a href="@($"protocols/{Word(r.Kind)}/{r.Id}")">@r.Name</a> @if (r.FromZaphod) { <span class="badge" title="Brought across from Zaphod">Zaphod</span> }</td>
+                        <td>@r.Description</td>
+                        <td class="num">@r.Rows</td>
+                        <td class="num">@r.Studies</td>
+                        <td>@StateText(r)</td>
+                        <td>@(r.Date?.ToString("yyyy-MM-dd"))</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+@code {
+    private IReadOnlyList<ProtocolRow>? rows;
+    private ProtocolKind kind = ProtocolKind.Necropsy;
+    private bool showObsolete;
+    private bool canEdit;
+
+    protected override async Task OnInitializedAsync()
+    {
+        canEdit = await Service.CallerCanEditAsync();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync() => rows = await Service.ListAsync(showObsolete);
+
+    private int Count(ProtocolKind k) => rows?.Count(r => r.Kind == k) ?? 0;
+
+    private static string Word(ProtocolKind k) => k == ProtocolKind.Necropsy ? "necropsy" : "trim";
+
+    private static string StateText(ProtocolRow r) =>
+        r.IsObsolete ? "Obsolete"
+        : r.IsApproved ? "Approved"
+        : r.Problems > 0 ? $"Draft ({r.Problems} to fix)"
+        : "Draft, waiting for approval";
+}
