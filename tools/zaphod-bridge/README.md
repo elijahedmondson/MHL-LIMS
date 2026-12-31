@@ -1,5 +1,7 @@
 # Copying the LIMS's MHL numbers into FASDATA, for Zaphod
 
+> **On hold (31 December 2026).** The lab decided to replace PHL.exe and Zaphod at the same go-live, so Zaphod will never need the LIMS's MHL numbers and this job doesn't need to be installed. It is kept only in case PHL.exe is ever retired before Zaphod.
+
 This is for C&SS. The decision, open question 107: on 30 December 2026 the lab chose option A, because Zaphod can't be rebuilt.
 
 ## Why

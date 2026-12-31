@@ -4,6 +4,9 @@
    dbo.phl_phl_no (Animals.vb: p_phl_no, p_req_id, p_an_no, the ZAP number in p_comment, the group in p_group).
    Once the LIMS makes the MHL numbers, Zaphod must find them somewhere (open question 107).
 
+   On hold since 31 December 2026: PHL.exe and Zaphod are replaced at the same go-live, so Zaphod never needs the
+   LIMS's numbers. The view is harmless and stays for the Zaphod page's check and in case the plan changes.
+
    zaphod.phl_phl_no: every MHL number in the LIMS, in the shape of FASDATA's dbo.phl_phl_no (same column names, types
    and lengths), plus made_in_lims (1 for numbers the LIMS made) and lims_subject_id. Decided 30 December 2026
    (option A; Zaphod cannot be rebuilt): a SQL Server Agent job that C&SS owns copies the LIMS's new numbers from this

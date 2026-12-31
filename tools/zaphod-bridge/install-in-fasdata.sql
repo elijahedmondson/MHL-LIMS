@@ -1,6 +1,9 @@
 /* =============================================================================
    MHL LIMS  -  install-in-fasdata.sql   (for C&SS: how Zaphod finds the LIMS's MHL numbers)
 
+   ON HOLD (31 December 2026): PHL.exe and Zaphod are replaced at the same go-live, so this is not needed. It is kept
+   only in case PHL.exe is ever retired before Zaphod. Do not install it unless the LIMS team asks.
+
    Open question 107, decided by the lab on 30 December 2026: option A. Zaphod cannot be rebuilt, and it looks each
    MHL number up in FASDATA's dbo.phl_phl_no, which PHL.exe stops filling at cutover. So the MHL numbers the LIMS makes
    are copied into phl_phl_no every two minutes, by a SQL Server Agent job that C&SS owns. The LIMS application never

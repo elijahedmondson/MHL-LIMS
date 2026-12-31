@@ -7,7 +7,8 @@
 
 <h1>Zaphod</h1>
 <p class="hint">
-    Zaphod is still used for necropsy and pathology until the LIMS replaces it. Until then the two work side by side:
+    PHL.exe and Zaphod are replaced at the same go-live (the lab's decision, 31 December 2026). Until then Zaphod is where necropsy and
+    pathology are done, and the LIMS keeps in step with it:
     @if (Service.OwnsStudies)
     {
         <text>studies (ZAP numbers, titles, investigators and groups) are made in Zaphod and read into the LIMS here, and New request uses them.</text>
@@ -16,7 +17,7 @@
     {
         <text>the LIMS makes studies itself (Zaphod:OwnsStudies is off).</text>
     }
-    Zaphod finds an animal by its MHL number in PHL.exe's table of MHL numbers, so a job run by C&amp;SS copies the numbers the LIMS makes into that table every few minutes (below).
+    At go-live the final migration brings everything across from Zaphod, the LIMS starts making studies (Zaphod:OwnsStudies off), and this page is no longer needed.
 </p>
 
 <section class="card review">
@@ -116,11 +117,10 @@
 <section class="card review">
     <h2>MHL numbers Zaphod can find</h2>
     <p class="muted">
-        Zaphod looks each MHL number up in PHL.exe's table of MHL numbers (FASDATA phl_phl_no). Zaphod cannot be changed, so a SQL Server Agent job
-        that C&amp;SS runs copies the MHL numbers the LIMS makes into that table every two minutes (open question 107, option A; tools/zaphod-bridge).
-        This shows what the job has copied, and lists the MHL numbers the LIMS made on requests with a study, received in the last @days days, that
-        the table does not have yet: Zaphod would answer "PHL Number Not Found" for them. A request made in the last few minutes may still be waiting
-        for the next run.
+        Zaphod looks each MHL number up in PHL.exe's table of MHL numbers (FASDATA phl_phl_no). With both programs replaced at the same go-live,
+        the LIMS's numbers never need to reach that table: the copy job prepared for a PHL.exe-first cutover (open question 107, tools/zaphod-bridge)
+        is on hold. This check lists the MHL numbers the LIMS made on requests with a study, received in the last @days days, that the table does
+        not have; during parallel running, when staff enter a request in both systems under PHL.exe's number, it should list none.
     </p>
     <p>
         @if (canCheck)
@@ -257,7 +257,7 @@
 
     private static string CopyText(ZaphodCopyStatus c) =>
         c.RowsFromLims == 0
-            ? "The copy job has not copied any MHL numbers into FASDATA yet (it starts at cutover; see tools/zaphod-bridge/README.md)."
+            ? "The copy job (on hold) has not copied any MHL numbers into FASDATA."
             : $"The copy job has copied {c.RowsFromLims:N0} MHL numbers into FASDATA; the last at {c.LastCopied:yyyy-MM-dd HH:mm} (FASDATA's clock).";
 
     private static string NumbersSummary(ZaphodNumbersCheck n) =>

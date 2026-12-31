@@ -2,7 +2,7 @@
 
 How the production LIMS gets built, in order. Each step ends with something staff can open and check. The pilot (`pilot/`) is the specification for each module's rules and screens (ADR 0005); the migrated data in `MhlLims_Dev` is the test data for anything that reads history.
 
-Updated 30 December 2026.
+Updated 31 December 2026.
 
 ## Done
 
@@ -58,7 +58,7 @@ Part 2: **work charges as samples move on** (pilot version 17; open questions 10
 - A voided work charge is made again only after the MHL number has come back to the section; "Move back" on the Tracking page (only for the line's latest move) voids the charges the mistaken scan made (not those already billed) and charges nothing itself. Each charge points at the move that made it (`ChargeLine.SourceEventId`; a recut's, at the move back that asked for it), is pending for billing QC, and the page says what was charged and what was not, and why. A charge that cannot be made (no price list in effect, an unpriced code, a closed project) is listed, not retried: charge it by hand.
 - Only requests made in the LIMS: work on requests carried over from PHL.exe is charged by hand, as before (open question 119). The decisions are one pure function (`WorkCharges.PlanFor`) with tests for each rule.
 
-## Now: Charges and billing
+## Done: Charges and billing
 
 **Charges and billing**, in parts. Part 1, done: **charges on the request page and billing QC**.
 
@@ -87,22 +87,46 @@ Part 3, done: **the NAS open-work import and the comparison with PHL.exe** (`Mhl
 
 The two billing cycles themselves are run by the lab: enter the month's work in both systems, compare, and fix what differs.
 
-## Next: replace PHL.exe
+## Decided 31 December 2026: one go-live replaces PHL.exe and Zaphod
 
-**Cutover**, in parts. Part 1, done: **working alongside Zaphod** (`docs/zaphod-coexistence.md`, `MhlLims.Domain.Core.ZaphodFeed`, with tests):
+The lab decided to replace PHL.exe and Zaphod **at the same go-live**, not PHL.exe first. So the Zaphod replacement is built next, before cutover. Nobody uses Zaphod with the LIMS after go-live, which removes the need for any link between them.
 
-- **Studies come from Zaphod** while it is in use (Zaphod needs every study and group in its own tables before an animal can be added): the **Zaphod page** (`/zaphod`) reads Zaphod's studies and groups and the investigator registry, read-only, and adds or updates the LIMS's studies, groups and investigators with the migration's rules (check, then apply; on a schedule with `Zaphod:SyncEveryMinutes`; the new "sync Zaphod" permission; every change in the audit log). An investigator made in the LIMS gets its registry number instead of a duplicate.
-- **New request makes no new study** while `Zaphod:OwnsStudies` is on (the default), and warns when animals name groups the Zaphod study does not have.
-- **MHL numbers for Zaphod** (open question 107, **option A**, decided 30 December 2026 because Zaphod cannot be rebuilt): the view `zaphod.phl_phl_no` (`db/180_zaphod_bridge.sql`) in exactly the shape of FASDATA's `phl_phl_no`. A SQL Server Agent job owned by C&SS copies the LIMS's new numbers into FASDATA every two minutes; `tools/zaphod-bridge/install-in-fasdata.sql` installs it and `README.md` is the guide for C&SS. The Zaphod page shows what the job has copied, and lists the LIMS's MHL numbers FASDATA doesn't have yet. New request warns about animal numbers longer than the 10 characters Zaphod keeps.
-- Connections: `ConnectionStrings:Zaphod` (set by `Invoke-LimsBuild.ps1 -SetAppConnection` from `sources.psd1`) and FASDATA.
+**Already built for the PHL.exe-first plan** (Cutover part 1, `docs/zaphod-coexistence.md`):
 
-Still to come: part 2, **the cutover itself**: number counters continuing after PHL.exe's last numbers, the final migration load into a fresh database, checks before go-live, and PHL.exe read-only. Before it, C&SS:
-- puts the production LIMS database on FASDATA's server (or sets up a linked server);
-- installs the copy job and tries it in FASTEST (`tools/zaphod-bridge/README.md`).
+- **The studies feed** (the Zaphod page, `/zaphod`): reads Zaphod's studies, groups and investigators into the LIMS, read-only. It stays useful until go-live, because it keeps the LIMS's studies in step with Zaphod for testing and parallel running.
+- **`Zaphod:OwnsStudies`**: while it is on (until go-live), New request uses Zaphod's studies and makes none of its own.
+- **The FASDATA copy job** for MHL numbers (open question 107, `tools/zaphod-bridge`): **on hold**. It is only needed if PHL.exe is retired before Zaphod.
 
-## Then
+## Next: replace Zaphod
 
-- **Replace Zaphod:** protocols, necropsy, pathology sign-out (with the sign-out and amendment rules already in C#), bloodwork and its instrument imports (needs new tables), study reports.
+In parts, as before: rules from the pilot ported to `MhlLims.Domain` with tests, then services, then pages. The schema already has the tables for protocols, necropsy and pathology (`db/070_necropsy_and_pathology.sql`), the migration loads Zaphod's records into them, and the sign-out, amendment and sign-out charge rules are already in C# (`MhlLims.Domain.Pathology.PathologyRules`).
+
+1. **Studies and protocols**: a Studies page with each study's groups, investigator, ACUC protocol, pathologist and necropsy and trim protocols. Necropsy protocol collections, trim protocols and the protocol PDF follow the pilot (`pilot/core/protocols.mjs`, `protocolpdf.mjs`). Until go-live, studies are still made in Zaphod.
+2. **Necropsy**: the worksheet for each animal, following the pilot (`necrules.mjs`):
+   - body and organ weights, gross findings from the dictionary;
+   - fate, condition and cause of death, procedures;
+   - prosector, approval, and charges as work moves on.
+3. **Pathology**: the worklist and each animal's case:
+   - tissues from the trim protocol, diagnoses from the INHAND and SEND terminology (`pathology.mjs`, `terminology.mjs`), severity and distribution;
+   - correlation with the gross findings;
+   - sign-out and amendments, with the rules already in C#;
+   - the pathology report and the sign-out charges.
+4. **Bloodwork**: CBC and chemistry results, and the instrument imports: Hemavet DMS export, Abaxis VS2 and Piccolo (`bloodwork.mjs`). This needs new tables.
+5. **Study reports**: the necropsy and pathology summaries by group, with Fisher's exact test against the first group (`labreports.mjs`, `stats.mjs`), and each animal's report.
+
+## Then: one go-live for both
+
+- **Two trial cycles shortly before go-live**: billing alongside PHL.exe (Compare with PHL.exe, questions 121 and 122), and necropsy and pathology on a few studies alongside Zaphod.
+- **Numbers**: request, MHL and ZAP numbers continue after PHL.exe's and Zaphod's last ones.
+- **The final migration load** of PHL.exe and Zaphod into a fresh database, reconciled (`migration/README.md`), and checks before go-live.
+- **The switch**:
+  - PHL.exe and Zaphod become read-only;
+  - `Zaphod:OwnsStudies` goes off, so New request makes studies again;
+  - the Zaphod sync is switched off.
+- Before go-live, settle open questions 105 (PHL.exe charges never sent) and 119 (charging requests still open at go-live).
+
+## After go-live
+
 - **Molecular, slide images, reports and the investigator website.**
 
 ## In parallel (outside the code)

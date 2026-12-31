@@ -1,5 +1,12 @@
 # Working alongside Zaphod
 
+> **31 December 2026: the lab decided to replace PHL.exe and Zaphod at the same go-live.** Nobody will use Zaphod with the LIMS after go-live, so the copy job for MHL numbers (option A below, `tools/zaphod-bridge`) is **on hold**: it is kept in case the plan changes, but nothing asks C&SS to install it. Until go-live, Zaphod is where necropsy and pathology are done and the LIMS is being built and tried alongside it. The studies feed below still keeps the LIMS's studies in step with Zaphod, which matters for testing and for parallel running. At go-live:
+> - the final migration brings Zaphod's records across;
+> - `Zaphod:OwnsStudies` is turned off, so New request makes studies again;
+> - the Zaphod sync is turned off.
+>
+> The rest of this note describes the PHL.exe-first plan as it was prepared.
+
 December 2026, Cutover part 1. Zaphod (the in-house necropsy and pathology program) stays in use until the LIMS replaces it ("Then: Replace Zaphod" in `docs/build-plan.md`). PHL.exe goes read-only at cutover. From then on the LIMS makes the requests and MHL numbers, and Zaphod still records necropsies and pathology. This note says how the two keep working together. It was written from Zaphod's source code (`_local-only/Source Projects/Zaphod`, kept out of the repository).
 
 ## What Zaphod reads from PHL.exe's side
